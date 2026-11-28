@@ -1171,7 +1171,7 @@ export async function createSupplier(
       name: clippedName,
       phone: clip((input.phone || '').trim(), 40),
       address: clip((input.address || '').trim(), 300),
-      email: clippedEmail,
+      ...(clippedEmail ? { email: clippedEmail } : {}),
       totalPurchased: 0,
       totalPaid: 0,
       outstandingBalance: 0,
@@ -1181,6 +1181,19 @@ export async function createSupplier(
     });
     return ref.id;
   } catch (err) {
+    const code =
+      typeof err === 'object' && err !== null && 'code' in err
+        ? String((err as { code?: unknown }).code || '')
+        : '';
+    const msg = err instanceof Error ? err.message : String(err || '');
+    if (
+      clippedEmail &&
+      (code === 'permission-denied' || msg.includes('Missing or insufficient permissions'))
+    ) {
+      throw new Error(
+        'Cannot save supplier email because the updated firestore.rules have not been deployed to Firebase yet. Deploy firestore.rules in Firebase Console, or leave Email blank to save supplier details.'
+      );
+    }
     handleFirestoreError(err, OperationType.CREATE, `shops/${uid}/suppliers/${ref.id}`);
   }
 }
@@ -1242,17 +1255,34 @@ export async function updateSupplier(
   }
 
   const nameChanged = Boolean(currentSupplier && currentSupplier.name !== clippedName);
+  const hasExistingEmailField = Boolean(
+    currentSupplier && Object.prototype.hasOwnProperty.call(currentSupplier, 'email') && currentSupplier.email !== undefined
+  );
+  const includeEmailField = clippedEmail !== '' || hasExistingEmailField;
 
   try {
     await updateDoc(ref, {
       name: clippedName,
       phone: clip((input.phone || '').trim(), 40),
       address: clip((input.address || '').trim(), 300),
-      email: clippedEmail,
+      ...(includeEmailField ? { email: clippedEmail } : {}),
       notes: clip((input.notes || '').trim(), 500),
       updatedAt: serverTimestamp(),
     });
   } catch (err) {
+    const code =
+      typeof err === 'object' && err !== null && 'code' in err
+        ? String((err as { code?: unknown }).code || '')
+        : '';
+    const msg = err instanceof Error ? err.message : String(err || '');
+    if (
+      includeEmailField &&
+      (code === 'permission-denied' || msg.includes('Missing or insufficient permissions'))
+    ) {
+      throw new Error(
+        'Cannot save supplier email because the updated firestore.rules have not been deployed to Firebase yet. Deploy firestore.rules in Firebase Console, or leave Email blank to save supplier details.'
+      );
+    }
     handleFirestoreError(err, OperationType.UPDATE, `shops/${uid}/suppliers/${id}`);
   }
 

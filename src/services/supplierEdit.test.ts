@@ -317,4 +317,30 @@ describe('Supplier Edit & Duplicate Guard (Firebase Service)', () => {
       })
     ).rejects.toThrow(/valid supplier email/i);
   });
+
+  it('omits email field on legacy suppliers when left blank, while clearing existing email when emptied', async () => {
+    seedSupplier('sup_legacy');
+    await updateSupplier(UID, 'sup_legacy', {
+      name: 'Metro Distributors Updated',
+      phone: '0300-1112233',
+      address: 'Shah Alam Market, Lahore',
+      email: '',
+      notes: 'Updated without email',
+    });
+
+    const legacyUpdated = state.docs.get(`shops/${UID}/suppliers/sup_legacy`)!;
+    expect(legacyUpdated.name).toBe('Metro Distributors Updated');
+    expect(Object.prototype.hasOwnProperty.call(legacyUpdated, 'email')).toBe(false);
+
+    seedSupplier('sup_with_email', { email: 'old@supplier.pk' });
+    await updateSupplier(UID, 'sup_with_email', {
+      name: 'Metro Distributors',
+      phone: '0300-1112233',
+      address: 'Lahore',
+      email: '',
+      notes: 'Cleared email',
+    });
+    const clearedDoc = state.docs.get(`shops/${UID}/suppliers/sup_with_email`)!;
+    expect(clearedDoc.email).toBe('');
+  });
 });

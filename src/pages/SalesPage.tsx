@@ -150,6 +150,7 @@ export function SalesPage() {
   const [allowStockOverride, setAllowStockOverride] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [cancellingSaleId, setCancellingSaleId] = useState<string | null>(null);
+  const cancellingSaleIdRef = useRef<string | null>(null);
   const [formError, setFormError] = useState<string | null>(null);
   const [formSuccess, setFormSuccess] = useState<string | null>(null);
 
@@ -183,6 +184,7 @@ export function SalesPage() {
   const [editRows, setEditRows] = useState<LineFormRow[]>([]);
   const [editError, setEditError] = useState<string | null>(null);
   const [savingEdit, setSavingEdit] = useState(false);
+  const savingEditLockRef = useRef(false);
 
   const prevHistoryOptionsRef = useRef<Map<string, { prod: Product; opt: SearchableSelectOption }>>(
     new Map()
@@ -861,7 +863,7 @@ export function SalesPage() {
 
   const handleSaveEdit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!activeShopId || !editingSale) return;
+    if (!activeShopId || !editingSale || savingEditLockRef.current) return;
     setEditError(null);
 
     const items: SaleLineDraft[] = [];
@@ -916,6 +918,7 @@ export function SalesPage() {
       return;
     }
 
+    savingEditLockRef.current = true;
     setSavingEdit(true);
     try {
       await editSale(
@@ -935,13 +938,15 @@ export function SalesPage() {
     } catch (err) {
       setEditError(err instanceof Error ? err.message : 'Failed to update sale.');
     } finally {
+      savingEditLockRef.current = false;
       setSavingEdit(false);
     }
   };
 
   const handleCancelSale = async (sale: Sale) => {
-    if (!activeShopId || cancellingSaleId) return;
+    if (!activeShopId || cancellingSaleIdRef.current) return;
     setFormError(null);
+    cancellingSaleIdRef.current = sale.id;
     setCancellingSaleId(sale.id);
     try {
       await cancelSale(activeShopId, sale, 'Cancelled from sales history');
@@ -989,6 +994,7 @@ export function SalesPage() {
         message: msg,
       });
     } finally {
+      cancellingSaleIdRef.current = null;
       setCancellingSaleId(null);
     }
   };
@@ -1654,10 +1660,13 @@ export function SalesPage() {
                                   type="button"
                                   disabled={cancellingSaleId === sale.id}
                                   onClick={() => void handleCancelSale(sale)}
-                                  className="p-1.5 text-[var(--cm-text-muted)] hover:text-[var(--cm-danger)] rounded cursor-pointer disabled:opacity-50"
-                                  title="Cancel sale and restore stock"
+                                  className="inline-flex items-center gap-1 p-1.5 text-[var(--cm-text-muted)] hover:text-[var(--cm-danger)] rounded cursor-pointer disabled:opacity-50"
+                                  title={cancellingSaleId === sale.id ? 'Cancelling sale...' : 'Cancel sale and restore stock'}
                                 >
                                   <Ban className="w-4 h-4" />
+                                  {cancellingSaleId === sale.id && (
+                                    <span className="text-xs font-medium text-[var(--cm-danger)]">Cancelling...</span>
+                                  )}
                                 </button>
                               </div>
                             )}

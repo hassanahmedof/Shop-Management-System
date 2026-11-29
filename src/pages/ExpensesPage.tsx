@@ -1,5 +1,5 @@
 import { Edit3, Plus, Search, Trash2, X } from 'lucide-react';
-import { useMemo, useState } from 'react';
+import { useMemo, useRef, useState } from 'react';
 import {
   Bar,
   BarChart,
@@ -45,16 +45,21 @@ export function ExpensesPage() {
   const [paymentMethod, setPaymentMethod] = useState<PaymentMethod>('Cash');
   const [notes, setNotes] = useState('');
   const [submitting, setSubmitting] = useState(false);
+  const submitLockRef = useRef(false);
   const [error, setError] = useState<string | null>(null);
 
   // Custom Category inline
   const [showCustomCat, setShowCustomCat] = useState(false);
   const [customCatName, setCustomCatName] = useState('');
+  const [addingCustomCat, setAddingCustomCat] = useState(false);
+  const addingCustomCatLockRef = useRef(false);
 
   // Filters & Mobile Expandable State
   const [search, setSearch] = useState('');
   const [filterCatId, setFilterCatId] = useState('');
   const [expandedExpenseId, setExpandedExpenseId] = useState<string | null>(null);
+  const [deletingExpenseId, setDeletingExpenseId] = useState<string | null>(null);
+  const deletingExpenseIdRef = useRef<string | null>(null);
 
   // Edit Modal
   const [editing, setEditing] = useState<Expense | null>(null);
@@ -64,6 +69,8 @@ export function ExpensesPage() {
   const [editDate, setEditDate] = useState('');
   const [editPayment, setEditPayment] = useState<PaymentMethod>('Cash');
   const [editNotes, setEditNotes] = useState('');
+  const [savingEdit, setSavingEdit] = useState(false);
+  const savingEditLockRef = useRef(false);
 
   const expenseCategoryOptions = useMemo<SearchableSelectOption[]>(() => {
     const countMap = new Map<string, number>();
@@ -132,7 +139,7 @@ export function ExpensesPage() {
 
   const handleSaveExpense = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!activeShopId) return;
+    if (!activeShopId || submitLockRef.current) return;
     setError(null);
 
     const cat = expenseCategories.find((c) => c.id === (categoryId || expenseCategories[0]?.id));
@@ -146,6 +153,7 @@ export function ExpensesPage() {
       return;
     }
 
+    submitLockRef.current = true;
     setSubmitting(true);
     try {
       await createExpense(activeShopId, {
@@ -168,16 +176,30 @@ export function ExpensesPage() {
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to save expense.');
     } finally {
+      submitLockRef.current = false;
       setSubmitting(false);
     }
   };
 
   const handleAddCustomCategory = async () => {
-    if (!activeShopId || !customCatName.trim()) return;
-    const id = await createExpenseCategory(activeShopId, customCatName.trim());
-    setCategoryId(id);
-    setCustomCatName('');
-    setShowCustomCat(false);
+    if (!activeShopId || !customCatName.trim() || addingCustomCatLockRef.current) return;
+    addingCustomCatLockRef.current = true;
+    setAddingCustomCat(true);
+    try {
+      const id = await createExpenseCategory(activeShopId, customCatName.trim());
+      setCategoryId(id);
+      setCustomCatName('');
+      setShowCustomCat(false);
+    } catch (err) {
+      showToast({
+        title: 'Failed to add category',
+        message: err instanceof Error ? err.message : 'Could not create expense category.',
+        tone: 'error',
+      });
+    } finally {
+      addingCustomCatLockRef.current = false;
+      setAddingCustomCat(false);
+    }
   };
 
   const openEdit = (exp: Expense) => {
@@ -192,19 +214,51 @@ export function ExpensesPage() {
 
   const handleSaveEdit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!activeShopId || !editing) return;
+    if (!activeShopId || !editing || savingEditLockRef.current) return;
     const cat = expenseCategories.find((c) => c.id === editCatId);
-    await updateExpense(activeShopId, editing.id, {
-      title: editTitle.trim(),
-      categoryId: cat?.id || editing.categoryId,
-      categoryName: cat?.name || editing.categoryName,
-      amount: Number(editAmount) || 0,
-      expenseDate: editDate,
-      paymentMethod: editPayment,
-      notes: editNotes,
-    });
-    showToast({ title: 'Expense updated', message: editTitle.trim(), tone: 'success' });
-    setEditing(null);
+    savingEditLockRef.current = true;
+    setSavingEdit(true);
+    try {
+      await updateExpense(activeShopId, editing.id, {
+        title: editTitle.trim(),
+        categoryId: cat?.id || editing.categoryId,
+        categoryName: cat?.name || editing.categoryName,
+        amount: Number(editAmount) || 0,
+        expenseDate: editDate,
+        paymentMethod: editPayment,
+        notes: editNotes,
+      });
+      showToast({ title: 'Expense updated', message: editTitle.trim(), tone: 'success' });
+      setEditing(null);
+    } catch (err) {
+      showToast({
+        title: 'Update failed',
+        message: err instanceof Error ? err.message : 'Failed to update expense.',
+        tone: 'error',
+      });
+    } finally {
+      savingEditLockRef.current = false;
+      setSavingEdit(false);
+    }
+  };
+
+  const handleDeleteExpense = async (exp: Expense) => {
+    if (!activeShopId || deletingExpenseIdRef.current) return;
+    deletingExpenseIdRef.current = exp.id;
+    setDeletingExpenseId(exp.id);
+    try {
+      await deleteExpense(activeShopId, exp);
+      showToast({ title: 'Expense deleted', message: exp.title, tone: 'info' });
+    } catch (err) {
+      showToast({
+        title: 'Delete failed',
+        message: err instanceof Error ? err.message : 'Failed to delete expense.',
+        tone: 'error',
+      });
+    } finally {
+      deletingExpenseIdRef.current = null;
+      setDeletingExpenseId(null);
+    }
   };
 
   const filteredExpenses = useMemo(() => {
@@ -372,15 +426,17 @@ export function ExpensesPage() {
               />
               <button
                 type="button"
+                disabled={addingCustomCat}
                 onClick={() => void handleAddCustomCategory()}
-                className="min-h-[38px] px-3 py-1.5 text-xs font-semibold text-white bg-[var(--cm-accent)] hover:bg-[var(--cm-accent-hover)] rounded-lg cursor-pointer"
+                className="min-h-[38px] px-3 py-1.5 text-xs font-semibold text-white bg-[var(--cm-accent)] hover:bg-[var(--cm-accent-hover)] disabled:opacity-50 rounded-lg cursor-pointer"
               >
-                Add Category
+                {addingCustomCat ? 'Adding...' : 'Add Category'}
               </button>
               <button
                 type="button"
+                disabled={addingCustomCat}
                 onClick={() => setShowCustomCat(false)}
-                className="min-h-[38px] px-3 py-1.5 text-xs font-medium text-[var(--cm-text-secondary)] border border-[var(--cm-border)] rounded-lg bg-[var(--cm-bg-surface)] hover:bg-[var(--cm-bg-hover)] cursor-pointer"
+                className="min-h-[38px] px-3 py-1.5 text-xs font-medium text-[var(--cm-text-secondary)] border border-[var(--cm-border)] rounded-lg bg-[var(--cm-bg-surface)] hover:bg-[var(--cm-bg-hover)] disabled:opacity-50 cursor-pointer"
               >
                 Cancel
               </button>
@@ -519,16 +575,12 @@ export function ExpensesPage() {
                         </button>
                         <button
                           type="button"
-                          onClick={() => {
-                            if (activeShopId) {
-                              void deleteExpense(activeShopId, exp);
-                              showToast({ title: 'Expense deleted', message: exp.title, tone: 'info' });
-                            }
-                          }}
-                          className="min-h-[36px] px-3 py-1.5 text-xs font-medium text-[var(--cm-danger)] bg-[var(--cm-danger-soft)] border border-[var(--cm-danger-border)] rounded-lg inline-flex items-center gap-1.5 cursor-pointer"
+                          disabled={deletingExpenseId === exp.id}
+                          onClick={() => void handleDeleteExpense(exp)}
+                          className="min-h-[36px] px-3 py-1.5 text-xs font-medium text-[var(--cm-danger)] bg-[var(--cm-danger-soft)] border border-[var(--cm-danger-border)] rounded-lg inline-flex items-center gap-1.5 disabled:opacity-50 cursor-pointer"
                         >
                           <Trash2 className="w-3.5 h-3.5" />
-                          <span>Delete</span>
+                          <span>{deletingExpenseId === exp.id ? 'Deleting...' : 'Delete'}</span>
                         </button>
                       </div>
                     </div>
@@ -575,10 +627,16 @@ export function ExpensesPage() {
                           </button>
                           <button
                             type="button"
-                            onClick={() => activeShopId && void deleteExpense(activeShopId, exp)}
-                            className="p-1.5 text-[var(--cm-text-muted)] hover:text-[var(--cm-danger)] rounded cursor-pointer"
+                            disabled={deletingExpenseId === exp.id}
+                            onClick={() => void handleDeleteExpense(exp)}
+                            aria-label={`Delete ${exp.title}`}
+                            title={deletingExpenseId === exp.id ? 'Deleting...' : 'Delete expense'}
+                            className="inline-flex items-center gap-1 p-1.5 text-[var(--cm-text-muted)] hover:text-[var(--cm-danger)] rounded disabled:opacity-50 cursor-pointer"
                           >
                             <Trash2 className="w-4 h-4" />
+                            {deletingExpenseId === exp.id && (
+                              <span className="text-xs font-medium text-[var(--cm-danger)]">Deleting...</span>
+                            )}
                           </button>
                         </div>
                       </td>
@@ -676,16 +734,18 @@ export function ExpensesPage() {
               <div className="flex justify-end gap-2 pt-2">
                 <button
                   type="button"
+                  disabled={savingEdit}
                   onClick={() => setEditing(null)}
-                  className="px-4 py-2 text-sm font-medium text-[var(--cm-text-secondary)] bg-[var(--cm-bg-surface)] border border-[var(--cm-border)] hover:bg-[var(--cm-bg-hover)] rounded-lg cursor-pointer"
+                  className="px-4 py-2 text-sm font-medium text-[var(--cm-text-secondary)] bg-[var(--cm-bg-surface)] border border-[var(--cm-border)] hover:bg-[var(--cm-bg-hover)] disabled:opacity-50 rounded-lg cursor-pointer"
                 >
                   Cancel
                 </button>
                 <button
                   type="submit"
-                  className="px-4 py-2 text-sm font-semibold text-white bg-[var(--cm-accent)] hover:bg-[var(--cm-accent-hover)] rounded-lg cursor-pointer"
+                  disabled={savingEdit}
+                  className="px-4 py-2 text-sm font-semibold text-white bg-[var(--cm-accent)] hover:bg-[var(--cm-accent-hover)] disabled:opacity-50 rounded-lg cursor-pointer"
                 >
-                  Update Expense
+                  {savingEdit ? 'Updating...' : 'Update Expense'}
                 </button>
               </div>
             </form>

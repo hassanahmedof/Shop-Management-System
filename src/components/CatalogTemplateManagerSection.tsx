@@ -10,7 +10,7 @@ import {
   Trash2,
   X,
 } from 'lucide-react';
-import { useMemo, useState } from 'react';
+import { useMemo, useRef, useState } from 'react';
 import { useToast } from '../contexts/ToastContext';
 import {
   type CatalogAuditReport,
@@ -154,8 +154,14 @@ export function CatalogTemplateManagerSection({
   const [form, setForm] = useState<TemplateFormState>(() => makeEmptyForm(categories));
   const [filterFormBrandsByCategory, setFilterFormBrandsByCategory] = useState(true);
   const [saving, setSaving] = useState(false);
+  const savingLockRef = useRef(false);
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+  const [togglingTemplateId, setTogglingTemplateId] = useState<string | null>(null);
+  const togglingTemplateIdRef = useRef<string | null>(null);
+  const [deletingTemplateId, setDeletingTemplateId] = useState<string | null>(null);
+  const deletingTemplateIdRef = useRef<string | null>(null);
   const [auditing, setAuditing] = useState(false);
+  const auditingLockRef = useRef(false);
   const [auditReport, setAuditReport] = useState<CatalogAuditReport | null>(null);
   const [showAuditPanel, setShowAuditPanel] = useState(false);
 
@@ -293,7 +299,7 @@ export function CatalogTemplateManagerSection({
   };
 
   const handleSaveTemplate = async () => {
-    if (!shopId || !form.name.trim()) return;
+    if (!shopId || !form.name.trim() || savingLockRef.current) return;
     if (duplicateTemplate) {
       showToast({
         title: 'Duplicate Template Prevented',
@@ -383,6 +389,7 @@ export function CatalogTemplateManagerSection({
       ? 0
       : undefined;
 
+    savingLockRef.current = true;
     setSaving(true);
     try {
       const payload = {
@@ -434,13 +441,16 @@ export function CatalogTemplateManagerSection({
         tone: 'error',
       });
     } finally {
+      savingLockRef.current = false;
       setSaving(false);
     }
   };
 
   const handleToggleActive = async (tpl: ProductTemplate) => {
-    if (!shopId) return;
+    if (!shopId || togglingTemplateIdRef.current) return;
     const nextActive = tpl.isActive === false;
+    togglingTemplateIdRef.current = tpl.id;
+    setTogglingTemplateId(tpl.id);
     try {
       await toggleProductTemplateStatus(shopId, tpl.id, nextActive);
       showToast({
@@ -457,11 +467,16 @@ export function CatalogTemplateManagerSection({
         message: err instanceof Error ? err.message : 'Could not update template status.',
         tone: 'error',
       });
+    } finally {
+      togglingTemplateIdRef.current = null;
+      setTogglingTemplateId(null);
     }
   };
 
   const handleDeleteTemplate = async (tpl: ProductTemplate) => {
-    if (!shopId) return;
+    if (!shopId || deletingTemplateIdRef.current) return;
+    deletingTemplateIdRef.current = tpl.id;
+    setDeletingTemplateId(tpl.id);
     try {
       await deleteProductTemplate(shopId, tpl.id);
       setConfirmDeleteId(null);
@@ -478,11 +493,15 @@ export function CatalogTemplateManagerSection({
         message: err instanceof Error ? err.message : 'Could not delete catalog template.',
         tone: 'error',
       });
+    } finally {
+      deletingTemplateIdRef.current = null;
+      setDeletingTemplateId(null);
     }
   };
 
   const handleRunCatalogAudit = async () => {
-    if (!shopId || auditing) return;
+    if (!shopId || auditingLockRef.current) return;
+    auditingLockRef.current = true;
     setAuditing(true);
     try {
       const report = await runLiveCatalogAuditAndSync(shopId, { syncMissing: true });
@@ -504,6 +523,7 @@ export function CatalogTemplateManagerSection({
         tone: 'error',
       });
     } finally {
+      auditingLockRef.current = false;
       setAuditing(false);
     }
   };
@@ -1243,9 +1263,10 @@ export function CatalogTemplateManagerSection({
                     </button>
                     <button
                       type="button"
+                      disabled={togglingTemplateId === tpl.id}
                       onClick={() => void handleToggleActive(tpl)}
-                      title={active ? 'Hide from suggestions' : 'Activate in suggestions'}
-                      className={`p-1.5 rounded-lg cursor-pointer ${
+                      title={togglingTemplateId === tpl.id ? 'Updating status...' : active ? 'Hide from suggestions' : 'Activate in suggestions'}
+                      className={`p-1.5 rounded-lg disabled:opacity-50 cursor-pointer ${
                         active
                           ? 'text-[var(--cm-success)] hover:bg-[var(--cm-bg-hover)]'
                           : 'text-[var(--cm-text-muted)] hover:text-[var(--cm-success)]'
@@ -1255,11 +1276,12 @@ export function CatalogTemplateManagerSection({
                     </button>
                     <button
                       type="button"
+                      disabled={deletingTemplateId === tpl.id}
                       onClick={() =>
                         setConfirmDeleteId((prev) => (prev === tpl.id ? null : tpl.id))
                       }
                       title="Delete template"
-                      className="p-1.5 text-[var(--cm-text-muted)] hover:text-[var(--cm-danger)] rounded-lg cursor-pointer"
+                      className="p-1.5 text-[var(--cm-text-muted)] hover:text-[var(--cm-danger)] rounded-lg disabled:opacity-50 cursor-pointer"
                     >
                       <Trash2 className="w-3.5 h-3.5" />
                     </button>
@@ -1274,15 +1296,17 @@ export function CatalogTemplateManagerSection({
                     <div className="flex items-center gap-1.5">
                       <button
                         type="button"
+                        disabled={deletingTemplateId === tpl.id}
                         onClick={() => void handleDeleteTemplate(tpl)}
-                        className="px-2 py-1 text-[11px] font-semibold bg-[var(--cm-danger)] text-white rounded cursor-pointer"
+                        className="px-2 py-1 text-[11px] font-semibold bg-[var(--cm-danger)] text-white rounded disabled:opacity-50 cursor-pointer"
                       >
-                        Remove
+                        {deletingTemplateId === tpl.id ? 'Removing...' : 'Remove'}
                       </button>
                       <button
                         type="button"
+                        disabled={deletingTemplateId === tpl.id}
                         onClick={() => setConfirmDeleteId(null)}
-                        className="px-2 py-1 text-[11px] cm-surface border rounded cursor-pointer text-[var(--cm-text-secondary)]"
+                        className="px-2 py-1 text-[11px] cm-surface border rounded disabled:opacity-50 cursor-pointer text-[var(--cm-text-secondary)]"
                       >
                         Cancel
                       </button>

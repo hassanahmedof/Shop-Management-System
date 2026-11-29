@@ -13,7 +13,7 @@ import {
   UserX,
   X,
 } from 'lucide-react';
-import { useMemo, useState } from 'react';
+import { useMemo, useRef, useState } from 'react';
 import {
   Bar,
   BarChart,
@@ -97,6 +97,7 @@ export function StaffManagementPage() {
   const [canViewOwnSales, setCanViewOwnSales] = useState(true);
   const [canViewStock, setCanViewStock] = useState(true);
   const [creating, setCreating] = useState(false);
+  const creatingLockRef = useRef(false);
   const [formError, setFormError] = useState<string | null>(null);
   const [formSuccess, setFormSuccess] = useState<string | null>(null);
 
@@ -111,13 +112,20 @@ export function StaffManagementPage() {
     canViewStock: true,
   });
   const [savingEdit, setSavingEdit] = useState(false);
+  const savingEditLockRef = useRef(false);
   const [editError, setEditError] = useState<string | null>(null);
 
   // Reset Password Modal (shared for Staff & Admins)
   const [resetTarget, setResetTarget] = useState<ResetPasswordTarget | null>(null);
   const [newPassword, setNewPassword] = useState('');
   const [resettingPwd, setResettingPwd] = useState(false);
+  const resettingPwdLockRef = useRef(false);
   const [resetError, setResetError] = useState<string | null>(null);
+
+  const [togglingStaffId, setTogglingStaffId] = useState<string | null>(null);
+  const togglingStaffIdRef = useRef<string | null>(null);
+  const [togglingAdminId, setTogglingAdminId] = useState<string | null>(null);
+  const togglingAdminIdRef = useRef<string | null>(null);
 
   // Performance Period & History Filters
   const [perfPeriod, setPerfPeriod] = useState<PerformancePeriod>('monthly');
@@ -306,9 +314,10 @@ export function StaffManagementPage() {
 
   const handleCreateAccount = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!activeShopId) return;
+    if (!activeShopId || creatingLockRef.current) return;
     setFormError(null);
     setFormSuccess(null);
+    creatingLockRef.current = true;
     setCreating(true);
     try {
       if (accountRole === 'admin') {
@@ -361,14 +370,17 @@ export function StaffManagementPage() {
     } catch (err) {
       setFormError(err instanceof Error ? err.message : 'Failed to create account.');
     } finally {
+      creatingLockRef.current = false;
       setCreating(false);
     }
   };
 
   const handleToggleActive = async (member: StaffMember) => {
-    if (!activeShopId) return;
+    if (!activeShopId || togglingStaffIdRef.current) return;
     setFormError(null);
     setFormSuccess(null);
+    togglingStaffIdRef.current = member.id;
+    setTogglingStaffId(member.id);
     try {
       await updateStaffMember(
         activeShopId,
@@ -394,17 +406,22 @@ export function StaffManagementPage() {
       });
     } catch (err) {
       setFormError(err instanceof Error ? err.message : 'Failed to update staff status.');
+    } finally {
+      togglingStaffIdRef.current = null;
+      setTogglingStaffId(null);
     }
   };
 
   const handleToggleAdminActive = async (member: AdminMember) => {
-    if (!activeShopId) return;
+    if (!activeShopId || togglingAdminIdRef.current) return;
     setFormError(null);
     setFormSuccess(null);
     if (member.isActive && user?.uid && member.authUid === user.uid) {
       setFormError('You cannot deactivate your own currently signed-in Admin account.');
       return;
     }
+    togglingAdminIdRef.current = member.id;
+    setTogglingAdminId(member.id);
     try {
       await updateAdminMember(activeShopId, member, {
         name: member.name,
@@ -422,6 +439,9 @@ export function StaffManagementPage() {
       });
     } catch (err) {
       setFormError(err instanceof Error ? err.message : 'Failed to update admin status.');
+    } finally {
+      togglingAdminIdRef.current = null;
+      setTogglingAdminId(null);
     }
   };
 
@@ -436,8 +456,9 @@ export function StaffManagementPage() {
 
   const handleSaveEdit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!activeShopId || !editingStaff) return;
+    if (!activeShopId || !editingStaff || savingEditLockRef.current) return;
     setEditError(null);
+    savingEditLockRef.current = true;
     setSavingEdit(true);
     try {
       await updateStaffMember(
@@ -464,6 +485,7 @@ export function StaffManagementPage() {
     } catch (err) {
       setEditError(err instanceof Error ? err.message : 'Failed to save staff updates.');
     } finally {
+      savingEditLockRef.current = false;
       setSavingEdit(false);
     }
   };
@@ -476,8 +498,9 @@ export function StaffManagementPage() {
 
   const handleResetPassword = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!activeShopId || !resetTarget) return;
+    if (!activeShopId || !resetTarget || resettingPwdLockRef.current) return;
     setResetError(null);
+    resettingPwdLockRef.current = true;
     setResettingPwd(true);
     try {
       if (resetTarget.kind === 'admin') {
@@ -506,6 +529,7 @@ export function StaffManagementPage() {
     } catch (err) {
       setResetError(err instanceof Error ? err.message : 'Failed to reset password.');
     } finally {
+      resettingPwdLockRef.current = false;
       setResettingPwd(false);
     }
   };
@@ -837,7 +861,7 @@ export function StaffManagementPage() {
                             </button>
                             <button
                               type="button"
-                              disabled={isCurrentSelf && admin.isActive}
+                              disabled={(isCurrentSelf && admin.isActive) || togglingAdminId === admin.id}
                               onClick={() => void handleToggleAdminActive(admin)}
                               className={`inline-flex items-center gap-1 px-2 py-1 text-xs font-medium rounded-lg cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed ${
                                 admin.isActive
@@ -848,12 +872,12 @@ export function StaffManagementPage() {
                               {admin.isActive ? (
                                 <>
                                   <UserX className="w-3.5 h-3.5" />
-                                  <span>Deactivate</span>
+                                  <span>{togglingAdminId === admin.id ? 'Updating...' : 'Deactivate'}</span>
                                 </>
                               ) : (
                                 <>
                                   <UserCheck className="w-3.5 h-3.5" />
-                                  <span>Activate</span>
+                                  <span>{togglingAdminId === admin.id ? 'Updating...' : 'Activate'}</span>
                                 </>
                               )}
                             </button>
@@ -899,7 +923,7 @@ export function StaffManagementPage() {
                         </button>
                         <button
                           type="button"
-                          disabled={isCurrentSelf && admin.isActive}
+                          disabled={(isCurrentSelf && admin.isActive) || togglingAdminId === admin.id}
                           onClick={() => void handleToggleAdminActive(admin)}
                           className={`inline-flex items-center gap-1 px-3 py-1.5 min-h-[36px] text-xs font-medium rounded-lg border cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed ${
                             admin.isActive
@@ -908,7 +932,7 @@ export function StaffManagementPage() {
                           }`}
                         >
                           {admin.isActive ? <UserX className="w-3.5 h-3.5" /> : <UserCheck className="w-3.5 h-3.5" />}
-                          {admin.isActive ? 'Deactivate' : 'Activate'}
+                          {togglingAdminId === admin.id ? 'Updating...' : admin.isActive ? 'Deactivate' : 'Activate'}
                         </button>
                       </div>
                     }
@@ -991,8 +1015,9 @@ export function StaffManagementPage() {
                             </button>
                             <button
                               type="button"
+                              disabled={togglingStaffId === member.id}
                               onClick={() => void handleToggleActive(member)}
-                              className={`inline-flex items-center gap-1 px-2 py-1 text-xs font-medium rounded-lg cursor-pointer ${
+                              className={`inline-flex items-center gap-1 px-2 py-1 text-xs font-medium rounded-lg disabled:opacity-50 cursor-pointer ${
                                 member.isActive
                                   ? 'text-[var(--cm-danger)] hover:bg-[var(--cm-danger-soft)]'
                                   : 'text-[var(--cm-success)] hover:bg-[var(--cm-success-soft)]'
@@ -1001,12 +1026,12 @@ export function StaffManagementPage() {
                               {member.isActive ? (
                                 <>
                                   <UserX className="w-3.5 h-3.5" />
-                                  <span>Deactivate</span>
+                                  <span>{togglingStaffId === member.id ? 'Updating...' : 'Deactivate'}</span>
                                 </>
                               ) : (
                                 <>
                                   <UserCheck className="w-3.5 h-3.5" />
-                                  <span>Activate</span>
+                                  <span>{togglingStaffId === member.id ? 'Updating...' : 'Activate'}</span>
                                 </>
                               )}
                             </button>
@@ -1065,15 +1090,16 @@ export function StaffManagementPage() {
                           </button>
                           <button
                             type="button"
+                            disabled={togglingStaffId === member.id}
                             onClick={() => void handleToggleActive(member)}
-                            className={`inline-flex items-center gap-1 px-2.5 py-1.5 min-h-[36px] text-xs font-medium rounded-lg border cursor-pointer ${
+                            className={`inline-flex items-center gap-1 px-2.5 py-1.5 min-h-[36px] text-xs font-medium rounded-lg border disabled:opacity-50 cursor-pointer ${
                               member.isActive
                                 ? 'text-[var(--cm-danger)] bg-[var(--cm-danger-soft)] border-[var(--cm-danger-border)]'
                                 : 'text-[var(--cm-success)] bg-[var(--cm-success-soft)] border-[var(--cm-success-border)]'
                             }`}
                           >
                             {member.isActive ? <UserX className="w-3.5 h-3.5" /> : <UserCheck className="w-3.5 h-3.5" />}
-                            {member.isActive ? 'Deactivate' : 'Activate'}
+                            {togglingStaffId === member.id ? 'Updating...' : member.isActive ? 'Deactivate' : 'Activate'}
                           </button>
                         </div>
                       </div>

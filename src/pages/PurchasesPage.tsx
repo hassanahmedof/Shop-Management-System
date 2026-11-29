@@ -1,5 +1,5 @@
 import { Ban, CheckCircle2, ChevronDown, ChevronRight, Edit3, Filter, Plus, Search, Trash2, Wallet, X } from 'lucide-react';
-import { useMemo, useState } from 'react';
+import { useMemo, useRef, useState } from 'react';
 import { CompactExpandableRow, CompactSection } from '../components/CompactSection';
 import { SearchableSelect, type SearchableSelectOption } from '../components/SearchableSelect';
 import { SupplierEditModal } from '../components/SupplierEditModal';
@@ -60,6 +60,9 @@ export function PurchasesPage() {
   const [rows, setRows] = useState<PurchaseRowDraft[]>([]);
   const [expandedRowKey, setExpandedRowKey] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
+  const submitLockRef = useRef(false);
+  const [cancellingPurchaseId, setCancellingPurchaseId] = useState<string | null>(null);
+  const cancellingPurchaseIdRef = useRef<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [success, setSuccess] = useState<string | null>(null);
 
@@ -69,6 +72,8 @@ export function PurchasesPage() {
   const [newSupPhone, setNewSupPhone] = useState('');
   const [newSupEmail, setNewSupEmail] = useState('');
   const [newSupAddress, setNewSupAddress] = useState('');
+  const [creatingSupplier, setCreatingSupplier] = useState(false);
+  const creatingSupplierLockRef = useRef(false);
   const [editingSupplier, setEditingSupplier] = useState<Supplier | null>(null);
 
   // Filters & Mobile Expandable State
@@ -85,6 +90,8 @@ export function PurchasesPage() {
   const [settleAmount, setSettleAmount] = useState('');
   const [settleMethod, setSettleMethod] = useState<PaymentMethod>('Cash');
   const [settleErr, setSettleErr] = useState<string | null>(null);
+  const [settling, setSettling] = useState(false);
+  const settlingLockRef = useRef(false);
 
   const [dbFallbackProducts, setDbFallbackProducts] = useState<Product[] | null>(null);
   const [dbFallbackSuppliers, setDbFallbackSuppliers] = useState<Supplier[] | null>(null);
@@ -288,7 +295,7 @@ export function PurchasesPage() {
 
   const handleSavePurchase = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!activeShopId) return;
+    if (!activeShopId || submitLockRef.current) return;
     setError(null);
     setSuccess(null);
 
@@ -321,6 +328,7 @@ export function PurchasesPage() {
       });
     }
 
+    submitLockRef.current = true;
     setSubmitting(true);
     try {
       await createPurchase(activeShopId, {
@@ -344,13 +352,16 @@ export function PurchasesPage() {
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to save purchase.');
     } finally {
+      submitLockRef.current = false;
       setSubmitting(false);
     }
   };
 
   const handleCreateSupplier = async () => {
-    if (!activeShopId || !newSupName.trim()) return;
+    if (!activeShopId || !newSupName.trim() || creatingSupplierLockRef.current) return;
     setError(null);
+    creatingSupplierLockRef.current = true;
+    setCreatingSupplier(true);
     try {
       const id = await createSupplier(activeShopId, {
         name: newSupName.trim(),
@@ -374,24 +385,34 @@ export function PurchasesPage() {
         tone: 'warning',
         durationMs: 4000,
       });
+    } finally {
+      creatingSupplierLockRef.current = false;
+      setCreatingSupplier(false);
     }
   };
 
   const handleSettle = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!activeShopId || !settlingPurchase) return;
+    if (!activeShopId || !settlingPurchase || settlingLockRef.current) return;
     setSettleErr(null);
+    settlingLockRef.current = true;
+    setSettling(true);
     try {
       await settlePurchaseBalance(activeShopId, settlingPurchase, Number(settleAmount) || 0, settleMethod);
       setSettlingPurchase(null);
     } catch (err) {
       setSettleErr(err instanceof Error ? err.message : 'Failed to record payment.');
+    } finally {
+      settlingLockRef.current = false;
+      setSettling(false);
     }
   };
 
   const handleCancelPurchase = async (purchase: Purchase) => {
-    if (!activeShopId) return;
+    if (!activeShopId || cancellingPurchaseIdRef.current) return;
     setError(null);
+    cancellingPurchaseIdRef.current = purchase.id;
+    setCancellingPurchaseId(purchase.id);
     try {
       await cancelPurchase(activeShopId, purchase, 'Cancelled from purchase history');
       showToast({
@@ -407,6 +428,9 @@ export function PurchasesPage() {
         message: msg,
         tone: 'error',
       });
+    } finally {
+      cancellingPurchaseIdRef.current = null;
+      setCancellingPurchaseId(null);
     }
   };
 
@@ -710,15 +734,17 @@ export function PurchasesPage() {
               <div className="flex gap-2">
                 <button
                   type="button"
+                  disabled={creatingSupplier}
                   onClick={() => void handleCreateSupplier()}
-                  className="min-h-[38px] px-3 py-1.5 text-xs font-semibold text-white bg-[var(--cm-accent)] hover:bg-[var(--cm-accent-hover)] rounded-lg cursor-pointer"
+                  className="min-h-[38px] px-3 py-1.5 text-xs font-semibold text-white bg-[var(--cm-accent)] hover:bg-[var(--cm-accent-hover)] disabled:opacity-50 rounded-lg cursor-pointer"
                 >
-                  Save
+                  {creatingSupplier ? 'Saving...' : 'Save'}
                 </button>
                 <button
                   type="button"
+                  disabled={creatingSupplier}
                   onClick={() => setShowNewSupplier(false)}
-                  className="min-h-[38px] px-3 py-1.5 text-xs font-medium text-[var(--cm-text-secondary)] cm-surface border rounded-lg cursor-pointer"
+                  className="min-h-[38px] px-3 py-1.5 text-xs font-medium text-[var(--cm-text-secondary)] cm-surface border rounded-lg disabled:opacity-50 cursor-pointer"
                 >
                   Cancel
                 </button>
@@ -1354,10 +1380,11 @@ export function PurchasesPage() {
                             )}
                             <button
                               type="button"
+                              disabled={cancellingPurchaseId === p.id}
                               onClick={() => void handleCancelPurchase(p)}
-                              className="min-h-[36px] inline-flex items-center gap-1 px-3 py-1 text-xs font-medium text-[var(--cm-danger)] bg-[var(--cm-danger-soft)] border border-[var(--cm-danger-border)] rounded-lg cursor-pointer"
+                              className="min-h-[36px] inline-flex items-center gap-1 px-3 py-1 text-xs font-medium text-[var(--cm-danger)] bg-[var(--cm-danger-soft)] border border-[var(--cm-danger-border)] rounded-lg cursor-pointer disabled:opacity-50"
                             >
-                              <Ban className="w-3.5 h-3.5" /> Cancel PO
+                              <Ban className="w-3.5 h-3.5" /> {cancellingPurchaseId === p.id ? 'Cancelling...' : 'Cancel PO'}
                             </button>
                           </div>
                         )}
@@ -1447,11 +1474,15 @@ export function PurchasesPage() {
                               )}
                               <button
                                 type="button"
+                                disabled={cancellingPurchaseId === p.id}
                                 onClick={() => void handleCancelPurchase(p)}
-                                className="p-1.5 text-[var(--cm-text-muted)] hover:text-[var(--cm-danger)] rounded cursor-pointer"
-                                title="Cancel purchase"
+                                className="inline-flex items-center gap-1 p-1.5 text-[var(--cm-text-muted)] hover:text-[var(--cm-danger)] rounded cursor-pointer disabled:opacity-50"
+                                title={cancellingPurchaseId === p.id ? 'Cancelling purchase...' : 'Cancel purchase'}
                               >
                                 <Ban className="w-4 h-4" />
+                                {cancellingPurchaseId === p.id && (
+                                  <span className="text-xs font-medium text-[var(--cm-danger)]">Cancelling...</span>
+                                )}
                               </button>
                             </div>
                           )}
@@ -1529,16 +1560,18 @@ export function PurchasesPage() {
               <div className="flex justify-end gap-2 pt-2">
                 <button
                   type="button"
+                  disabled={settling}
                   onClick={() => setSettlingPurchase(null)}
-                  className="px-4 py-2 text-sm font-medium text-[var(--cm-text-secondary)] cm-surface border hover:bg-[var(--cm-bg-hover)] rounded-lg cursor-pointer"
+                  className="px-4 py-2 text-sm font-medium text-[var(--cm-text-secondary)] cm-surface border hover:bg-[var(--cm-bg-hover)] rounded-lg disabled:opacity-50 cursor-pointer"
                 >
                   Cancel
                 </button>
                 <button
                   type="submit"
-                  className="px-4 py-2 text-sm font-semibold text-white bg-[var(--cm-accent)] hover:bg-[var(--cm-accent-hover)] rounded-lg cursor-pointer"
+                  disabled={settling}
+                  className="px-4 py-2 text-sm font-semibold text-white bg-[var(--cm-accent)] hover:bg-[var(--cm-accent-hover)] disabled:opacity-50 rounded-lg cursor-pointer"
                 >
-                  Record Payment
+                  {settling ? 'Recording...' : 'Record Payment'}
                 </button>
               </div>
             </form>

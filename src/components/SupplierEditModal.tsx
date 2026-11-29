@@ -1,5 +1,5 @@
 import { AlertCircle, Save, X } from 'lucide-react';
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useToast } from '../contexts/ToastContext';
 import { updateSupplier } from '../services/shopService';
 import type { Supplier } from '../types/shop';
@@ -34,6 +34,7 @@ export function SupplierEditModal({
   const [address, setAddress] = useState(supplier.address || '');
   const [notes, setNotes] = useState(supplier.notes || '');
   const [saving, setSaving] = useState(false);
+  const savingLockRef = useRef(false);
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
@@ -56,7 +57,7 @@ export function SupplierEditModal({
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!shopId) return;
+    if (!shopId || savingLockRef.current) return;
     setError(null);
 
     const trimmedName = name.trim().replace(/\s+/g, ' ');
@@ -74,6 +75,7 @@ export function SupplierEditModal({
       return;
     }
 
+    savingLockRef.current = true;
     setSaving(true);
     try {
       const payload = {
@@ -95,6 +97,7 @@ export function SupplierEditModal({
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to update supplier.');
     } finally {
+      savingLockRef.current = false;
       setSaving(false);
     }
   };

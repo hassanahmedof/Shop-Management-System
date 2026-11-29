@@ -11,7 +11,7 @@ import {
   UserCheck,
   UserPlus,
 } from 'lucide-react';
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useAuth } from '../contexts/AuthContext';
 import { useTheme } from '../contexts/ThemeContext';
 
@@ -57,7 +57,11 @@ export function LoginScreen() {
   const [showStaffPassword, setShowStaffPassword] = useState(false);
 
   const [submittingOwner, setSubmittingOwner] = useState(false);
+  const submittingOwnerLockRef = useRef(false);
   const [submittingStaff, setSubmittingStaff] = useState(false);
+  const submittingStaffLockRef = useRef(false);
+  const sendingResetLockRef = useRef(false);
+  const recoveringGoogleLockRef = useRef(false);
 
   useEffect(() => {
     if (ownerSetupCompleted === false) {
@@ -85,6 +89,7 @@ export function LoginScreen() {
 
   const handleOwnerSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (submittingOwnerLockRef.current) return;
     clearAuthError();
     setLocalError(null);
     setResetNotice(null);
@@ -99,6 +104,7 @@ export function LoginScreen() {
         return;
       }
 
+      submittingOwnerLockRef.current = true;
       setSubmittingOwner(true);
       try {
         await setupInitialAdmin({
@@ -110,22 +116,26 @@ export function LoginScreen() {
       } catch {
         // Error surfaced via authError in AuthContext
       } finally {
+        submittingOwnerLockRef.current = false;
         setSubmittingOwner(false);
       }
       return;
     }
 
+    submittingOwnerLockRef.current = true;
     setSubmittingOwner(true);
     try {
       await signInOwnerWithEmail(ownerEmail, ownerPassword);
     } catch {
       // Error surfaced via authError in AuthContext
     } finally {
+      submittingOwnerLockRef.current = false;
       setSubmittingOwner(false);
     }
   };
 
   const handleSendPasswordReset = async () => {
+    if (sendingResetLockRef.current) return;
     setLocalError(null);
     setResetNotice(null);
     const targetEmail = (recoveryEmail.trim() || (ownerEmail.includes('@') ? ownerEmail.trim() : '')).toLowerCase();
@@ -134,6 +144,7 @@ export function LoginScreen() {
       setLocalError('Enter your Owner email address in the recovery box below, then click "Send Password Setup Link".');
       return;
     }
+    sendingResetLockRef.current = true;
     setSendingReset(true);
     try {
       await sendAdminPasswordReset(targetEmail);
@@ -146,34 +157,41 @@ export function LoginScreen() {
         err instanceof Error ? err.message : 'Unable to send password reset email. Check the email address and try again.'
       );
     } finally {
+      sendingResetLockRef.current = false;
       setSendingReset(false);
     }
   };
 
   const handleGoogleRecovery = async () => {
+    if (recoveringGoogleLockRef.current) return;
     clearAuthError();
     setLocalError(null);
     setResetNotice(null);
+    recoveringGoogleLockRef.current = true;
     setRecoveringGoogle(true);
     try {
       await recoverOwnerWithGoogle();
     } catch {
       // Error surfaced via authError in AuthContext
     } finally {
+      recoveringGoogleLockRef.current = false;
       setRecoveringGoogle(false);
     }
   };
 
   const handleStaffSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (submittingStaffLockRef.current) return;
     setLocalError(null);
     setResetNotice(null);
+    submittingStaffLockRef.current = true;
     setSubmittingStaff(true);
     try {
       await signInAsStaff(username, staffPassword);
     } catch {
       // Error surfaced via authError in AuthContext
     } finally {
+      submittingStaffLockRef.current = false;
       setSubmittingStaff(false);
     }
   };

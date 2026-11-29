@@ -1,5 +1,5 @@
 import { Check, Edit3, Plus, Power, Search, Trash2, X } from 'lucide-react';
-import { useMemo, useState } from 'react';
+import { useMemo, useRef, useState } from 'react';
 import { useToast } from '../contexts/ToastContext';
 import {
   createBrand,
@@ -40,6 +40,7 @@ export function BrandManagerSection({
   const [newBrandName, setNewBrandName] = useState('');
   const [newBrandCatIds, setNewBrandCatIds] = useState<string[]>([]);
   const [savingNew, setSavingNew] = useState(false);
+  const savingNewLockRef = useRef(false);
 
   // Edit brand state
   const [editingBrandId, setEditingBrandId] = useState<string | null>(null);
@@ -47,9 +48,14 @@ export function BrandManagerSection({
   const [editCatIds, setEditCatIds] = useState<string[]>([]);
   const [editIsActive, setEditIsActive] = useState(true);
   const [savingEdit, setSavingEdit] = useState(false);
+  const savingEditLockRef = useRef(false);
 
   // Delete confirmation (prevent accidental deletion of brands attached to products)
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+  const [togglingBrandId, setTogglingBrandId] = useState<string | null>(null);
+  const togglingBrandIdRef = useRef<string | null>(null);
+  const [deletingBrandId, setDeletingBrandId] = useState<string | null>(null);
+  const deletingBrandIdRef = useRef<string | null>(null);
 
   const categoryNameMap = useMemo(
     () => new Map(categories.map((c) => [c.id, c.name])),
@@ -125,7 +131,7 @@ export function BrandManagerSection({
   };
 
   const handleAddBrand = async () => {
-    if (!shopId || !newBrandName.trim()) return;
+    if (!shopId || !newBrandName.trim() || savingNewLockRef.current) return;
     if (newExactMatch) {
       showToast({
         title: 'Duplicate brand prevented',
@@ -136,6 +142,7 @@ export function BrandManagerSection({
       return;
     }
 
+    savingNewLockRef.current = true;
     setSavingNew(true);
     try {
       const trimmed = newBrandName.trim().replace(/\s+/g, ' ');
@@ -161,12 +168,13 @@ export function BrandManagerSection({
         durationMs: 4000,
       });
     } finally {
+      savingNewLockRef.current = false;
       setSavingNew(false);
     }
   };
 
   const handleSaveEdit = async () => {
-    if (!shopId || !editingBrandId || !editName.trim()) return;
+    if (!shopId || !editingBrandId || !editName.trim() || savingEditLockRef.current) return;
     if (editExactMatch) {
       showToast({
         title: 'Duplicate brand prevented',
@@ -177,6 +185,7 @@ export function BrandManagerSection({
       return;
     }
 
+    savingEditLockRef.current = true;
     setSavingEdit(true);
     try {
       const trimmed = editName.trim().replace(/\s+/g, ' ');
@@ -200,13 +209,16 @@ export function BrandManagerSection({
         durationMs: 4000,
       });
     } finally {
+      savingEditLockRef.current = false;
       setSavingEdit(false);
     }
   };
 
   const handleToggleActive = async (b: Brand) => {
-    if (!shopId) return;
+    if (!shopId || togglingBrandIdRef.current) return;
     const nextActive = !isBrandActive(b);
+    togglingBrandIdRef.current = b.id;
+    setTogglingBrandId(b.id);
     try {
       await toggleBrandStatus(shopId, b.id, nextActive);
       showToast({
@@ -223,11 +235,16 @@ export function BrandManagerSection({
         message: err instanceof Error ? err.message : 'Could not update brand status.',
         tone: 'error',
       });
+    } finally {
+      togglingBrandIdRef.current = null;
+      setTogglingBrandId(null);
     }
   };
 
   const handleDeleteBrand = async (b: Brand) => {
-    if (!shopId) return;
+    if (!shopId || deletingBrandIdRef.current) return;
+    deletingBrandIdRef.current = b.id;
+    setDeletingBrandId(b.id);
     try {
       await deleteBrand(shopId, b.id);
       setConfirmDeleteId(null);
@@ -244,6 +261,9 @@ export function BrandManagerSection({
         message: err instanceof Error ? err.message : 'Could not delete brand.',
         tone: 'error',
       });
+    } finally {
+      deletingBrandIdRef.current = null;
+      setDeletingBrandId(null);
     }
   };
 
@@ -486,9 +506,10 @@ export function BrandManagerSection({
                     </button>
                     <button
                       type="button"
+                      disabled={togglingBrandId === b.id}
                       onClick={() => void handleToggleActive(b)}
-                      title={active ? 'Deactivate brand' : 'Activate brand'}
-                      className={`p-1.5 rounded-lg cursor-pointer ${
+                      title={togglingBrandId === b.id ? 'Updating status...' : active ? 'Deactivate brand' : 'Activate brand'}
+                      className={`p-1.5 rounded-lg disabled:opacity-50 cursor-pointer ${
                         active
                           ? 'text-[var(--cm-success)] hover:bg-[var(--cm-bg-hover)]'
                           : 'text-[var(--cm-text-muted)] hover:text-[var(--cm-success)]'
@@ -498,11 +519,12 @@ export function BrandManagerSection({
                     </button>
                     <button
                       type="button"
+                      disabled={deletingBrandId === b.id}
                       onClick={() =>
                         setConfirmDeleteId((prev) => (prev === b.id ? null : b.id))
                       }
                       title="Delete brand"
-                      className="p-1.5 text-[var(--cm-text-muted)] hover:text-[var(--cm-danger)] rounded-lg cursor-pointer"
+                      className="p-1.5 text-[var(--cm-text-muted)] hover:text-[var(--cm-danger)] rounded-lg disabled:opacity-50 cursor-pointer"
                     >
                       <Trash2 className="w-3.5 h-3.5" />
                     </button>
@@ -520,26 +542,29 @@ export function BrandManagerSection({
                       {linkedProducts > 0 && active && (
                         <button
                           type="button"
+                          disabled={togglingBrandId === b.id}
                           onClick={() => {
                             setConfirmDeleteId(null);
                             void handleToggleActive(b);
                           }}
-                          className="px-2 py-1 text-[11px] font-semibold cm-surface border rounded cursor-pointer text-[var(--cm-text-primary)]"
+                          className="px-2 py-1 text-[11px] font-semibold cm-surface border rounded disabled:opacity-50 cursor-pointer text-[var(--cm-text-primary)]"
                         >
-                          Deactivate Instead
+                          {togglingBrandId === b.id ? 'Updating...' : 'Deactivate Instead'}
                         </button>
                       )}
                       <button
                         type="button"
+                        disabled={deletingBrandId === b.id}
                         onClick={() => void handleDeleteBrand(b)}
-                        className="px-2 py-1 text-[11px] font-semibold bg-[var(--cm-danger)] text-white rounded cursor-pointer"
+                        className="px-2 py-1 text-[11px] font-semibold bg-[var(--cm-danger)] text-white rounded disabled:opacity-50 cursor-pointer"
                       >
-                        Delete
+                        {deletingBrandId === b.id ? 'Deleting...' : 'Delete'}
                       </button>
                       <button
                         type="button"
+                        disabled={deletingBrandId === b.id}
                         onClick={() => setConfirmDeleteId(null)}
-                        className="px-2 py-1 text-[11px] cm-surface border rounded cursor-pointer text-[var(--cm-text-secondary)]"
+                        className="px-2 py-1 text-[11px] cm-surface border rounded disabled:opacity-50 cursor-pointer text-[var(--cm-text-secondary)]"
                       >
                         Cancel
                       </button>

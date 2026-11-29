@@ -1,5 +1,5 @@
 import { ClipboardCheck, Search } from 'lucide-react';
-import { useMemo, useState } from 'react';
+import { useMemo, useRef, useState } from 'react';
 import { CompactExpandableRow, CompactSection } from '../components/CompactSection';
 import { SearchableSelect, type SearchableSelectOption } from '../components/SearchableSelect';
 import { useAuth } from '../contexts/AuthContext';
@@ -73,6 +73,7 @@ export function StockAdjustmentsPage() {
   const [reason, setReason] = useState('');
   const [notes, setNotes] = useState('');
   const [submitting, setSubmitting] = useState(false);
+  const submitLockRef = useRef(false);
   const [error, setError] = useState<string | null>(null);
   const [success, setSuccess] = useState<string | null>(null);
 
@@ -169,7 +170,7 @@ export function StockAdjustmentsPage() {
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!activeShopId) return;
+    if (!activeShopId || submitLockRef.current) return;
     setError(null);
     setSuccess(null);
 
@@ -193,6 +194,7 @@ export function StockAdjustmentsPage() {
       return;
     }
 
+    submitLockRef.current = true;
     setSubmitting(true);
     try {
       await createStockAdjustment(activeShopId, {
@@ -219,6 +221,7 @@ export function StockAdjustmentsPage() {
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to save adjustment.');
     } finally {
+      submitLockRef.current = false;
       setSubmitting(false);
     }
   };

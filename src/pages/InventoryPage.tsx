@@ -1,5 +1,5 @@
 import { AlertTriangle, ArrowDown, ArrowUp, Filter, Layers, Plus, Search, X } from 'lucide-react';
-import { useMemo, useState } from 'react';
+import { useMemo, useRef, useState } from 'react';
 import { CompactExpandableRow } from '../components/CompactSection';
 import { SearchableSelect, type SearchableSelectOption } from '../components/SearchableSelect';
 import { useAuth } from '../contexts/AuthContext';
@@ -139,6 +139,7 @@ export function InventoryPage() {
   const [adjustReason, setAdjustReason] = useState('Manual inventory update');
   const [adjustErr, setAdjustErr] = useState<string | null>(null);
   const [savingAdjust, setSavingAdjust] = useState(false);
+  const savingAdjustLockRef = useRef(false);
 
   const inventoryMetrics = useMemo(() => {
     let totalUnits = 0;
@@ -241,7 +242,7 @@ export function InventoryPage() {
 
   const handleQuickAdjust = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!activeShopId || !adjustProduct) return;
+    if (!activeShopId || !adjustProduct || savingAdjustLockRef.current) return;
     setAdjustErr(null);
     const qty = roundStockQty(Number(adjustQty));
     if (!Number.isFinite(qty) || qty <= 0) {
@@ -252,6 +253,7 @@ export function InventoryPage() {
       ? roundStockQty(Number(adjustEmptyDelta) || 0)
       : 0;
 
+    savingAdjustLockRef.current = true;
     setSavingAdjust(true);
     try {
       await createStockAdjustment(activeShopId, {
@@ -274,6 +276,7 @@ export function InventoryPage() {
     } catch (err) {
       setAdjustErr(err instanceof Error ? err.message : 'Failed to update stock.');
     } finally {
+      savingAdjustLockRef.current = false;
       setSavingAdjust(false);
     }
   };

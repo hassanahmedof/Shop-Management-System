@@ -1,5 +1,5 @@
 import { ChevronDown, Download, FileSpreadsheet, FileText, Filter, X } from 'lucide-react';
-import { useMemo, useState } from 'react';
+import { useMemo, useRef, useState } from 'react';
 import { CompactExpandableRow, CompactSection } from '../components/CompactSection';
 import { SearchableSelect, type SearchableSelectOption } from '../components/SearchableSelect';
 import { useAuth } from '../contexts/AuthContext';
@@ -39,6 +39,7 @@ export function ReportsPage() {
   const activeShopId = shopId || user?.uid || '';
   const { showToast } = useToast();
   const [exportingFormat, setExportingFormat] = useState<'pdf' | 'excel' | null>(null);
+  const exportLockRef = useRef(false);
   const {
     products,
     categories,
@@ -353,6 +354,8 @@ export function ReportsPage() {
               type="button"
               disabled={exportingFormat !== null}
               onClick={() => {
+                if (exportLockRef.current) return;
+                exportLockRef.current = true;
                 setExportingFormat('pdf');
                 void exportReportPDF(report, shopName)
                   .catch((err) => {
@@ -362,7 +365,10 @@ export function ReportsPage() {
                       tone: 'error',
                     });
                   })
-                  .finally(() => setExportingFormat(null));
+                  .finally(() => {
+                    exportLockRef.current = false;
+                    setExportingFormat(null);
+                  });
               }}
               className="flex-1 sm:flex-initial inline-flex items-center justify-center gap-1.5 px-3.5 py-2 min-h-[40px] sm:min-h-[36px] text-xs sm:text-sm font-semibold text-white bg-[var(--cm-accent)] hover:bg-[var(--cm-accent-hover)] disabled:opacity-60 rounded-lg transition-colors cursor-pointer"
             >
@@ -373,6 +379,8 @@ export function ReportsPage() {
               type="button"
               disabled={exportingFormat !== null}
               onClick={() => {
+                if (exportLockRef.current) return;
+                exportLockRef.current = true;
                 setExportingFormat('excel');
                 void exportReportExcel(report, shopName)
                   .catch((err) => {
@@ -382,7 +390,10 @@ export function ReportsPage() {
                       tone: 'error',
                     });
                   })
-                  .finally(() => setExportingFormat(null));
+                  .finally(() => {
+                    exportLockRef.current = false;
+                    setExportingFormat(null);
+                  });
               }}
               className="flex-1 sm:flex-initial inline-flex items-center justify-center gap-1.5 px-3.5 py-2 min-h-[40px] sm:min-h-[36px] text-xs sm:text-sm font-semibold text-[var(--cm-text-secondary)] bg-[var(--cm-bg-surface)] border border-[var(--cm-border)] hover:bg-[var(--cm-bg-hover)] disabled:opacity-60 rounded-lg transition-colors cursor-pointer"
             >

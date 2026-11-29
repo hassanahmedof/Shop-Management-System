@@ -13,7 +13,7 @@ import {
   Trash2,
   X,
 } from 'lucide-react';
-import { Fragment, useMemo, useState } from 'react';
+import { Fragment, useMemo, useRef, useState } from 'react';
 import { CompactExpandableRow } from '../components/CompactSection';
 import { ProductRelatedSuggestions } from '../components/ProductRelatedSuggestions';
 import { SearchableSelect, type SearchableSelectOption } from '../components/SearchableSelect';
@@ -364,6 +364,9 @@ export function ProductsPage({ onOpenCatalogSettings }: ProductsPageProps = {}) 
   });
   const [showColdDrinkSection, setShowColdDrinkSection] = useState(false);
   const [saving, setSaving] = useState(false);
+  const savingLockRef = useRef(false);
+  const [deletingProductId, setDeletingProductId] = useState<string | null>(null);
+  const deletingProductIdRef = useRef<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
   // Quick inline add for Category / Brand / Supplier
@@ -371,6 +374,8 @@ export function ProductsPage({ onOpenCatalogSettings }: ProductsPageProps = {}) 
   const [quickName, setQuickName] = useState('');
   const [quickPhone, setQuickPhone] = useState('');
   const [quickBrandCategoryIds, setQuickBrandCategoryIds] = useState<string[]>([]);
+  const [quickSaving, setQuickSaving] = useState(false);
+  const quickSavingLockRef = useRef(false);
   const [filterBrandsByCategory, setFilterBrandsByCategory] = useState(true);
 
   // Catalog suggestion picker & unknown product template creation
@@ -828,7 +833,7 @@ export function ProductsPage({ onOpenCatalogSettings }: ProductsPageProps = {}) 
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!activeShopId) return;
+    if (!activeShopId || savingLockRef.current) return;
     setError(null);
 
     if (!form.name.trim()) {
@@ -896,6 +901,7 @@ export function ProductsPage({ onOpenCatalogSettings }: ProductsPageProps = {}) 
     const brand = brands.find((b) => b.id === form.brandId);
     const sup = suppliers.find((s) => s.id === form.supplierId);
 
+    savingLockRef.current = true;
     setSaving(true);
     try {
       const payload = {
@@ -1012,12 +1018,15 @@ export function ProductsPage({ onOpenCatalogSettings }: ProductsPageProps = {}) 
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to save product.');
     } finally {
+      savingLockRef.current = false;
       setSaving(false);
     }
   };
 
   const handleQuickCreate = async () => {
-    if (!activeShopId || !quickName.trim()) return;
+    if (!activeShopId || !quickName.trim() || quickSavingLockRef.current) return;
+    quickSavingLockRef.current = true;
+    setQuickSaving(true);
     try {
       if (quickType === 'category') {
         const trimmed = quickName.trim();
@@ -1092,6 +1101,35 @@ export function ProductsPage({ onOpenCatalogSettings }: ProductsPageProps = {}) 
       const msg = err instanceof Error ? err.message : 'Failed to create item.';
       setError(msg);
       showToast({ title: 'Could not add item', message: msg, tone: 'error' });
+    } finally {
+      quickSavingLockRef.current = false;
+      setQuickSaving(false);
+    }
+  };
+
+  const handleDeleteProduct = async (p: Product) => {
+    if (!activeShopId || deletingProductIdRef.current) return;
+    const hasHistoricalTransactions =
+      saleItems.some((item) => item.productId === p.id) ||
+      purchaseItems.some((item) => item.productId === p.id);
+    deletingProductIdRef.current = p.id;
+    setDeletingProductId(p.id);
+    try {
+      await deleteProduct(activeShopId, p, { hasHistoricalTransactions });
+      showToast({ title: 'Product deleted', message: p.name, tone: 'info' });
+    } catch (err) {
+      showToast({
+        title: 'Cannot delete product',
+        message:
+          err instanceof Error
+            ? err.message
+            : 'Archive the product instead to preserve history.',
+        tone: 'warning',
+        durationMs: 5000,
+      });
+    } finally {
+      deletingProductIdRef.current = null;
+      setDeletingProductId(null);
     }
   };
 
@@ -1387,30 +1425,12 @@ export function ProductsPage({ onOpenCatalogSettings }: ProductsPageProps = {}) 
                           </button>
                           <button
                             type="button"
-                            onClick={async () => {
-                              if (!activeShopId) return;
-                              const hasHistoricalTransactions =
-                                saleItems.some((item) => item.productId === p.id) ||
-                                purchaseItems.some((item) => item.productId === p.id);
-                              try {
-                                await deleteProduct(activeShopId, p, { hasHistoricalTransactions });
-                                showToast({ title: 'Product deleted', message: p.name, tone: 'info' });
-                              } catch (err) {
-                                showToast({
-                                  title: 'Cannot delete product',
-                                  message:
-                                    err instanceof Error
-                                      ? err.message
-                                      : 'Archive the product instead to preserve history.',
-                                  tone: 'warning',
-                                  durationMs: 5000,
-                                });
-                              }
-                            }}
-                            className="min-h-[36px] px-3 py-1.5 text-xs font-medium text-[var(--cm-danger)] bg-[var(--cm-danger-soft)] border border-[var(--cm-danger-border)] rounded-lg inline-flex items-center gap-1.5 cursor-pointer"
+                            disabled={deletingProductId === p.id}
+                            onClick={() => void handleDeleteProduct(p)}
+                            className="min-h-[36px] px-3 py-1.5 text-xs font-medium text-[var(--cm-danger)] bg-[var(--cm-danger-soft)] border border-[var(--cm-danger-border)] rounded-lg inline-flex items-center gap-1.5 disabled:opacity-50 cursor-pointer"
                           >
                             <Trash2 className="w-3.5 h-3.5" />
-                            <span>Delete</span>
+                            <span>{deletingProductId === p.id ? 'Deleting...' : 'Delete'}</span>
                           </button>
                         </div>
                       </div>
@@ -1572,30 +1592,16 @@ export function ProductsPage({ onOpenCatalogSettings }: ProductsPageProps = {}) 
                               </button>
                               <button
                                 type="button"
-                                onClick={async () => {
-                                  if (!activeShopId) return;
-                                  const hasHistoricalTransactions =
-                                    saleItems.some((item) => item.productId === p.id) ||
-                                    purchaseItems.some((item) => item.productId === p.id);
-                                  try {
-                                    await deleteProduct(activeShopId, p, { hasHistoricalTransactions });
-                                    showToast({ title: 'Product deleted', message: p.name, tone: 'info' });
-                                  } catch (err) {
-                                    showToast({
-                                      title: 'Cannot delete product',
-                                      message:
-                                        err instanceof Error
-                                          ? err.message
-                                          : 'Archive the product instead to preserve history.',
-                                      tone: 'warning',
-                                      durationMs: 5000,
-                                    });
-                                  }
-                                }}
-                                className="p-1.5 text-[var(--cm-text-muted)] hover:text-[var(--cm-danger)] rounded cursor-pointer"
-                                title="Delete product"
+                                disabled={deletingProductId === p.id}
+                                onClick={() => void handleDeleteProduct(p)}
+                                className="inline-flex items-center gap-1 p-1.5 text-[var(--cm-text-muted)] hover:text-[var(--cm-danger)] rounded disabled:opacity-50 cursor-pointer"
+                                title={deletingProductId === p.id ? 'Deleting product...' : 'Delete product'}
+                                aria-label={`Delete ${p.name}`}
                               >
                                 <Trash2 className="w-4 h-4" />
+                                {deletingProductId === p.id && (
+                                  <span className="text-xs font-medium text-[var(--cm-danger)]">Deleting...</span>
+                                )}
                               </button>
                             </div>
                           </td>
@@ -2213,21 +2219,22 @@ export function ProductsPage({ onOpenCatalogSettings }: ProductsPageProps = {}) 
                       )}
                       <button
                         type="button"
-                        disabled={!quickName.trim() || Boolean(quickType === 'brand' && quickBrandExactMatch)}
+                        disabled={quickSaving || !quickName.trim() || Boolean(quickType === 'brand' && quickBrandExactMatch)}
                         onClick={() => void handleQuickCreate()}
                         className="px-3 py-1.5 text-xs font-semibold text-white bg-[var(--cm-accent)] hover:bg-[var(--cm-accent-hover)] disabled:opacity-50 disabled:cursor-not-allowed rounded-lg cursor-pointer"
                       >
-                        {quickType === 'brand' ? 'Save Brand' : 'Save'}
+                        {quickSaving ? 'Saving...' : quickType === 'brand' ? 'Save Brand' : 'Save'}
                       </button>
                       <button
                         type="button"
+                        disabled={quickSaving}
                         onClick={() => {
                           setQuickType(null);
                           setQuickName('');
                           setQuickPhone('');
                           setQuickBrandCategoryIds([]);
                         }}
-                        className="px-3 py-1.5 text-xs font-medium text-[var(--cm-text-secondary)] cm-surface border rounded-lg cursor-pointer"
+                        className="px-3 py-1.5 text-xs font-medium text-[var(--cm-text-secondary)] cm-surface border rounded-lg disabled:opacity-50 cursor-pointer"
                       >
                         Cancel
                       </button>

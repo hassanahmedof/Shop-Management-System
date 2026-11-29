@@ -142,9 +142,38 @@ export function SettingsPage() {
     tone: 'success' | 'error';
     message: string;
   } | null>(null);
+  const [exportingBackup, setExportingBackup] = useState(false);
+  const [exportingWorkbook, setExportingWorkbook] = useState(false);
+  const [togglingAutoSync, setTogglingAutoSync] = useState(false);
+  const [addingCategory, setAddingCategory] = useState(false);
+  const [deletingCategoryId, setDeletingCategoryId] = useState<string | null>(null);
+  const [addingSupplier, setAddingSupplier] = useState(false);
+  const [deletingSupplierId, setDeletingSupplierId] = useState<string | null>(null);
+  const [addingExpCategory, setAddingExpCategory] = useState(false);
+  const [deletingExpCategoryId, setDeletingExpCategoryId] = useState<string | null>(null);
+
+  const savingLockRef = useRef(false);
+  const exportingBackupLockRef = useRef(false);
+  const sheetsActionLockRef = useRef(false);
+  const checkingServerConfigLockRef = useRef(false);
+  const exportingWorkbookLockRef = useRef(false);
+  const togglingAutoSyncLockRef = useRef(false);
+  const savingServiceAccountLockRef = useRef(false);
+  const loadingDiscordCapsLockRef = useRef(false);
+  const retryingDiscordLockRef = useRef(false);
+  const testingDiscordLockRef = useRef(false);
+  const savingDiscordWebhookLockRef = useRef(false);
+  const removingDiscordWebhookLockRef = useRef(false);
+  const addingCategoryLockRef = useRef(false);
+  const deletingCategoryIdRef = useRef<string | null>(null);
+  const addingSupplierLockRef = useRef(false);
+  const deletingSupplierIdRef = useRef<string | null>(null);
+  const addingExpCategoryLockRef = useRef(false);
+  const deletingExpCategoryIdRef = useRef<string | null>(null);
 
   const loadDiscordCapabilities = async () => {
-    if (!user) return;
+    if (!user || loadingDiscordCapsLockRef.current) return;
+    loadingDiscordCapsLockRef.current = true;
     setLoadingDiscordCaps(true);
     try {
       const caps = await fetchDiscordCapabilities();
@@ -152,7 +181,20 @@ export function SettingsPage() {
     } catch {
       // Non-fatal UI check
     } finally {
+      loadingDiscordCapsLockRef.current = false;
       setLoadingDiscordCaps(false);
+    }
+  };
+
+  const handleRetryDiscord = async () => {
+    if (retryingDiscordLockRef.current) return;
+    retryingDiscordLockRef.current = true;
+    setRetryingDiscord(true);
+    try {
+      await retryFailedDiscordNotifications(activeShopId || undefined);
+    } finally {
+      retryingDiscordLockRef.current = false;
+      setRetryingDiscord(false);
     }
   };
 
@@ -181,7 +223,8 @@ export function SettingsPage() {
 
   const handleSaveSettings = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!activeShopId) return;
+    if (!activeShopId || savingLockRef.current) return;
+    savingLockRef.current = true;
     setSaving(true);
     setSavedMsg(null);
     try {
@@ -201,54 +244,70 @@ export function SettingsPage() {
         durationMs: 3500,
       });
     } finally {
+      savingLockRef.current = false;
       setSaving(false);
     }
   };
 
   const handleManualBackupExport = async () => {
-    if (!activeShopId) return;
-    const payload = {
-      exportedAt: new Date().toISOString(),
-      timezone: 'Asia/Karachi',
-      currency: 'PKR',
-      dateFormat: 'DD-MM-YYYY',
-      settings,
-      categories,
-      brands,
-      suppliers,
-      products,
-      sales,
-      saleItems,
-      purchases,
-      purchaseItems,
-      expenseCategories,
-      expenses,
-      stockMovements,
-      stockAdjustments,
-    };
+    if (!activeShopId || exportingBackupLockRef.current) return;
+    exportingBackupLockRef.current = true;
+    setExportingBackup(true);
+    try {
+      const payload = {
+        exportedAt: new Date().toISOString(),
+        timezone: 'Asia/Karachi',
+        currency: 'PKR',
+        dateFormat: 'DD-MM-YYYY',
+        settings,
+        categories,
+        brands,
+        suppliers,
+        products,
+        sales,
+        saleItems,
+        purchases,
+        purchaseItems,
+        expenseCategories,
+        expenses,
+        stockMovements,
+        stockAdjustments,
+      };
 
-    const json = JSON.stringify(payload, null, 2);
-    const blob = new Blob([json], { type: 'application/json' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `shop_backup_${getKarachiDateIso()}.json`;
-    a.click();
-    URL.revokeObjectURL(url);
+      const json = JSON.stringify(payload, null, 2);
+      const blob = new Blob([json], { type: 'application/json' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `shop_backup_${getKarachiDateIso()}.json`;
+      a.click();
+      URL.revokeObjectURL(url);
 
-    const totalCount =
-      products.length + sales.length + purchases.length + expenses.length + stockAdjustments.length;
-    await recordBackupSnapshot(activeShopId, 'manual', totalCount, 'Manual JSON backup downloaded');
-    showToast({
-      title: 'Backup Exported',
-      message: 'Downloaded JSON snapshot for all shop records.',
-      tone: 'success',
-      durationMs: 3500,
-    });
+      const totalCount =
+        products.length + sales.length + purchases.length + expenses.length + stockAdjustments.length;
+      await recordBackupSnapshot(activeShopId, 'manual', totalCount, 'Manual JSON backup downloaded');
+      showToast({
+        title: 'Backup Exported',
+        message: 'Downloaded JSON snapshot for all shop records.',
+        tone: 'success',
+        durationMs: 3500,
+      });
+    } catch (err) {
+      showToast({
+        title: 'Backup Export Failed',
+        message: err instanceof Error ? err.message : 'Unable to record backup snapshot.',
+        tone: 'error',
+        durationMs: 4000,
+      });
+    } finally {
+      exportingBackupLockRef.current = false;
+      setExportingBackup(false);
+    }
   };
 
   const handleConnectSheets = async () => {
-    if (!sheetsSync) return;
+    if (!sheetsSync || sheetsActionLockRef.current) return;
+    sheetsActionLockRef.current = true;
     setSheetsActionBusy(true);
     setSheetsActionFeedback(null);
     try {
@@ -264,12 +323,14 @@ export function SettingsPage() {
         message: err instanceof Error ? err.message : 'Unable to initialize Google Sheets.',
       });
     } finally {
+      sheetsActionLockRef.current = false;
       setSheetsActionBusy(false);
     }
   };
 
   const handleConfirmedSheetsAction = async () => {
-    if (!sheetsSync || !confirmAction) return;
+    if (!sheetsSync || !confirmAction || sheetsActionLockRef.current) return;
+    sheetsActionLockRef.current = true;
     const action = confirmAction;
     setConfirmAction(null);
     setSheetsActionBusy(true);
@@ -325,12 +386,14 @@ export function SettingsPage() {
         });
       }
     } finally {
+      sheetsActionLockRef.current = false;
       setSheetsActionBusy(false);
     }
   };
 
   const handleRefreshServerCapabilities = async () => {
-    if (!sheetsSync) return;
+    if (!sheetsSync || checkingServerConfigLockRef.current) return;
+    checkingServerConfigLockRef.current = true;
     setCheckingServerConfig(true);
     try {
       await sheetsSync.refreshCapabilities();
@@ -339,12 +402,15 @@ export function SettingsPage() {
         message: 'Checked server Google Sheets configuration.',
       });
     } finally {
+      checkingServerConfigLockRef.current = false;
       setCheckingServerConfig(false);
     }
   };
 
   const handleExportAllTabsWorkbook = async () => {
-    if (!sheetsSync) return;
+    if (!sheetsSync || exportingWorkbookLockRef.current) return;
+    exportingWorkbookLockRef.current = true;
+    setExportingWorkbook(true);
     try {
       const { filename, totalRows, tabCount } = await sheetsSync.exportWorkbook();
       setSheetsActionFeedback({
@@ -356,6 +422,9 @@ export function SettingsPage() {
         tone: 'error',
         message: err instanceof Error ? err.message : 'Unable to export Excel workbook.',
       });
+    } finally {
+      exportingWorkbookLockRef.current = false;
+      setExportingWorkbook(false);
     }
   };
 
@@ -410,13 +479,14 @@ export function SettingsPage() {
 
   const handleSaveServiceAccount = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!sheetsSync) return;
+    if (!sheetsSync || savingServiceAccountLockRef.current) return;
     const validationErr = validateServiceAccountClientInput(serviceAccountJsonInput);
     if (validationErr) {
       setServiceAccountFeedback({ tone: 'error', message: validationErr });
       return;
     }
 
+    savingServiceAccountLockRef.current = true;
     setSavingServiceAccount(true);
     setServiceAccountFeedback(null);
     setSheetsActionFeedback(null);
@@ -440,6 +510,7 @@ export function SettingsPage() {
             : 'Unable to verify or store Google Service Account JSON.',
       });
     } finally {
+      savingServiceAccountLockRef.current = false;
       setSavingServiceAccount(false);
     }
   };
@@ -788,14 +859,7 @@ export function SettingsPage() {
                     <button
                       type="button"
                       disabled={retryingDiscord}
-                      onClick={async () => {
-                        setRetryingDiscord(true);
-                        try {
-                          await retryFailedDiscordNotifications(activeShopId || undefined);
-                        } finally {
-                          setRetryingDiscord(false);
-                        }
-                      }}
+                      onClick={() => void handleRetryDiscord()}
                       className="px-2 py-0.5 text-[11px] font-semibold text-[var(--cm-warning)] bg-[var(--cm-warning-soft)] border border-[var(--cm-warning-border)] rounded cursor-pointer disabled:opacity-50"
                     >
                       {retryingDiscord ? 'Retrying...' : 'Retry'}
@@ -848,6 +912,8 @@ export function SettingsPage() {
               type="button"
               disabled={testingDiscord || !discordCaps?.configured}
               onClick={async () => {
+                if (testingDiscordLockRef.current) return;
+                testingDiscordLockRef.current = true;
                 setTestingDiscord(true);
                 setDiscordFeedback(null);
                 try {
@@ -874,6 +940,7 @@ export function SettingsPage() {
                     message: err instanceof Error ? err.message : 'Unable to send test alert.',
                   });
                 } finally {
+                  testingDiscordLockRef.current = false;
                   setTestingDiscord(false);
                 }
               }}
@@ -946,14 +1013,7 @@ export function SettingsPage() {
                 <button
                   type="button"
                   disabled={retryingDiscord}
-                  onClick={async () => {
-                    setRetryingDiscord(true);
-                    try {
-                      await retryFailedDiscordNotifications(activeShopId || undefined);
-                    } finally {
-                      setRetryingDiscord(false);
-                    }
-                  }}
+                  onClick={() => void handleRetryDiscord()}
                   className="px-2 py-0.5 text-[11px] font-semibold text-[var(--cm-warning)] bg-[var(--cm-warning-soft)] border border-[var(--cm-warning-border)] rounded cursor-pointer disabled:opacity-50"
                 >
                   {retryingDiscord ? 'Retrying...' : 'Retry'}
@@ -1024,7 +1084,8 @@ export function SettingsPage() {
             <form
               onSubmit={async (e) => {
                 e.preventDefault();
-                if (!discordWebhookInput.trim()) return;
+                if (!discordWebhookInput.trim() || savingDiscordWebhookLockRef.current) return;
+                savingDiscordWebhookLockRef.current = true;
                 setSavingDiscordWebhook(true);
                 setDiscordFeedback(null);
                 try {
@@ -1046,6 +1107,7 @@ export function SettingsPage() {
                       err instanceof Error ? err.message : 'Unable to verify Discord webhook URL.',
                   });
                 } finally {
+                  savingDiscordWebhookLockRef.current = false;
                   setSavingDiscordWebhook(false);
                 }
               }}
@@ -1083,6 +1145,8 @@ export function SettingsPage() {
                       type="button"
                       disabled={removingDiscordWebhook || savingDiscordWebhook}
                       onClick={async () => {
+                        if (removingDiscordWebhookLockRef.current) return;
+                        removingDiscordWebhookLockRef.current = true;
                         setRemovingDiscordWebhook(true);
                         setDiscordFeedback(null);
                         try {
@@ -1099,13 +1163,14 @@ export function SettingsPage() {
                               err instanceof Error ? err.message : 'Unable to remove Discord webhook.',
                           });
                         } finally {
+                          removingDiscordWebhookLockRef.current = false;
                           setRemovingDiscordWebhook(false);
                         }
                       }}
                       className="inline-flex items-center gap-1 px-2.5 py-2 text-xs font-semibold text-[var(--cm-danger)] cm-surface border border-[var(--cm-danger-border)] hover:bg-[var(--cm-danger-soft)] rounded-lg cursor-pointer disabled:opacity-50"
                     >
                       <Trash2 className="w-3.5 h-3.5" />
-                      Remove
+                      {removingDiscordWebhook ? 'Removing...' : 'Remove'}
                     </button>
                   )}
                 </div>
@@ -1247,9 +1312,20 @@ export function SettingsPage() {
                 <label className="inline-flex items-center gap-2 text-xs text-[var(--cm-text-secondary)] cursor-pointer">
                   <input
                     type="checkbox"
+                    disabled={togglingAutoSync}
                     checked={sheetsSync.integration?.autoSyncEnabled ?? true}
-                    onChange={(e) => void sheetsSync.setAutoSyncEnabled(e.target.checked)}
-                    className="rounded border-[var(--cm-border-strong)] accent-[var(--cm-accent)]"
+                    onChange={async (e) => {
+                      if (togglingAutoSyncLockRef.current) return;
+                      togglingAutoSyncLockRef.current = true;
+                      setTogglingAutoSync(true);
+                      try {
+                        await sheetsSync.setAutoSyncEnabled(e.target.checked);
+                      } finally {
+                        togglingAutoSyncLockRef.current = false;
+                        setTogglingAutoSync(false);
+                      }
+                    }}
+                    className="rounded border-[var(--cm-border-strong)] accent-[var(--cm-accent)] disabled:opacity-50"
                   />
                   <span>Automatic Background Sync</span>
                 </label>
@@ -1284,7 +1360,7 @@ export function SettingsPage() {
                     className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-white bg-[var(--cm-accent)] hover:bg-[var(--cm-accent-hover)] disabled:opacity-50 rounded-lg cursor-pointer"
                   >
                     <FileSpreadsheet className="w-3.5 h-3.5" />
-                    Initialize Business Spreadsheet
+                    {sheetsActionBusy ? 'Initializing...' : 'Initialize Business Spreadsheet'}
                   </button>
                 )}
 
@@ -1296,7 +1372,7 @@ export function SettingsPage() {
                     className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-[var(--cm-text-secondary)] cm-surface border hover:bg-[var(--cm-bg-hover)] disabled:opacity-50 rounded-lg cursor-pointer"
                   >
                     <RefreshCw className={`w-3.5 h-3.5 ${sheetsSync.isSyncing ? 'animate-spin' : ''}`} />
-                    Sync Now
+                    {sheetsSync.isSyncing ? 'Syncing...' : 'Sync Now'}
                   </button>
                 )}
 
@@ -1316,28 +1392,22 @@ export function SettingsPage() {
                   <button
                     type="button"
                     disabled={retryingDiscord}
-                    onClick={async () => {
-                      setRetryingDiscord(true);
-                      try {
-                        await retryFailedDiscordNotifications(activeShopId || undefined);
-                      } finally {
-                        setRetryingDiscord(false);
-                      }
-                    }}
+                    onClick={() => void handleRetryDiscord()}
                     className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-[var(--cm-warning)] bg-[var(--cm-warning-soft)] border border-[var(--cm-warning-border)] disabled:opacity-50 rounded-lg cursor-pointer"
                   >
                     <RefreshCw className={`w-3.5 h-3.5 ${retryingDiscord ? 'animate-spin' : ''}`} />
-                    Retry Failed Discord ({discordQueueStats.failed})
+                    {retryingDiscord ? 'Retrying Discord...' : `Retry Failed Discord (${discordQueueStats.failed})`}
                   </button>
                 )}
 
                 <button
                   type="button"
-                  onClick={() => handleExportAllTabsWorkbook()}
-                  className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-[var(--cm-text-primary)] cm-surface border hover:bg-[var(--cm-bg-hover)] rounded-lg cursor-pointer"
+                  disabled={exportingWorkbook}
+                  onClick={() => void handleExportAllTabsWorkbook()}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-[var(--cm-text-primary)] cm-surface border hover:bg-[var(--cm-bg-hover)] disabled:opacity-50 rounded-lg cursor-pointer"
                 >
                   <Download className="w-3.5 h-3.5" />
-                  Export 14-Tab Excel (.xlsx)
+                  {exportingWorkbook ? 'Exporting...' : 'Export 14-Tab Excel (.xlsx)'}
                 </button>
 
                 {sheetsSync.integration?.spreadsheetUrl && (
@@ -1502,14 +1572,19 @@ export function SettingsPage() {
               </button>
               <button
                 type="button"
+                disabled={sheetsActionBusy}
                 onClick={() => void handleConfirmedSheetsAction()}
-                className={`px-3.5 py-2 text-xs font-semibold text-white rounded-lg cursor-pointer ${
+                className={`px-3.5 py-2 text-xs font-semibold text-white disabled:opacity-50 rounded-lg cursor-pointer ${
                   confirmAction === 'remove_sa'
                     ? 'bg-[var(--cm-danger)]'
                     : 'bg-[var(--cm-accent)] hover:bg-[var(--cm-accent-hover)]'
                 }`}
               >
-                {confirmAction === 'remove_sa' ? 'Remove Credentials' : 'Confirm & Sync'}
+                {sheetsActionBusy
+                  ? 'Processing...'
+                  : confirmAction === 'remove_sa'
+                  ? 'Remove Credentials'
+                  : 'Confirm & Sync'}
               </button>
             </div>
           </div>
@@ -1536,8 +1611,11 @@ export function SettingsPage() {
             />
             <button
               type="button"
+              disabled={addingCategory || !newCategory.trim()}
               onClick={async () => {
-                if (!activeShopId || !newCategory.trim()) return;
+                if (!activeShopId || !newCategory.trim() || addingCategoryLockRef.current) return;
+                addingCategoryLockRef.current = true;
+                setAddingCategory(true);
                 const val = newCategory.trim();
                 try {
                   await createCategory(activeShopId, val, '');
@@ -1550,11 +1628,14 @@ export function SettingsPage() {
                     tone: 'warning',
                     durationMs: 5000,
                   });
+                } finally {
+                  addingCategoryLockRef.current = false;
+                  setAddingCategory(false);
                 }
               }}
-              className="inline-flex items-center gap-1 px-3 py-1.5 min-h-[38px] sm:min-h-0 text-xs font-semibold text-white bg-[var(--cm-accent)] hover:bg-[var(--cm-accent-hover)] rounded-lg cursor-pointer shrink-0"
+              className="inline-flex items-center gap-1 px-3 py-1.5 min-h-[38px] sm:min-h-0 text-xs font-semibold text-white bg-[var(--cm-accent)] hover:bg-[var(--cm-accent-hover)] disabled:opacity-50 rounded-lg cursor-pointer shrink-0"
             >
-              <Plus className="w-3.5 h-3.5" /> Add
+              <Plus className="w-3.5 h-3.5" /> {addingCategory ? 'Adding...' : 'Add'}
             </button>
           </div>
           <div className="divide-y divide-[var(--cm-border)] max-h-60 overflow-y-auto">
@@ -1570,9 +1651,12 @@ export function SettingsPage() {
                 </div>
                 <button
                   type="button"
-                  aria-label={`Delete ${c.name}`}
+                  disabled={deletingCategoryId === c.id}
+                  aria-label={deletingCategoryId === c.id ? `Deleting ${c.name}` : `Delete ${c.name}`}
                   onClick={async () => {
-                    if (!activeShopId) return;
+                    if (!activeShopId || deletingCategoryIdRef.current === c.id) return;
+                    deletingCategoryIdRef.current = c.id;
+                    setDeletingCategoryId(c.id);
                     try {
                       await deleteCategory(activeShopId, c.id);
                       showToast({ title: 'Category Deleted', message: `"${c.name}" removed.`, tone: 'info', durationMs: 3000 });
@@ -1583,11 +1667,18 @@ export function SettingsPage() {
                         tone: 'error',
                         durationMs: 4000,
                       });
+                    } finally {
+                      deletingCategoryIdRef.current = null;
+                      setDeletingCategoryId(null);
                     }
                   }}
-                  className="p-1.5 text-[var(--cm-text-muted)] hover:text-[var(--cm-danger)] cursor-pointer shrink-0"
+                  className="p-1.5 text-[var(--cm-text-muted)] hover:text-[var(--cm-danger)] disabled:opacity-50 cursor-pointer shrink-0"
                 >
-                  <Trash2 className="w-3.5 h-3.5" />
+                  {deletingCategoryId === c.id ? (
+                    <span className="text-[11px] font-medium">Deleting...</span>
+                  ) : (
+                    <Trash2 className="w-3.5 h-3.5" />
+                  )}
                 </button>
               </div>
             ))}
@@ -1639,8 +1730,11 @@ export function SettingsPage() {
               />
               <button
                 type="button"
+                disabled={addingSupplier || !newSupplierName.trim()}
                 onClick={async () => {
-                  if (!activeShopId || !newSupplierName.trim()) return;
+                  if (!activeShopId || !newSupplierName.trim() || addingSupplierLockRef.current) return;
+                  addingSupplierLockRef.current = true;
+                  setAddingSupplier(true);
                   const val = newSupplierName.trim();
                   try {
                     await createSupplier(activeShopId, {
@@ -1663,11 +1757,14 @@ export function SettingsPage() {
                       tone: 'warning',
                       durationMs: 5000,
                     });
+                  } finally {
+                    addingSupplierLockRef.current = false;
+                    setAddingSupplier(false);
                   }
                 }}
-                className="inline-flex items-center justify-center gap-1 px-3 py-1.5 min-h-[38px] sm:min-h-0 text-xs font-semibold text-white bg-[var(--cm-accent)] hover:bg-[var(--cm-accent-hover)] rounded-lg cursor-pointer"
+                className="inline-flex items-center justify-center gap-1 px-3 py-1.5 min-h-[38px] sm:min-h-0 text-xs font-semibold text-white bg-[var(--cm-accent)] hover:bg-[var(--cm-accent-hover)] disabled:opacity-50 rounded-lg cursor-pointer"
               >
-                <Plus className="w-3.5 h-3.5" /> Add
+                <Plus className="w-3.5 h-3.5" /> {addingSupplier ? 'Adding...' : 'Add'}
               </button>
             </div>
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
@@ -1728,10 +1825,13 @@ export function SettingsPage() {
                     </button>
                     <button
                       type="button"
-                      aria-label={`Delete ${s.name}`}
-                      title="Delete supplier"
+                      disabled={deletingSupplierId === s.id}
+                      aria-label={deletingSupplierId === s.id ? `Deleting ${s.name}` : `Delete ${s.name}`}
+                      title={deletingSupplierId === s.id ? 'Deleting supplier...' : 'Delete supplier'}
                       onClick={async () => {
-                        if (!activeShopId) return;
+                        if (!activeShopId || deletingSupplierIdRef.current === s.id) return;
+                        deletingSupplierIdRef.current = s.id;
+                        setDeletingSupplierId(s.id);
                         const hasLinkedRecords =
                           products.some((p) => p.supplierId === s.id) ||
                           purchases.some((p) => p.supplierId === s.id);
@@ -1753,11 +1853,18 @@ export function SettingsPage() {
                             tone: 'warning',
                             durationMs: 5000,
                           });
+                        } finally {
+                          deletingSupplierIdRef.current = null;
+                          setDeletingSupplierId(null);
                         }
                       }}
-                      className="p-1.5 text-[var(--cm-text-muted)] hover:text-[var(--cm-danger)] cursor-pointer rounded-lg"
+                      className="p-1.5 text-[var(--cm-text-muted)] hover:text-[var(--cm-danger)] disabled:opacity-50 cursor-pointer rounded-lg"
                     >
-                      <Trash2 className="w-3.5 h-3.5" />
+                      {deletingSupplierId === s.id ? (
+                        <span className="text-[11px] font-medium">Deleting...</span>
+                      ) : (
+                        <Trash2 className="w-3.5 h-3.5" />
+                      )}
                     </button>
                   </div>
                 </div>
@@ -1792,16 +1899,31 @@ export function SettingsPage() {
             />
             <button
               type="button"
+              disabled={addingExpCategory || !newExpCategory.trim()}
               onClick={async () => {
-                if (!activeShopId || !newExpCategory.trim()) return;
+                if (!activeShopId || !newExpCategory.trim() || addingExpCategoryLockRef.current) return;
+                addingExpCategoryLockRef.current = true;
+                setAddingExpCategory(true);
                 const val = newExpCategory.trim();
-                await createExpenseCategory(activeShopId, val);
-                setNewExpCategory('');
-                showToast({ title: 'Expense Category Added', message: `"${val}" saved.`, tone: 'success', durationMs: 3000 });
+                try {
+                  await createExpenseCategory(activeShopId, val);
+                  setNewExpCategory('');
+                  showToast({ title: 'Expense Category Added', message: `"${val}" saved.`, tone: 'success', durationMs: 3000 });
+                } catch (err) {
+                  showToast({
+                    title: 'Expense Category Not Added',
+                    message: err instanceof Error ? err.message : 'Could not add expense category.',
+                    tone: 'warning',
+                    durationMs: 5000,
+                  });
+                } finally {
+                  addingExpCategoryLockRef.current = false;
+                  setAddingExpCategory(false);
+                }
               }}
-              className="inline-flex items-center gap-1 px-3 py-1.5 min-h-[38px] sm:min-h-0 text-xs font-semibold text-white bg-[var(--cm-accent)] hover:bg-[var(--cm-accent-hover)] rounded-lg cursor-pointer shrink-0"
+              className="inline-flex items-center gap-1 px-3 py-1.5 min-h-[38px] sm:min-h-0 text-xs font-semibold text-white bg-[var(--cm-accent)] hover:bg-[var(--cm-accent-hover)] disabled:opacity-50 rounded-lg cursor-pointer shrink-0"
             >
-              <Plus className="w-3.5 h-3.5" /> Add
+              <Plus className="w-3.5 h-3.5" /> {addingExpCategory ? 'Adding...' : 'Add'}
             </button>
           </div>
           <div className="divide-y divide-[var(--cm-border)] max-h-48 overflow-y-auto">
@@ -1811,14 +1933,34 @@ export function SettingsPage() {
                 {!ec.isDefault ? (
                   <button
                     type="button"
+                    disabled={deletingExpCategoryId === ec.id}
+                    aria-label={deletingExpCategoryId === ec.id ? `Deleting ${ec.name}` : `Delete ${ec.name}`}
                     onClick={async () => {
-                      if (!activeShopId) return;
-                      await deleteExpenseCategory(activeShopId, ec.id);
-                      showToast({ title: 'Expense Category Deleted', message: `"${ec.name}" removed.`, tone: 'info', durationMs: 3000 });
+                      if (!activeShopId || deletingExpCategoryIdRef.current === ec.id) return;
+                      deletingExpCategoryIdRef.current = ec.id;
+                      setDeletingExpCategoryId(ec.id);
+                      try {
+                        await deleteExpenseCategory(activeShopId, ec.id);
+                        showToast({ title: 'Expense Category Deleted', message: `"${ec.name}" removed.`, tone: 'info', durationMs: 3000 });
+                      } catch (err) {
+                        showToast({
+                          title: 'Delete Failed',
+                          message: err instanceof Error ? err.message : 'Could not delete expense category.',
+                          tone: 'error',
+                          durationMs: 4000,
+                        });
+                      } finally {
+                        deletingExpCategoryIdRef.current = null;
+                        setDeletingExpCategoryId(null);
+                      }
                     }}
-                    className="p-1.5 text-[var(--cm-text-muted)] hover:text-[var(--cm-danger)] cursor-pointer shrink-0"
+                    className="p-1.5 text-[var(--cm-text-muted)] hover:text-[var(--cm-danger)] disabled:opacity-50 cursor-pointer shrink-0"
                   >
-                    <Trash2 className="w-3.5 h-3.5" />
+                    {deletingExpCategoryId === ec.id ? (
+                      <span className="text-[11px] font-medium">Deleting...</span>
+                    ) : (
+                      <Trash2 className="w-3.5 h-3.5" />
+                    )}
                   </button>
                 ) : (
                   <span className="text-xs text-[var(--cm-text-muted)]">Default</span>
@@ -1840,11 +1982,12 @@ export function SettingsPage() {
           actions={
             <button
               type="button"
+              disabled={exportingBackup}
               onClick={() => void handleManualBackupExport()}
-              className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-semibold text-white bg-[var(--cm-accent)] hover:bg-[var(--cm-accent-hover)] rounded-lg cursor-pointer"
+              className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-semibold text-white bg-[var(--cm-accent)] hover:bg-[var(--cm-accent-hover)] disabled:opacity-50 rounded-lg cursor-pointer"
             >
               <Download className="w-3.5 h-3.5" />
-              Export JSON
+              {exportingBackup ? 'Exporting...' : 'Export JSON'}
             </button>
           }
           bodyClassName="p-3.5 sm:p-4"

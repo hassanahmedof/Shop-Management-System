@@ -13,7 +13,7 @@ import {
   Truck,
   X,
 } from 'lucide-react';
-import { useMemo, useState } from 'react';
+import { useMemo, useRef, useState } from 'react';
 import { useAuth } from '../contexts/AuthContext';
 import { useShopData } from '../contexts/ShopDataContext';
 import { useToast } from '../contexts/ToastContext';
@@ -86,6 +86,7 @@ export function WebsiteOrdersView({
   >({});
   const [loadingOrderItemsId, setLoadingOrderItemsId] = useState<string | null>(null);
   const [busyOrderId, setBusyOrderId] = useState<string | null>(null);
+  const busyOrderIdRef = useRef<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
 
   const handleToggleExpandOrder = async (order: WebsiteOrder) => {
@@ -269,8 +270,9 @@ export function WebsiteOrdersView({
   };
 
   const handleConfirmOrder = async (order: WebsiteOrder) => {
-    if (!activeShopId || readOnlyFinancialConfirmation || busyOrderId) return;
+    if (!activeShopId || readOnlyFinancialConfirmation || busyOrderIdRef.current) return;
     setActionError(null);
+    busyOrderIdRef.current = order.id;
     setBusyOrderId(order.id);
     try {
       const result = await confirmWebsiteOrder(activeShopId, order, {
@@ -297,13 +299,15 @@ export function WebsiteOrdersView({
         durationMs: 6000,
       });
     } finally {
+      busyOrderIdRef.current = null;
       setBusyOrderId(null);
     }
   };
 
   const handleRejectPendingOrder = async (order: WebsiteOrder, reason: string) => {
-    if (!activeShopId || readOnlyFinancialConfirmation || busyOrderId) return;
+    if (!activeShopId || readOnlyFinancialConfirmation || busyOrderIdRef.current) return;
     setActionError(null);
+    busyOrderIdRef.current = order.id;
     setBusyOrderId(order.id);
     try {
       await rejectWebsiteOrder(activeShopId, order, reason);
@@ -326,13 +330,15 @@ export function WebsiteOrdersView({
         durationMs: 6000,
       });
     } finally {
+      busyOrderIdRef.current = null;
       setBusyOrderId(null);
     }
   };
 
   const handleCancelConfirmedOrder = async (order: WebsiteOrder, reason: string) => {
-    if (!activeShopId || readOnlyFinancialConfirmation || busyOrderId) return;
+    if (!activeShopId || readOnlyFinancialConfirmation || busyOrderIdRef.current) return;
     setActionError(null);
+    busyOrderIdRef.current = order.id;
     setBusyOrderId(order.id);
     try {
       await cancelConfirmedWebsiteOrder(activeShopId, order, reason);
@@ -355,6 +361,7 @@ export function WebsiteOrdersView({
         durationMs: 6000,
       });
     } finally {
+      busyOrderIdRef.current = null;
       setBusyOrderId(null);
     }
   };
@@ -363,8 +370,9 @@ export function WebsiteOrdersView({
     order: WebsiteOrder,
     nextStatus: 'Out for Delivery' | 'Delivered'
   ) => {
-    if (!activeShopId || busyOrderId) return;
+    if (!activeShopId || busyOrderIdRef.current) return;
     setActionError(null);
+    busyOrderIdRef.current = order.id;
     setBusyOrderId(order.id);
     try {
       await updateWebsiteOrderDeliveryStatus(activeShopId, order, nextStatus);
@@ -386,6 +394,7 @@ export function WebsiteOrdersView({
         durationMs: 5500,
       });
     } finally {
+      busyOrderIdRef.current = null;
       setBusyOrderId(null);
     }
   };
@@ -694,7 +703,7 @@ export function WebsiteOrdersView({
                               className="min-h-[36px] inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-white bg-[var(--cm-accent)] hover:bg-[var(--cm-accent-hover)] disabled:opacity-50 rounded-lg transition-colors cursor-pointer whitespace-nowrap"
                             >
                               <Truck className="w-3.5 h-3.5 shrink-0" />
-                              <span>Out for Delivery</span>
+                              <span>{isBusy ? 'Updating...' : 'Out for Delivery'}</span>
                             </button>
                             <button
                               type="button"
@@ -703,7 +712,7 @@ export function WebsiteOrdersView({
                               className="min-h-[36px] inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-[var(--cm-success)] bg-[var(--cm-success-soft)] border border-[var(--cm-success-border)] hover:opacity-90 disabled:opacity-50 rounded-lg transition-colors cursor-pointer whitespace-nowrap"
                             >
                               <PackageCheck className="w-3.5 h-3.5 shrink-0" />
-                              <span>Mark Delivered</span>
+                              <span>{isBusy ? 'Updating...' : 'Mark Delivered'}</span>
                             </button>
                             {!readOnlyFinancialConfirmation && (
                               <button
@@ -734,7 +743,7 @@ export function WebsiteOrdersView({
                               className="min-h-[36px] inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-white bg-[var(--cm-success)] hover:opacity-90 disabled:opacity-50 rounded-lg transition-colors cursor-pointer whitespace-nowrap"
                             >
                               <PackageCheck className="w-3.5 h-3.5 shrink-0" />
-                              <span>Mark Delivered</span>
+                              <span>{isBusy ? 'Updating...' : 'Mark Delivered'}</span>
                             </button>
                             {!readOnlyFinancialConfirmation && (
                               <button

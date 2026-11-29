@@ -27,7 +27,7 @@ import {
   X,
 } from 'lucide-react';
 import type { ReactNode } from 'react';
-import { useMemo, useState } from 'react';
+import { useMemo, useRef, useState } from 'react';
 import { useAuth } from '../contexts/AuthContext';
 import { useOfflineSync } from '../contexts/OfflineSyncContext';
 import { useShopData } from '../contexts/ShopDataContext';
@@ -83,6 +83,20 @@ export function Layout({ activeSection, onNavigate, children }: LayoutProps) {
     syncNow,
   } = useOfflineSync();
   const [mobileOpen, setMobileOpen] = useState(false);
+  const [loggingOut, setLoggingOut] = useState(false);
+  const logoutLockRef = useRef(false);
+
+  const handleLogout = async () => {
+    if (logoutLockRef.current) return;
+    logoutLockRef.current = true;
+    setLoggingOut(true);
+    try {
+      await logout();
+    } finally {
+      logoutLockRef.current = false;
+      setLoggingOut(false);
+    }
+  };
 
   const navItems = useMemo(() => {
     if (sessionRole === 'sales_staff') {
@@ -242,11 +256,12 @@ export function Layout({ activeSection, onNavigate, children }: LayoutProps) {
           {renderFooterIdentity()}
           <button
             type="button"
-            onClick={() => void logout()}
-            className="w-full flex items-center gap-2 px-3 py-2 text-xs font-medium text-[var(--cm-text-secondary)] hover:text-[var(--cm-danger)] hover:bg-[var(--cm-danger-soft)] rounded-xl transition-colors cursor-pointer"
+            disabled={loggingOut}
+            onClick={() => void handleLogout()}
+            className="w-full flex items-center gap-2 px-3 py-2 text-xs font-medium text-[var(--cm-text-secondary)] hover:text-[var(--cm-danger)] hover:bg-[var(--cm-danger-soft)] disabled:opacity-50 rounded-xl transition-colors cursor-pointer"
           >
             <LogOut className="w-3.5 h-3.5 shrink-0" />
-            <span>Sign Out</span>
+            <span>{loggingOut ? 'Signing out...' : 'Sign Out'}</span>
           </button>
         </div>
       </aside>
@@ -276,11 +291,12 @@ export function Layout({ activeSection, onNavigate, children }: LayoutProps) {
               {renderFooterIdentity()}
               <button
                 type="button"
-                onClick={() => void logout()}
-                className="w-full flex items-center gap-2 px-3 py-2 text-xs font-medium text-[var(--cm-text-secondary)] hover:text-[var(--cm-danger)] hover:bg-[var(--cm-danger-soft)] rounded-xl transition-colors cursor-pointer"
+                disabled={loggingOut}
+                onClick={() => void handleLogout()}
+                className="w-full flex items-center gap-2 px-3 py-2 text-xs font-medium text-[var(--cm-text-secondary)] hover:text-[var(--cm-danger)] hover:bg-[var(--cm-danger-soft)] disabled:opacity-50 rounded-xl transition-colors cursor-pointer"
               >
                 <LogOut className="w-3.5 h-3.5" />
-                <span>Sign Out</span>
+                <span>{loggingOut ? 'Signing out...' : 'Sign Out'}</span>
               </button>
             </div>
           </aside>

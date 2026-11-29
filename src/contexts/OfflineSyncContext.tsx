@@ -70,6 +70,7 @@ export function OfflineSyncProvider({ children }: { children: ReactNode }) {
   const staffSalesRef = useRef(staffSales);
   staffSalesRef.current = staffSales;
   const noticeTimerRef = useRef<number | null>(null);
+  const syncLockRef = useRef(false);
 
   const showTimedNotice = useCallback((message: string) => {
     setLastSyncNotice(message);
@@ -123,6 +124,7 @@ export function OfflineSyncProvider({ children }: { children: ReactNode }) {
   const syncNow = useCallback(
     async (includeFailed = false) => {
       if (
+        syncLockRef.current ||
         sessionRole !== 'sales_staff' ||
         !shopId ||
         !staffProfile ||
@@ -141,6 +143,7 @@ export function OfflineSyncProvider({ children }: { children: ReactNode }) {
         return;
       }
 
+      syncLockRef.current = true;
       setIsSyncing(true);
       try {
         const result = await syncQueuedOfflineSales(
@@ -163,6 +166,7 @@ export function OfflineSyncProvider({ children }: { children: ReactNode }) {
           showTimedNotice(`Synced ${result.syncedCount} ${label} to the shop ledger.`);
         }
       } finally {
+        syncLockRef.current = false;
         setIsSyncing(false);
       }
     },
@@ -227,8 +231,9 @@ export function OfflineSyncProvider({ children }: { children: ReactNode }) {
 
   const retryQueuedSale = useCallback(
     async (localId: string) => {
-      if (sessionRole !== 'sales_staff' || !shopId || !staffProfile || !user?.uid) return;
+      if (syncLockRef.current || sessionRole !== 'sales_staff' || !shopId || !staffProfile || !user?.uid) return;
       if (!navigator.onLine) return;
+      syncLockRef.current = true;
       setIsSyncing(true);
       try {
         const result = await syncQueuedOfflineSales(
@@ -247,6 +252,7 @@ export function OfflineSyncProvider({ children }: { children: ReactNode }) {
           showTimedNotice('Pending sale synced successfully.');
         }
       } finally {
+        syncLockRef.current = false;
         setIsSyncing(false);
       }
     },

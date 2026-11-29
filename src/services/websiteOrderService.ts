@@ -28,11 +28,8 @@ import {
   normalizeCustomerWhatsapp,
   roundMoney,
 } from '../utils/formatters';
-import {
-  getEffectiveBaseUnit,
-  roundStockQty,
-  toStorefrontPackagingUnits,
-} from '../utils/packaging';
+import { getEffectiveBaseUnit, roundStockQty, toStorefrontPackagingUnits } from '../utils/packaging';
+import { recordPerfMetric, startPerfTimer } from '../utils/perfMonitor';
 import { WEBSITE_STOREFRONT_ID, WEBSITE_STOREFRONT_LABEL } from '../utils/sellerAttribution';
 import { enqueueSheetsBackgroundTask } from './backgroundTaskQueue';
 import { notifyDiscordTransaction } from './discordNotificationService';
@@ -416,25 +413,55 @@ export function buildStorefrontCatalogPayload(
   };
 }
 
+function areStorefrontPackagingUnitsEqual(
+  curPkgs: StorefrontCatalogItem['packagingUnits'],
+  nextPkgs: ReturnType<typeof toStorefrontPackagingUnits>
+): boolean {
+  const curList = Array.isArray(curPkgs) ? curPkgs : [];
+  if (curList.length !== nextPkgs.length) return false;
+  for (let i = 0; i < nextPkgs.length; i += 1) {
+    const a = curList[i];
+    const b = nextPkgs[i];
+    if (
+      !a ||
+      a.unitName !== b.unitName ||
+      a.conversionQty !== b.conversionQty ||
+      (a.containsQty ?? 0) !== (b.containsQty ?? 0) ||
+      (a.parentUnitName || '') !== (b.parentUnitName || '') ||
+      Boolean(a.allowSale) !== Boolean(b.allowSale) ||
+      a.salePrice !== b.salePrice ||
+      Boolean(a.isDefaultSale) !== Boolean(b.isDefaultSale)
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
+
 export async function syncStorefrontCatalogDocuments(
   shopId: string,
   products: Product[],
   websiteOrders: WebsiteOrder[],
-  existingCatalog: StorefrontCatalogItem[]
+  existingCatalog: StorefrontCatalogItem[],
+  options?: { onlyProductIds?: Set<string> }
 ): Promise<void> {
+  const stopSync = startPerfTimer();
   const pendingReservedByProduct = computePendingWebsiteReservedByProduct(websiteOrders);
   const existingMap = new Map(existingCatalog.map((item) => [item.productId || item.id, item]));
-  const productIds = new Set(products.map((p) => p.id));
+
+  const onlyIds = options?.onlyProductIds;
+  const targetProducts =
+    onlyIds && onlyIds.size > 0 && existingCatalog.length === products.length
+      ? products.filter((p) => onlyIds.has(p.id))
+      : products;
 
   const ops: Array<(batch: ReturnType<typeof writeBatch>) => void> = [];
 
-  for (const product of products) {
+  for (const product of targetProducts) {
     const cur = existingMap.get(product.id);
     const pendingQty = pendingReservedByProduct.get(product.id) || 0;
     const availableStock = Math.max(0, roundStockQty((product.currentStock || 0) - pendingQty));
     const next = buildStorefrontCatalogPayload(shopId, product, availableStock);
-    const nextPkgsJson = JSON.stringify(next.packagingUnits);
-    const curPkgsJson = JSON.stringify(cur?.packagingUnits || []);
 
     const needsUpdate =
       !cur ||
@@ -447,7 +474,7 @@ export async function syncStorefrontCatalogDocuments(
       cur.currentStock !== next.currentStock ||
       cur.unit !== next.unit ||
       (cur.baseUnit || cur.unit) !== next.baseUnit ||
-      curPkgsJson !== nextPkgsJson ||
+      !areStorefrontPackagingUnitsEqual(cur.packagingUnits, next.packagingUnits) ||
       (cur.image || '') !== next.image ||
       Boolean(cur.isActive) !== next.isActive;
 
@@ -461,12 +488,15 @@ export async function syncStorefrontCatalogDocuments(
     }
   }
 
-  for (const existingItem of existingCatalog) {
-    const key = existingItem.productId || existingItem.id;
-    if (!productIds.has(key)) {
-      ops.push((batch) => {
-        batch.delete(doc(db, 'shops', shopId, 'storefrontCatalog', existingItem.id));
-      });
+  if (!onlyIds || existingCatalog.length !== products.length) {
+    const productIds = new Set(products.map((p) => p.id));
+    for (const existingItem of existingCatalog) {
+      const key = existingItem.productId || existingItem.id;
+      if (!productIds.has(key)) {
+        ops.push((batch) => {
+          batch.delete(doc(db, 'shops', shopId, 'storefrontCatalog', existingItem.id));
+        });
+      }
     }
   }
 
@@ -478,6 +508,14 @@ export async function syncStorefrontCatalogDocuments(
     chunk.forEach((fn) => fn(batch));
     await batch.commit();
   }
+
+  recordPerfMetric(
+    'firebase_tx',
+    'post_sale_storefront_catalog_sync',
+    stopSync(),
+    { ops: ops.length, scoped: Boolean(onlyIds?.size) },
+    { docsWritten: ops.length, queries: 0 }
+  );
 }
 
 export async function confirmWebsiteOrder(

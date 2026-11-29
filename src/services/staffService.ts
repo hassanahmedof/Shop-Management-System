@@ -139,26 +139,57 @@ export async function fetchActiveStaffUids(ownerUid: string): Promise<string[]> 
   }
 }
 
+function areStaffPackagingUnitsEqual(
+  curPkgs: StaffCatalogItem['packagingUnits'],
+  nextPkgs: ReturnType<typeof toStaffPackagingUnits>
+): boolean {
+  const curList = Array.isArray(curPkgs) ? curPkgs : [];
+  if (curList.length !== nextPkgs.length) return false;
+  for (let i = 0; i < nextPkgs.length; i += 1) {
+    const a = curList[i];
+    const b = nextPkgs[i];
+    if (
+      !a ||
+      a.unitName !== b.unitName ||
+      a.conversionQty !== b.conversionQty ||
+      (a.containsQty ?? 0) !== (b.containsQty ?? 0) ||
+      (a.parentUnitName || '') !== (b.parentUnitName || '') ||
+      Boolean(a.allowSale) !== Boolean(b.allowSale) ||
+      a.salePrice !== b.salePrice ||
+      (a.wholesalePrice ?? 0) !== (b.wholesalePrice ?? 0) ||
+      Boolean(a.isDefaultSale) !== Boolean(b.isDefaultSale)
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
+
 export async function syncStaffCatalogDocuments(
   ownerUid: string,
   products: Product[],
   staffList: StaffMember[],
-  existingCatalog: StaffCatalogItem[]
+  existingCatalog: StaffCatalogItem[],
+  options?: { onlyProductIds?: Set<string> }
 ): Promise<void> {
+  const stopSync = startPerfTimer();
   const allowedStaffUids = getCatalogAllowedUids(staffList);
   const allowedKey = [...allowedStaffUids].sort().join(',');
   const existingMap = new Map(existingCatalog.map((c) => [c.productId, c]));
-  const productIds = new Set(products.map((p) => p.id));
+
+  const onlyIds = options?.onlyProductIds;
+  const targetProducts =
+    onlyIds && onlyIds.size > 0 && existingCatalog.length === products.length
+      ? products.filter((p) => onlyIds.has(p.id))
+      : products;
 
   const ops: Array<(batch: ReturnType<typeof writeBatch>) => void> = [];
 
-  for (const p of products) {
+  for (const p of targetProducts) {
     const cur = existingMap.get(p.id);
     const curKey = cur ? [...(cur.allowedStaffUids || [])].sort().join(',') : '';
     const baseUnit = clip(getEffectiveBaseUnit(p), 40);
     const staffPkgs = toStaffPackagingUnits(p.packagingUnits, baseUnit);
-    const curPkgsJson = JSON.stringify(cur?.packagingUnits || []);
-    const nextPkgsJson = JSON.stringify(staffPkgs);
     const wholesalePrice = Math.max(0, roundMoney(p.wholesalePrice || 0));
     const originType = p.originType || '';
     const bottleSize = clip(p.bottleSize, 40);
@@ -177,7 +208,7 @@ export async function syncStaffCatalogDocuments(
       cur.currentStock !== Math.max(0, roundStockQty(p.currentStock)) ||
       cur.unit !== baseUnit ||
       (cur.baseUnit || cur.unit) !== baseUnit ||
-      curPkgsJson !== nextPkgsJson ||
+      !areStaffPackagingUnitsEqual(cur.packagingUnits, staffPkgs) ||
       (cur.originType || '') !== originType ||
       (cur.bottleSize || '') !== bottleSize ||
       (cur.storageLocation || '') !== storageLocation ||
@@ -215,11 +246,14 @@ export async function syncStaffCatalogDocuments(
     }
   }
 
-  for (const c of existingCatalog) {
-    if (!productIds.has(c.productId)) {
-      ops.push((batch) => {
-        batch.delete(doc(db, 'shops', ownerUid, 'staffCatalog', c.id));
-      });
+  if (!onlyIds || existingCatalog.length !== products.length) {
+    const productIds = new Set(products.map((p) => p.id));
+    for (const c of existingCatalog) {
+      if (!productIds.has(c.productId)) {
+        ops.push((batch) => {
+          batch.delete(doc(db, 'shops', ownerUid, 'staffCatalog', c.id));
+        });
+      }
     }
   }
 
@@ -231,6 +265,14 @@ export async function syncStaffCatalogDocuments(
     chunk.forEach((fn) => fn(batch));
     await batch.commit();
   }
+
+  recordPerfMetric(
+    'firebase_tx',
+    'post_sale_staff_catalog_sync',
+    stopSync(),
+    { ops: ops.length, scoped: Boolean(onlyIds?.size) },
+    { docsWritten: ops.length, queries: 0 }
+  );
 }
 
 function mapProvisionAuthError(err: unknown): Error {

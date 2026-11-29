@@ -65,6 +65,7 @@ interface ShopRuntimeState {
   latestFetchImpl?: typeof fetch;
   latestIsOwner?: boolean;
   lastFirestoreRevisionSaved: number;
+  recentlyIncrementalSaleIds: Set<string>;
 }
 
 const runtimeStates = new Map<string, ShopRuntimeState>();
@@ -209,6 +210,7 @@ function getOrCreateRuntimeState(shopId: string): ShopRuntimeState {
       hydrationInFlight: null,
       flushInFlight: null,
       lastFirestoreRevisionSaved: -1,
+      recentlyIncrementalSaleIds: new Set(),
     };
     runtimeStates.set(shopId, state);
   }
@@ -758,6 +760,17 @@ export function enqueueSaleCooccurrenceUpdate(
     productIds: uniqueSnapshot,
   };
 
+  try {
+    const runtimeState = getOrCreateRuntimeState(shopId);
+    runtimeState.recentlyIncrementalSaleIds.add(saleId);
+    if (runtimeState.recentlyIncrementalSaleIds.size > 200) {
+      const oldest = runtimeState.recentlyIncrementalSaleIds.values().next().value;
+      if (oldest) runtimeState.recentlyIncrementalSaleIds.delete(oldest);
+    }
+  } catch {
+    // Ignore non-critical tracking failure
+  }
+
   setTimeout(() => {
     try {
       const state = getOrCreateRuntimeState(shopId);
@@ -824,6 +837,12 @@ export function enqueueCooccurrenceMutationReconcile(shopId: string, saleId: str
 export function isCooccurrenceRebuildDirty(shopId: string): boolean {
   if (!shopId) return false;
   return getOrCreateRuntimeState(shopId).dirtyRebuild;
+}
+
+export function isSaleHandledIncrementally(shopId: string, saleId: string): boolean {
+  if (!shopId || !saleId) return false;
+  const state = getOrCreateRuntimeState(shopId);
+  return state.recentlyIncrementalSaleIds.has(saleId) || state.processedSet.has(saleId);
 }
 
 /**

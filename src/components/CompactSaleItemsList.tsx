@@ -43,24 +43,26 @@ interface CompactSaleItemsListProps {
 
 const DESKTOP_MEDIA_QUERY = '(min-width: 640px)';
 
-function getInitialIsDesktop(): boolean {
+function getInitialIsDesktop(mediaQuery: string): boolean {
   if (typeof window === 'undefined') return true;
   if (typeof window.matchMedia === 'function') {
-    const mql = window.matchMedia(DESKTOP_MEDIA_QUERY);
+    const mql = window.matchMedia(mediaQuery);
     if (mql && typeof mql.matches === 'boolean') {
       return mql.matches;
     }
   }
-  return window.innerWidth >= 640;
+  const minWidthMatch = mediaQuery.match(/min-width:\s*(\d+)px/);
+  const minWidth = minWidthMatch ? Number(minWidthMatch[1]) : 640;
+  return window.innerWidth >= minWidth;
 }
 
-function useIsDesktopViewport(): boolean {
-  const [isDesktop, setIsDesktop] = useState<boolean>(getInitialIsDesktop);
+export function useIsDesktopViewport(mediaQuery: string = DESKTOP_MEDIA_QUERY): boolean {
+  const [isDesktop, setIsDesktop] = useState<boolean>(() => getInitialIsDesktop(mediaQuery));
 
   useEffect(() => {
     if (typeof window === 'undefined') return;
     if (typeof window.matchMedia === 'function') {
-      const mql = window.matchMedia(DESKTOP_MEDIA_QUERY);
+      const mql = window.matchMedia(mediaQuery);
       if (mql && typeof mql.matches === 'boolean') {
         setIsDesktop(mql.matches);
         const onChange = (e: MediaQueryListEvent) => setIsDesktop(e.matches);
@@ -72,10 +74,12 @@ function useIsDesktopViewport(): boolean {
         return () => mql.removeListener(onChange);
       }
     }
-    const onResize = () => setIsDesktop(window.innerWidth >= 640);
+    const minWidthMatch = mediaQuery.match(/min-width:\s*(\d+)px/);
+    const minWidth = minWidthMatch ? Number(minWidthMatch[1]) : 640;
+    const onResize = () => setIsDesktop(window.innerWidth >= minWidth);
     window.addEventListener('resize', onResize);
     return () => window.removeEventListener('resize', onResize);
-  }, []);
+  }, [mediaQuery]);
 
   return isDesktop;
 }

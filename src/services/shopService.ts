@@ -2545,20 +2545,109 @@ export function normalizeAndMergeSaleLines(items: SaleLineDraft[]): {
   return { merged, involvedProductIds };
 }
 
-export async function fetchCandidateActiveBatchIds(
+function batchCreatedAtMillis(ts?: InventoryBatch['createdAt']): number {
+  if (!ts) return 0;
+  if (typeof ts.toMillis === 'function') return ts.toMillis();
+  if (typeof (ts as { seconds?: number }).seconds === 'number') {
+    return (ts as { seconds: number }).seconds * 1000;
+  }
+  return 0;
+}
+
+export interface MinimalFifoPrefixResult {
+  prefixBatchIds: string[];
+  allActiveBatchIds: string[];
+  hasMoreActiveBatchesByProduct: Record<string, boolean>;
+  expectedBatchedCoverByProduct: Record<string, number>;
+}
+
+/**
+ * Selects only the minimal oldest FIFO prefix of active batches per requested product
+ * (matching allocateFifoFromBatches sort order: purchaseDate ASC, createdAt ASC).
+ */
+export function selectMinimalFifoBatchPrefix(
+  batches: InventoryBatch[],
+  requestedBaseByProduct: Map<string, number>
+): MinimalFifoPrefixResult {
+  const activeByProduct = new Map<string, InventoryBatch[]>();
+  for (const batch of batches) {
+    if (!requestedBaseByProduct.has(batch.productId)) continue;
+    if (batch.status !== 'active' || roundStockQty(batch.remainingBaseQty) <= 0) continue;
+    let list = activeByProduct.get(batch.productId);
+    if (!list) {
+      list = [];
+      activeByProduct.set(batch.productId, list);
+    }
+    list.push(batch);
+  }
+
+  const prefixBatchIds: string[] = [];
+  const allActiveBatchIds: string[] = [];
+  const hasMoreActiveBatchesByProduct: Record<string, boolean> = {};
+  const expectedBatchedCoverByProduct: Record<string, number> = {};
+
+  for (const [pid, reqBase] of requestedBaseByProduct.entries()) {
+    const productBatches = activeByProduct.get(pid);
+    if (!productBatches || productBatches.length === 0) {
+      hasMoreActiveBatchesByProduct[pid] = false;
+      expectedBatchedCoverByProduct[pid] = 0;
+      continue;
+    }
+
+    const sorted =
+      productBatches.length === 1
+        ? productBatches
+        : [...productBatches].sort((a, b) => {
+            const dateCmp = (a.purchaseDate || '').localeCompare(b.purchaseDate || '');
+            if (dateCmp !== 0) return dateCmp;
+            return batchCreatedAtMillis(a.createdAt) - batchCreatedAtMillis(b.createdAt);
+          });
+
+    for (const b of sorted) {
+      allActiveBatchIds.push(b.id);
+    }
+
+    let covered = 0;
+    let taken = 0;
+    for (const b of sorted) {
+      if (covered >= reqBase && taken > 0) break;
+      prefixBatchIds.push(b.id);
+      covered = roundStockQty(covered + roundStockQty(b.remainingBaseQty));
+      taken += 1;
+      if (covered >= reqBase) break;
+    }
+
+    hasMoreActiveBatchesByProduct[pid] = taken < sorted.length;
+    expectedBatchedCoverByProduct[pid] = covered;
+  }
+
+  return {
+    prefixBatchIds,
+    allActiveBatchIds,
+    hasMoreActiveBatchesByProduct,
+    expectedBatchedCoverByProduct,
+  };
+}
+
+async function fetchCandidateActiveBatchIdsWithStats(
   uid: string,
   involvedPids: string[],
   hintBatchIds?: string[]
-): Promise<string[]> {
+): Promise<{ batchIds: string[]; queries: number; docsRead: number }> {
   const FIRESTORE_IN_CHUNK_SIZE = 30;
   const batchIdSet = new Set<string>(hintBatchIds || []);
-  if (involvedPids.length === 0) return Array.from(batchIdSet);
+  if (involvedPids.length === 0) {
+    return { batchIds: Array.from(batchIdSet), queries: 0, docsRead: 0 };
+  }
 
+  let queries = 0;
+  let docsRead = 0;
   try {
     const pidChunks: string[][] = [];
     for (let i = 0; i < involvedPids.length; i += FIRESTORE_IN_CHUNK_SIZE) {
       pidChunks.push(involvedPids.slice(i, i + FIRESTORE_IN_CHUNK_SIZE));
     }
+    queries = pidChunks.length;
     const batchSnaps = await Promise.all(
       pidChunks.map((chunk) =>
         getDocs(
@@ -2572,6 +2661,7 @@ export async function fetchCandidateActiveBatchIds(
       )
     );
     for (const batchSnap of batchSnaps) {
+      docsRead += batchSnap.docs.length;
       for (const d of batchSnap.docs) {
         const data = d.data() as InventoryBatch;
         if (Number(data.remainingBaseQty) > 0) {
@@ -2582,7 +2672,16 @@ export async function fetchCandidateActiveBatchIds(
   } catch (err) {
     handleFirestoreError(err, OperationType.LIST, `shops/${uid}/inventoryBatches`);
   }
-  return Array.from(batchIdSet);
+  return { batchIds: Array.from(batchIdSet), queries, docsRead };
+}
+
+export async function fetchCandidateActiveBatchIds(
+  uid: string,
+  involvedPids: string[],
+  hintBatchIds?: string[]
+): Promise<string[]> {
+  const res = await fetchCandidateActiveBatchIdsWithStats(uid, involvedPids, hintBatchIds);
+  return res.batchIds;
 }
 
 export interface StageSaleLedgerParams {
@@ -2612,6 +2711,7 @@ export function stageValidatedSaleLedgerWrites(params: StageSaleLedgerParams): {
   totalProfit: number;
   totalQuantity: number;
   itemCount: number;
+  docsWritten: number;
   discordPayload: Parameters<typeof notifyDiscordTransaction>[1];
 } {
   const {
@@ -2764,8 +2864,8 @@ export function stageValidatedSaleLedgerWrites(params: StageSaleLedgerParams): {
     });
   }
 
-  const plannedTxWrites =
-    2 * merged.size + runningStock.size + batchMutations.size + 2 + extraPlannedWrites;
+  const coreTxWrites = 2 * merged.size + runningStock.size + batchMutations.size + 2;
+  const plannedTxWrites = coreTxWrites + extraPlannedWrites;
   if (plannedTxWrites > 500) {
     throw new Error(
       `This sale requires ${plannedTxWrites} database writes (including ${batchMutations.size} FIFO batch updates), exceeding Firestore's 500-write atomic transaction limit. Please split it into smaller bills.`
@@ -2832,6 +2932,7 @@ export function stageValidatedSaleLedgerWrites(params: StageSaleLedgerParams): {
     totalProfit,
     totalQuantity,
     itemCount: merged.size,
+    docsWritten: coreTxWrites,
     discordPayload: {
       type: 'sale',
       dedupeId: saleRef.id,
@@ -2848,6 +2949,13 @@ export function stageValidatedSaleLedgerWrites(params: StageSaleLedgerParams): {
   };
 }
 
+class FifoPrefixFallbackError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'FifoPrefixFallbackError';
+  }
+}
+
 export async function createSale(
   uid: string,
   input: {
@@ -2860,6 +2968,8 @@ export async function createSale(
   options?: {
     allowStockOverride?: boolean;
     activeBatchIds?: string[];
+    expectedStockByProduct?: Record<string, number>;
+    hasMoreActiveBatchesByProduct?: Record<string, boolean>;
     recordedBy?: {
       staffId?: string;
       staffName?: string;
@@ -2870,9 +2980,12 @@ export async function createSale(
     throw new Error('Add at least one product to record a sale.');
   }
 
+  const stopCreateTotal = startPerfTimer();
   const allowStockOverride = Boolean(options?.allowStockOverride);
 
   // Resolve exact authenticated Owner / Admin identity when a sale is saved
+  const stopSellerLookup = startPerfTimer();
+  let sellerLookupReads = 0;
   const currentUser = auth.currentUser;
   let sellerId = clip(options?.recordedBy?.staffId || '', 128);
   let sellerName = clip(options?.recordedBy?.staffName || '', 120);
@@ -2882,10 +2995,12 @@ export async function createSale(
       let resolvedName = '';
       let resolvedMemberId = '';
       try {
+        sellerLookupReads += 1;
         const mapSnap = await getDoc(doc(db, 'adminAuthMap', currentUser.uid));
         const adminMemberId = mapSnap.exists() ? String(mapSnap.data()?.adminMemberId || '') : '';
         if (adminMemberId) {
           resolvedMemberId = adminMemberId;
+          sellerLookupReads += 1;
           const memberSnap = await getDoc(shopDoc(uid, 'adminMembers', adminMemberId));
           if (memberSnap.exists()) {
             const mData = memberSnap.data() as { name?: string; username?: string };
@@ -2906,6 +3021,7 @@ export async function createSale(
       let ownerDisplayName = currentUser?.displayName?.trim() || '';
       if (!ownerDisplayName) {
         try {
+          sellerLookupReads += 1;
           const settingsSnap = await getDoc(shopDoc(uid, 'settings', 'general'));
           if (settingsSnap.exists()) {
             const sData = settingsSnap.data() as { ownerName?: string };
@@ -2925,6 +3041,13 @@ export async function createSale(
       sellerName = clip(formatOwnerAdminLabel(ownerDisplayName), 120);
     }
   }
+  recordPerfMetric(
+    'firebase_tx',
+    'create_sale_seller_lookup',
+    stopSellerLookup(),
+    { skipped: sellerLookupReads === 0 },
+    { queries: 0, docsRead: sellerLookupReads }
+  );
 
   const { merged, involvedProductIds } = normalizeAndMergeSaleLines(input.items);
   const involvedPids = Array.from(involvedProductIds);
@@ -2935,12 +3058,54 @@ export async function createSale(
     );
   }
 
-  // Merge caller hints with chunked indexed batch queries (30 products per query) so concurrent purchases are never missed
-  const candidateBatchIds = await fetchCandidateActiveBatchIds(
-    uid,
-    involvedPids,
-    options?.activeBatchIds
+  const requestedBaseByProduct = new Map<string, number>();
+  for (const line of merged.values()) {
+    requestedBaseByProduct.set(
+      line.productId,
+      roundStockQty((requestedBaseByProduct.get(line.productId) || 0) + line.baseQuantity)
+    );
+  }
+
+  const canUseFastPath = Boolean(
+    options?.expectedStockByProduct &&
+      involvedPids.every((pid) => typeof options.expectedStockByProduct?.[pid] === 'number')
   );
+
+  let totalQueries = 0;
+  let totalDocsRead = sellerLookupReads;
+  let totalTxDocsRead = 0;
+  let totalTxReadsMs = 0;
+  let txAttempts = 0;
+  let fallbackTriggered = false;
+  let candidateBatchIds: string[];
+
+  if (canUseFastPath) {
+    candidateBatchIds = Array.from(new Set(options?.activeBatchIds || []));
+    recordPerfMetric(
+      'firebase_tx',
+      'create_sale_pre_batch_query',
+      0,
+      { fastPathSkipped: true, hintBatches: candidateBatchIds.length },
+      { queries: 0, docsRead: 0 }
+    );
+  } else {
+    const stopPreQuery = startPerfTimer();
+    const preResult = await fetchCandidateActiveBatchIdsWithStats(
+      uid,
+      involvedPids,
+      options?.activeBatchIds
+    );
+    candidateBatchIds = preResult.batchIds;
+    totalQueries += preResult.queries;
+    totalDocsRead += preResult.docsRead;
+    recordPerfMetric(
+      'firebase_tx',
+      'create_sale_pre_batch_query',
+      stopPreQuery(),
+      { fastPathSkipped: false, items: merged.size, products: involvedPids.length },
+      { queries: preResult.queries, docsRead: preResult.docsRead }
+    );
+  }
 
   const saleRef = doc(shopCol(uid, 'sales'));
   const saleNumber = generateTxnNumber('SL');
@@ -2948,64 +3113,185 @@ export async function createSale(
 
   try {
     let discordPayload: Parameters<typeof notifyDiscordTransaction>[1] | null = null;
+    let txDocsWritten = 0;
 
-    await runTransaction(db, async (tx) => {
-      // Phase 1: ALL reads before ANY writes (parallelized via Promise.all)
-      const [prodSnaps, batchSnaps] = await Promise.all([
-        Promise.all(involvedPids.map((pid) => tx.get(shopDoc(uid, 'products', pid)))),
-        Promise.all(candidateBatchIds.map((batchId) => tx.get(shopDoc(uid, 'inventoryBatches', batchId)))),
-      ]);
+    const executeSaleTx = async (batchIdsToLock: string[], verifyFastPathSafety: boolean) => {
+      await runTransaction(db, async (tx) => {
+        txAttempts += 1;
+        const stopTxReads = startPerfTimer();
+        // Phase 1: ALL reads before ANY writes (parallelized via Promise.all)
+        const [prodSnaps, batchSnaps] = await Promise.all([
+          Promise.all(involvedPids.map((pid) => tx.get(shopDoc(uid, 'products', pid)))),
+          Promise.all(batchIdsToLock.map((batchId) => tx.get(shopDoc(uid, 'inventoryBatches', batchId)))),
+        ]);
+        const txReadsElapsedMs = stopTxReads();
+        totalTxReadsMs += txReadsElapsedMs;
+        const attemptReadsCount = involvedPids.length + batchIdsToLock.length;
+        totalTxDocsRead += attemptReadsCount;
+        totalDocsRead += attemptReadsCount;
+        recordPerfMetric(
+          'firebase_tx',
+          'create_sale_tx_reads',
+          txReadsElapsedMs,
+          {
+            attempt: txAttempts,
+            verifyFastPathSafety,
+            products: involvedPids.length,
+            batchesLocked: batchIdsToLock.length,
+          },
+          { docsRead: attemptReadsCount, txAttempts }
+        );
 
-      const productMap = new Map<string, Product>();
-      for (let i = 0; i < involvedPids.length; i += 1) {
-        const pid = involvedPids[i];
-        const pSnap = prodSnaps[i];
-        if (!pSnap.exists()) {
-          throw new Error('Selected product no longer exists.');
+        const productMap = new Map<string, Product>();
+        for (let i = 0; i < involvedPids.length; i += 1) {
+          const pid = involvedPids[i];
+          const pSnap = prodSnaps[i];
+          if (!pSnap.exists()) {
+            throw new Error('Selected product no longer exists.');
+          }
+          productMap.set(pid, { id: pSnap.id, ...(pSnap.data() as Omit<Product, 'id'>) });
         }
-        productMap.set(pid, { id: pSnap.id, ...(pSnap.data() as Omit<Product, 'id'>) });
-      }
 
-      const batchesByProduct = new Map<string, InventoryBatch[]>();
-      for (const bSnap of batchSnaps) {
-        if (!bSnap.exists()) continue;
-        const bData = { id: bSnap.id, ...(bSnap.data() as Omit<InventoryBatch, 'id'>) };
-        if (bData.status === 'active' && roundStockQty(bData.remainingBaseQty) > 0) {
-          const arr = batchesByProduct.get(bData.productId) || [];
-          arr.push(bData);
-          batchesByProduct.set(bData.productId, arr);
+        const batchesByProduct = new Map<string, InventoryBatch[]>();
+        for (const bSnap of batchSnaps) {
+          if (!bSnap.exists()) continue;
+          const bData = { id: bSnap.id, ...(bSnap.data() as Omit<InventoryBatch, 'id'>) };
+          if (bData.status === 'active' && roundStockQty(bData.remainingBaseQty) > 0) {
+            const arr = batchesByProduct.get(bData.productId) || [];
+            arr.push(bData);
+            batchesByProduct.set(bData.productId, arr);
+          }
         }
-      }
 
-      // Phase 2: Validate stock, calculate FIFO costs, stage ledger writes
-      const staged = stageValidatedSaleLedgerWrites({
-        tx,
-        uid,
-        saleRef,
-        saleNumber,
-        saleDate: input.saleDate,
-        paymentMethod: input.paymentMethod,
-        customerWhatsapp: input.customerWhatsapp,
-        notes: input.notes,
-        sellerId,
-        sellerName,
-        recordedByRole: 'owner',
-        allowStockOverride,
-        merged,
-        productMap,
-        batchesByProduct,
+        // Zero-staleness in-transaction guard when pre-tx batch query was skipped
+        if (verifyFastPathSafety && options?.expectedStockByProduct) {
+          for (const [pid, reqBase] of requestedBaseByProduct.entries()) {
+            const txProd = productMap.get(pid)!;
+            const expectedStock = roundStockQty(options.expectedStockByProduct[pid]);
+            if (roundStockQty(txProd.currentStock) !== expectedStock) {
+              throw new FifoPrefixFallbackError(
+                `Stock changed concurrently for ${pid} (expected ${expectedStock}, live ${txProd.currentStock})`
+              );
+            }
+
+            const txBatches = batchesByProduct.get(pid) || [];
+            let txBatchAvail = 0;
+            for (const b of txBatches) {
+              txBatchAvail = roundStockQty(txBatchAvail + roundStockQty(b.remainingBaseQty));
+            }
+            const clientHadMore = Boolean(options.hasMoreActiveBatchesByProduct?.[pid]);
+            const unknownMore =
+              options.hasMoreActiveBatchesByProduct === undefined &&
+              roundStockQty(txProd.currentStock) > txBatchAvail;
+            if (txBatchAvail < reqBase && (clientHadMore || unknownMore)) {
+              throw new FifoPrefixFallbackError(
+                `Prefix batches insufficient concurrently for ${pid} (avail ${txBatchAvail}, needed ${reqBase})`
+              );
+            }
+          }
+        }
+
+        // Phase 2: Validate stock, calculate FIFO costs, stage ledger writes
+        const staged = stageValidatedSaleLedgerWrites({
+          tx,
+          uid,
+          saleRef,
+          saleNumber,
+          saleDate: input.saleDate,
+          paymentMethod: input.paymentMethod,
+          customerWhatsapp: input.customerWhatsapp,
+          notes: input.notes,
+          sellerId,
+          sellerName,
+          recordedByRole: 'owner',
+          allowStockOverride,
+          merged,
+          productMap,
+          batchesByProduct,
+        });
+        discordPayload = staged.discordPayload;
+        txDocsWritten = staged.docsWritten;
       });
-      discordPayload = staged.discordPayload;
-    });
+    };
+
+    let preFallbackQueryMs = 0;
+    try {
+      await executeSaleTx(candidateBatchIds, canUseFastPath);
+    } catch (txErr) {
+      if (txErr instanceof FifoPrefixFallbackError) {
+        fallbackTriggered = true;
+        const stopFallbackQuery = startPerfTimer();
+        const fullResult = await fetchCandidateActiveBatchIdsWithStats(
+          uid,
+          involvedPids,
+          options?.activeBatchIds
+        );
+        preFallbackQueryMs = stopFallbackQuery();
+        candidateBatchIds = fullResult.batchIds;
+        totalQueries += fullResult.queries;
+        totalDocsRead += fullResult.docsRead;
+        recordPerfMetric(
+          'firebase_tx',
+          'create_sale_pre_batch_query',
+          preFallbackQueryMs,
+          { fallbackTriggered: true, items: merged.size, products: involvedPids.length },
+          { queries: fullResult.queries, docsRead: fullResult.docsRead }
+        );
+        await executeSaleTx(candidateBatchIds, false);
+      } else {
+        throw txErr;
+      }
+    }
+
+    const totalTxMs = stopTx();
+    const txCommitMs = Math.max(0, totalTxMs - totalTxReadsMs - preFallbackQueryMs);
 
     if (discordPayload) {
       void notifyDiscordTransaction(uid, discordPayload);
     }
 
-    recordPerfMetric('firebase_tx', 'create_sale', stopTx(), {
-      items: merged.size,
-      batches: candidateBatchIds.length,
-    });
+    recordPerfMetric(
+      'firebase_tx',
+      'create_sale_tx_commit',
+      txCommitMs,
+      { items: merged.size, batches: candidateBatchIds.length, fallbackTriggered },
+      { docsWritten: txDocsWritten, txAttempts }
+    );
+    recordPerfMetric(
+      'firebase_tx',
+      'create_sale_total',
+      stopCreateTotal(),
+      {
+        items: merged.size,
+        products: involvedPids.length,
+        batches: candidateBatchIds.length,
+        fastPathUsed: canUseFastPath && !fallbackTriggered,
+        fallbackTriggered,
+      },
+      {
+        queries: totalQueries,
+        docsRead: totalDocsRead,
+        docsWritten: txDocsWritten,
+        txAttempts,
+      }
+    );
+    recordPerfMetric(
+      'firebase_tx',
+      'create_sale',
+      totalTxMs,
+      {
+        items: merged.size,
+        batches: candidateBatchIds.length,
+        fastPathUsed: canUseFastPath && !fallbackTriggered,
+        fallbackTriggered,
+      },
+      {
+        queries: totalQueries,
+        docsRead: totalTxDocsRead,
+        docsWritten: txDocsWritten,
+        txAttempts,
+      }
+    );
 
     enqueueSheetsBackgroundTask({
       dedupeId: saleRef.id,
@@ -3040,6 +3326,7 @@ export async function createSale(
       err instanceof Error &&
       (err.message.includes('Insufficient stock') ||
         err.message.includes('Selected product') ||
+        err.message.includes('is inactive and cannot be sold') ||
         err.message.includes('500-write atomic transaction limit'))
     ) {
       throw err;

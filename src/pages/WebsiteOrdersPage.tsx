@@ -20,10 +20,11 @@ import { useToast } from '../contexts/ToastContext';
 import {
   cancelConfirmedWebsiteOrder,
   confirmWebsiteOrder,
+  fetchWebsiteOrderItems,
   rejectWebsiteOrder,
   updateWebsiteOrderDeliveryStatus,
 } from '../services/websiteOrderService';
-import type { WebsiteOrder, WebsiteOrderStatus } from '../types/shop';
+import type { WebsiteOrder, WebsiteOrderItem, WebsiteOrderStatus } from '../types/shop';
 import {
   formatDateTimeKarachi,
   formatNumber,
@@ -80,8 +81,35 @@ export function WebsiteOrdersView({
   const [statusFilter, setStatusFilter] = useState<StatusFilter>('All');
   const [searchTerm, setSearchTerm] = useState('');
   const [expandedOrderId, setExpandedOrderId] = useState<string | null>(null);
+  const [onDemandItemsByOrderId, setOnDemandItemsByOrderId] = useState<
+    Record<string, WebsiteOrderItem[]>
+  >({});
+  const [loadingOrderItemsId, setLoadingOrderItemsId] = useState<string | null>(null);
   const [busyOrderId, setBusyOrderId] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
+
+  const handleToggleExpandOrder = async (order: WebsiteOrder) => {
+    if (expandedOrderId === order.id) {
+      setExpandedOrderId(null);
+      return;
+    }
+    setExpandedOrderId(order.id);
+    if (
+      activeShopId &&
+      !order.itemsLoaded &&
+      !Object.prototype.hasOwnProperty.call(onDemandItemsByOrderId, order.id)
+    ) {
+      setLoadingOrderItemsId(order.id);
+      try {
+        const fetched = await fetchWebsiteOrderItems(activeShopId, order.id, order.items);
+        setOnDemandItemsByOrderId((prev) => ({ ...prev, [order.id]: fetched }));
+      } catch {
+        setOnDemandItemsByOrderId((prev) => ({ ...prev, [order.id]: order.items || [] }));
+      } finally {
+        setLoadingOrderItemsId((cur) => (cur === order.id ? null : cur));
+      }
+    }
+  };
 
   // Custom modal state (confirm / reject / cancel)
   const [modalState, setModalState] = useState<{
@@ -549,9 +577,7 @@ export function WebsiteOrdersView({
                     <div className="flex items-start gap-2.5 min-w-0">
                       <button
                         type="button"
-                        onClick={() =>
-                          setExpandedOrderId((cur) => (cur === order.id ? null : order.id))
-                        }
+                        onClick={() => void handleToggleExpandOrder(order)}
                         aria-expanded={isExpanded}
                         aria-label={isExpanded ? 'Collapse order details' : 'Expand order details'}
                         className="mt-0.5 p-1 rounded-md text-[var(--cm-text-muted)] hover:text-[var(--cm-text-primary)] hover:bg-[var(--cm-bg-subtle)] cursor-pointer shrink-0"
@@ -793,19 +819,27 @@ export function WebsiteOrdersView({
                               </tr>
                             </thead>
                             <tbody className="divide-y divide-[var(--cm-border)]">
-                              {(!order.items || order.items.length === 0) ? (
-                                <tr>
-                                  <td
-                                    colSpan={5}
-                                    className="py-3 px-3 text-center text-[var(--cm-text-muted)]"
-                                  >
-                                    {order.itemsLoaded === false
-                                      ? 'Loading order items...'
-                                      : 'No line items found for this order.'}
-                                  </td>
-                                </tr>
-                              ) : (
-                                order.items.map((item, idx) => (
+                              {(() => {
+                                const resolvedItems =
+                                  onDemandItemsByOrderId[order.id] ?? order.items ?? [];
+                                const isLoadingItems = loadingOrderItemsId === order.id;
+                                if (resolvedItems.length === 0) {
+                                  return (
+                                    <tr>
+                                      <td
+                                        colSpan={5}
+                                        className="py-3 px-3 text-center text-[var(--cm-text-muted)]"
+                                      >
+                                        {isLoadingItems ||
+                                        (order.itemsLoaded === false &&
+                                          order.status === 'Pending Confirmation')
+                                          ? 'Loading order items...'
+                                          : 'No line items found for this order.'}
+                                      </td>
+                                    </tr>
+                                  );
+                                }
+                                return resolvedItems.map((item, idx) => (
                                   <tr key={item.id || `${order.id}-${item.productId}-${idx}`}>
                                     <td className="py-2 px-3 font-medium text-[var(--cm-text-primary)]">
                                       {item.productName}
@@ -828,8 +862,8 @@ export function WebsiteOrdersView({
                                       {formatPKR(item.lineTotal)}
                                     </td>
                                   </tr>
-                                ))
-                              )}
+                                ));
+                              })()}
                             </tbody>
                             <tfoot className="bg-[var(--cm-bg-subtle)] border-t border-[var(--cm-border)] font-mono-num">
                               <tr>

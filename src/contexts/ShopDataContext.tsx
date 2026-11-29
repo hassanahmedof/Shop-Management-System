@@ -1,6 +1,14 @@
 import { collection, doc, onSnapshot, query, type Timestamp, where } from 'firebase/firestore';
 import type { ReactNode } from 'react';
-import { createContext, useContext, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  createContext,
+  startTransition,
+  useContext,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'react';
 import { db, handleFirestoreError, OperationType } from '../lib/firebase';
 import {
   isNetworkOrOfflineError,
@@ -30,6 +38,7 @@ import {
 } from '../services/productSearchService';
 import {
   type CooccurrenceSaleInput,
+  isSaleHandledIncrementally,
   syncCooccurrenceWithBackend,
 } from '../services/upsellCooccurrenceService';
 import { syncFeedbackWithBackend } from '../services/upsellFeedbackService';
@@ -61,11 +70,18 @@ import type {
   WebsiteOrderItem,
 } from '../types/shop';
 import {
+  computePendingWebsiteReservedByProduct,
   syncStorefrontCatalogDocuments,
   syncStorefrontMeta,
 } from '../services/websiteOrderService';
-import { getKarachiDateIso } from '../utils/formatters';
-import { sortCategoriesForDisplay } from '../utils/packaging';
+import { getKarachiDateIso, roundMoney } from '../utils/formatters';
+import {
+  getEffectiveBaseUnit,
+  roundStockQty,
+  sortCategoriesForDisplay,
+  toStaffPackagingUnits,
+  toStorefrontPackagingUnits,
+} from '../utils/packaging';
 import { useAuth } from './AuthContext';
 
 interface ShopDataContextValue {
@@ -145,49 +161,245 @@ export function ShopDataProvider({ children }: { children: ReactNode }) {
     unsubs: new Map(),
   });
 
+function haveSameRawPackaging(
+  a?: Product['packagingUnits'],
+  b?: Product['packagingUnits']
+): boolean {
+  const listA = Array.isArray(a) ? a : [];
+  const listB = Array.isArray(b) ? b : [];
+  if (listA.length !== listB.length) return false;
+  for (let i = 0; i < listA.length; i += 1) {
+    const u = listA[i];
+    const v = listB[i];
+    if (
+      !u ||
+      !v ||
+      u.unitName !== v.unitName ||
+      u.conversionQty !== v.conversionQty ||
+      (u.containsQty ?? 0) !== (v.containsQty ?? 0) ||
+      (u.parentUnitName || '') !== (v.parentUnitName || '') ||
+      Boolean(u.allowSale) !== Boolean(v.allowSale) ||
+      Boolean(u.allowPurchase) !== Boolean(v.allowPurchase) ||
+      u.salePrice !== v.salePrice ||
+      u.wholesalePrice !== v.wholesalePrice ||
+      u.purchasePrice !== v.purchasePrice ||
+      Boolean(u.isDefaultSale) !== Boolean(v.isDefaultSale)
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function isProductSameForStaffSync(a: Product | undefined, b: Product): boolean {
+  if (!a) return false;
+  return (
+    a.name === b.name &&
+    a.categoryName === b.categoryName &&
+    a.brandName === b.brandName &&
+    a.salePrice === b.salePrice &&
+    (a.wholesalePrice ?? 0) === (b.wholesalePrice ?? 0) &&
+    a.currentStock === b.currentStock &&
+    (a.baseUnit || a.unit) === (b.baseUnit || b.unit) &&
+    (a.originType || '') === (b.originType || '') &&
+    (a.bottleSize || '') === (b.bottleSize || '') &&
+    (a.storageLocation || '') === (b.storageLocation || '') &&
+    Boolean(a.isReturnable) === Boolean(b.isReturnable) &&
+    (a.returnableUnitName || '') === (b.returnableUnitName || '') &&
+    (a.depositPerReturnable ?? 0) === (b.depositPerReturnable ?? 0) &&
+    Boolean(a.isActive) === Boolean(b.isActive) &&
+    haveSameRawPackaging(a.packagingUnits, b.packagingUnits)
+  );
+}
+
+function isProductSameForStorefrontSync(a: Product | undefined, b: Product): boolean {
+  if (!a) return false;
+  return (
+    a.name === b.name &&
+    a.categoryName === b.categoryName &&
+    a.brandName === b.brandName &&
+    a.salePrice === b.salePrice &&
+    a.currentStock === b.currentStock &&
+    (a.baseUnit || a.unit) === (b.baseUnit || b.unit) &&
+    (a.image || '') === (b.image || '') &&
+    Boolean(a.isActive) === Boolean(b.isActive) &&
+    haveSameRawPackaging(a.packagingUnits, b.packagingUnits)
+  );
+}
+
+function isProductSameForIntelligence(a: Product | undefined, b: Product): boolean {
+  if (!a) return false;
+  return (
+    a.name === b.name &&
+    (a.brandId || '') === (b.brandId || '') &&
+    (a.brandName || '') === (b.brandName || '') &&
+    (a.categoryId || '') === (b.categoryId || '') &&
+    (a.categoryName || '') === (b.categoryName || '') &&
+    (a.originType || '') === (b.originType || '') &&
+    (a.bottleSize || '') === (b.bottleSize || '') &&
+    (a.storageLocation || '') === (b.storageLocation || '') &&
+    (a.baseUnit || a.unit) === (b.baseUnit || b.unit) &&
+    Boolean(a.isReturnable) === Boolean(b.isReturnable) &&
+    (a.returnableUnitName || '') === (b.returnableUnitName || '') &&
+    Number(a.salePrice) === Number(b.salePrice) &&
+    Boolean(a.isActive) === Boolean(b.isActive) &&
+    haveSameRawPackaging(a.packagingUnits, b.packagingUnits)
+  );
+}
+
+function clipField(val: string | undefined | null, maxLen: number): string {
+  return (val || '').trim().slice(0, maxLen);
+}
+
+function isStaffCatalogEntryInSync(
+  p: Product,
+  cur: StaffCatalogItem | undefined,
+  allowedStaffUidsKey: string
+): boolean {
+  if (!cur) return false;
+  const curAllowedKey = [...(cur.allowedStaffUids || [])].sort().join(',');
+  if (curAllowedKey !== allowedStaffUidsKey) return false;
+  const baseUnit = clipField(getEffectiveBaseUnit(p), 40);
+  if (
+    cur.name !== clipField(p.name, 180) ||
+    cur.categoryName !== clipField(p.categoryName, 100) ||
+    cur.brandName !== clipField(p.brandName, 100) ||
+    cur.salePrice !== Math.max(0, roundMoney(p.salePrice)) ||
+    (cur.wholesalePrice ?? 0) !== Math.max(0, roundMoney(p.wholesalePrice || 0)) ||
+    cur.currentStock !== Math.max(0, roundStockQty(p.currentStock)) ||
+    cur.unit !== baseUnit ||
+    (cur.baseUnit || cur.unit) !== baseUnit ||
+    (cur.originType || '') !== (p.originType || '') ||
+    (cur.bottleSize || '') !== clipField(p.bottleSize, 40) ||
+    (cur.storageLocation || '') !== clipField(p.storageLocation, 80) ||
+    Boolean(cur.isReturnable) !== Boolean(p.isReturnable) ||
+    (cur.returnableUnitName || '') !== clipField(p.returnableUnitName, 40) ||
+    (cur.depositPerReturnable ?? 0) !== Math.max(0, roundMoney(p.depositPerReturnable || 0)) ||
+    cur.isActive !== Boolean(p.isActive)
+  ) {
+    return false;
+  }
+  const nextPkgs = toStaffPackagingUnits(p.packagingUnits, baseUnit);
+  const curPkgs = Array.isArray(cur.packagingUnits) ? cur.packagingUnits : [];
+  if (curPkgs.length !== nextPkgs.length) return false;
+  for (let i = 0; i < nextPkgs.length; i += 1) {
+    const a = curPkgs[i];
+    const b = nextPkgs[i];
+    if (
+      !a ||
+      a.unitName !== b.unitName ||
+      a.conversionQty !== b.conversionQty ||
+      (a.containsQty ?? 0) !== (b.containsQty ?? 0) ||
+      (a.parentUnitName || '') !== (b.parentUnitName || '') ||
+      Boolean(a.allowSale) !== Boolean(b.allowSale) ||
+      a.salePrice !== b.salePrice ||
+      (a.wholesalePrice ?? 0) !== (b.wholesalePrice ?? 0) ||
+      Boolean(a.isDefaultSale) !== Boolean(b.isDefaultSale)
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function isStorefrontCatalogEntryInSync(
+  shopId: string,
+  p: Product,
+  cur: StorefrontCatalogItem | undefined,
+  pendingReservedQty: number
+): boolean {
+  if (!cur) return false;
+  const baseUnit = clipField(getEffectiveBaseUnit(p), 40) || 'Piece';
+  const availStock = Math.max(0, roundStockQty((p.currentStock || 0) - pendingReservedQty));
+  if (
+    cur.ownerUid !== shopId ||
+    cur.productId !== p.id ||
+    cur.name !== (clipField(p.name, 180) || 'Product') ||
+    (cur.category || '') !== clipField(p.categoryName, 100) ||
+    (cur.brand || '') !== clipField(p.brandName, 100) ||
+    cur.salePrice !== Math.max(0, roundMoney(p.salePrice)) ||
+    cur.currentStock !== availStock ||
+    cur.unit !== baseUnit ||
+    (cur.baseUnit || cur.unit) !== baseUnit ||
+    (cur.image || '') !== clipField(p.image, 500) ||
+    Boolean(cur.isActive) !== Boolean(p.isActive)
+  ) {
+    return false;
+  }
+  const nextPkgs = toStorefrontPackagingUnits(p.packagingUnits, baseUnit);
+  const curPkgs = Array.isArray(cur.packagingUnits) ? cur.packagingUnits : [];
+  if (curPkgs.length !== nextPkgs.length) return false;
+  for (let i = 0; i < nextPkgs.length; i += 1) {
+    const a = curPkgs[i];
+    const b = nextPkgs[i];
+    if (
+      !a ||
+      a.unitName !== b.unitName ||
+      a.conversionQty !== b.conversionQty ||
+      (a.containsQty ?? 0) !== (b.containsQty ?? 0) ||
+      (a.parentUnitName || '') !== (b.parentUnitName || '') ||
+      Boolean(a.allowSale) !== Boolean(b.allowSale) ||
+      a.salePrice !== b.salePrice ||
+      Boolean(a.isDefaultSale) !== Boolean(b.isDefaultSale)
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
+
   const autoBackupAttemptedRef = useRef<string>('');
   const defaultCatsCheckedRef = useRef<string>('');
-  const catalogSyncSigRef = useRef<string>('');
-  const catalogSyncPartsRef = useRef<{
+  const prevStaffSyncStateRef = useRef<{
+    shopId: string;
+    productsById: Map<string, Product>;
     staffMembers: StaffMember[] | null;
-    allowedUidsKey: string;
-    products: Product[] | null;
-    prodSig: string;
     staffCatalog: StaffCatalogItem[] | null;
-    catSig: string;
   }>({
+    shopId: '',
+    productsById: new Map(),
     staffMembers: null,
-    allowedUidsKey: '',
-    products: null,
-    prodSig: '',
     staffCatalog: null,
-    catSig: '',
   });
+  const staffSyncTimerRef = useRef<number | null>(null);
   const storefrontMetaSigRef = useRef<string>('');
-  const storefrontSyncSigRef = useRef<string>('');
-  const storefrontSyncPartsRef = useRef<{
-    products: Product[] | null;
-    prodSig: string;
+  const prevStorefrontSyncStateRef = useRef<{
+    shopId: string;
+    productsById: Map<string, Product>;
     websiteOrders: WebsiteOrder[] | null;
-    pendingSig: string;
     storefrontCatalog: StorefrontCatalogItem[] | null;
-    sfSig: string;
   }>({
-    products: null,
-    prodSig: '',
+    shopId: '',
+    productsById: new Map(),
     websiteOrders: null,
-    pendingSig: '',
     storefrontCatalog: null,
-    sfSig: '',
+  });
+  const storefrontSyncTimerRef = useRef<number | null>(null);
+  const catalogIntelPrevRef = useRef<{
+    shopId: string;
+    categories: Category[] | null;
+    productTemplates: ProductTemplate[] | null;
+    productsById: Map<string, Product>;
+  }>({
+    shopId: '',
+    categories: null,
+    productTemplates: null,
+    productsById: new Map(),
   });
   const lookupBackfillSigRef = useRef<string>('');
   const reconcilingIdsRef = useRef<Set<string>>(new Set());
   const cooccurrenceBackfillSigRef = useRef<string>('');
-  const prevCompletedSaleMapRef = useRef<{ shopId: string; map: Map<string, string> }>({
+  const prevCompletedSaleMapRef = useRef<{
+    shopId: string;
+    staffSalesLen: number;
+    map: Map<string, string>;
+  }>({
     shopId: '',
+    staffSalesLen: 0,
     map: new Map(),
   });
   const ownerCacheSaveTimerRef = useRef<number | null>(null);
+  const ownerCacheIdleRef = useRef<number | null>(null);
   const cachedOwnerCatalogRef = useRef<{
     shopId: string;
     hasCategories: boolean;
@@ -462,7 +674,7 @@ export function ShopDataProvider({ children }: { children: ReactNode }) {
     const listenList = <T extends { id: string }>(
       colName: string,
       setter: (items: T[]) => void,
-      options?: { protectEmptyOfflineCache?: boolean }
+      options?: { protectEmptyOfflineCache?: boolean; transitionOnUpdates?: boolean }
     ) => {
       const path = `shops/${uid}/${colName}`;
       const q = query(collection(db, 'shops', uid, colName), where('ownerUid', '==', uid));
@@ -476,10 +688,18 @@ export function ShopDataProvider({ children }: { children: ReactNode }) {
             snap.metadata.fromCache &&
             typeof navigator !== 'undefined' &&
             !navigator.onLine;
+          const wasFirst = first;
           if (!isEmptyOfflineCache) {
-            setter(
-              snap.docs.map((d) => ({ ...(d.data() as Omit<T, 'id'>), id: d.id }) as T)
+            const nextList = snap.docs.map(
+              (d) => ({ ...(d.data() as Omit<T, 'id'>), id: d.id }) as T
             );
+            if (!wasFirst && options?.transitionOnUpdates) {
+              startTransition(() => {
+                setter(nextList);
+              });
+            } else {
+              setter(nextList);
+            }
           }
           if (first) {
             first = false;
@@ -535,16 +755,18 @@ export function ShopDataProvider({ children }: { children: ReactNode }) {
       listenList<ProductTemplate>('productTemplates', setProductTemplates, {
         protectEmptyOfflineCache: Boolean(cachedOwnerCatalogRef.current?.hasTemplates),
       }),
-      listenList<Sale>('sales', setSales),
-      listenList<SaleItem>('saleItems', setSaleItems),
+      listenList<Sale>('sales', setSales, { transitionOnUpdates: true }),
+      listenList<SaleItem>('saleItems', setSaleItems, { transitionOnUpdates: true }),
       listenList<Purchase>('purchases', setPurchases),
       listenList<PurchaseItem>('purchaseItems', setPurchaseItems),
       listenList<ExpenseCategory>('expenseCategories', setExpenseCategories),
       listenList<Expense>('expenses', setExpenses),
-      listenList<StockMovement>('stockMovements', setStockMovements),
+      listenList<StockMovement>('stockMovements', setStockMovements, { transitionOnUpdates: true }),
       listenList<StockAdjustment>('stockAdjustments', setStockAdjustments),
-      listenList<InventoryBatch>('inventoryBatches', setInventoryBatches),
-      listenList<AuditLog>('auditLogs', setAuditLogs),
+      listenList<InventoryBatch>('inventoryBatches', setInventoryBatches, {
+        transitionOnUpdates: true,
+      }),
+      listenList<AuditLog>('auditLogs', setAuditLogs, { transitionOnUpdates: true }),
       listenList<BackupRecord>('backups', setBackups),
       listenList<StaffMember>('staff', setStaffMembers),
       listenList<AdminMember>('adminMembers', setAdminMembers),
@@ -597,31 +819,40 @@ export function ShopDataProvider({ children }: { children: ReactNode }) {
       return;
     }
 
-    const desiredOrderIds = new Set(rawWebsiteOrders.map((o) => o.id));
+    const allOrderIds = new Set(rawWebsiteOrders.map((o) => o.id));
+    // P4: Only subscribe live to subcollection items for active Pending Confirmation orders
+    const desiredOrderIds = new Set(
+      rawWebsiteOrders.filter((o) => o.status === 'Pending Confirmation').map((o) => o.id)
+    );
 
-    // Unsubscribe deleted/removed orders
-    let removedAny = false;
+    // Unsubscribe non-pending or deleted orders
     for (const [orderId, unsub] of registry.unsubs.entries()) {
       if (!desiredOrderIds.has(orderId)) {
         unsub();
         registry.unsubs.delete(orderId);
-        removedAny = true;
       }
     }
-    if (removedAny) {
-      setWebsiteOrderItemsMap((prev) => {
-        const next = { ...prev };
-        for (const k of Object.keys(next)) {
-          if (!desiredOrderIds.has(k)) {
-            delete next[k];
-          }
+    setWebsiteOrderItemsMap((prev) => {
+      let pruned = false;
+      for (const k of Object.keys(prev)) {
+        if (!allOrderIds.has(k)) {
+          pruned = true;
+          break;
         }
-        return next;
-      });
-    }
+      }
+      if (!pruned) return prev;
+      const next = { ...prev };
+      for (const k of Object.keys(next)) {
+        if (!allOrderIds.has(k)) {
+          delete next[k];
+        }
+      }
+      return next;
+    });
 
-    // Subscribe any newly arrived order headers
+    // Subscribe any newly arrived Pending Confirmation order headers
     for (const order of rawWebsiteOrders) {
+      if (order.status !== 'Pending Confirmation') continue;
       if (registry.unsubs.has(order.id)) continue;
       const itemsPath = `shops/${shopId}/websiteOrders/${order.id}/items`;
       const itemsQ = query(
@@ -690,25 +921,49 @@ export function ShopDataProvider({ children }: { children: ReactNode }) {
     [rawWebsiteOrders, websiteOrderItemsMap]
   );
 
-  // Persist permanent Owner catalog locally whenever categories, brands, products, or templates update
+  // Persist permanent Owner catalog locally off critical checkout frame (2000ms debounce + requestIdleCallback)
   useEffect(() => {
     if (sessionRole !== 'owner' || !shopId || !liveListenersSettled) return;
     if (ownerCacheSaveTimerRef.current !== null) {
       window.clearTimeout(ownerCacheSaveTimerRef.current);
+      ownerCacheSaveTimerRef.current = null;
+    }
+    const winWithIdle = window as unknown as {
+      requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => number;
+      cancelIdleCallback?: (id: number) => void;
+    };
+    if (ownerCacheIdleRef.current !== null && typeof winWithIdle.cancelIdleCallback === 'function') {
+      winWithIdle.cancelIdleCallback(ownerCacheIdleRef.current);
+      ownerCacheIdleRef.current = null;
     }
     ownerCacheSaveTimerRef.current = window.setTimeout(() => {
       ownerCacheSaveTimerRef.current = null;
-      saveCachedOwnerCatalog(shopId, {
-        categories,
-        brands,
-        products,
-        productTemplates,
-      });
-    }, 350);
+      const persist = () => {
+        ownerCacheIdleRef.current = null;
+        saveCachedOwnerCatalog(shopId, {
+          categories,
+          brands,
+          products,
+          productTemplates,
+        });
+      };
+      if (typeof winWithIdle.requestIdleCallback === 'function') {
+        ownerCacheIdleRef.current = winWithIdle.requestIdleCallback(persist, { timeout: 1500 });
+      } else {
+        persist();
+      }
+    }, 2000);
     return () => {
       if (ownerCacheSaveTimerRef.current !== null) {
         window.clearTimeout(ownerCacheSaveTimerRef.current);
         ownerCacheSaveTimerRef.current = null;
+      }
+      if (
+        ownerCacheIdleRef.current !== null &&
+        typeof winWithIdle.cancelIdleCallback === 'function'
+      ) {
+        winWithIdle.cancelIdleCallback(ownerCacheIdleRef.current);
+        ownerCacheIdleRef.current = null;
       }
     };
   }, [sessionRole, shopId, liveListenersSettled, categories, brands, products, productTemplates]);
@@ -726,50 +981,98 @@ export function ShopDataProvider({ children }: { children: ReactNode }) {
       });
   }, [sessionRole, shopId, liveListenersSettled, categories, brands, products, productTemplates]);
 
-  // Owner: keep sanitized staffCatalog synchronized with owner products & active staff permissions
+  // Owner: keep sanitized staffCatalog synchronized incrementally (debounced, zero JSON.stringify)
   useEffect(() => {
     if (sessionRole !== 'owner' || !shopId || !liveListenersSettled) return;
-    if (staffMembers.length === 0 && staffCatalog.length === 0) return;
+    const allowedUids = getCatalogAllowedUids(staffMembers);
+    if ((staffMembers.length === 0 || allowedUids.length === 0) && staffCatalog.length === 0) {
+      return;
+    }
 
-    const parts = catalogSyncPartsRef.current;
-    const allowedUidsKey =
-      parts.staffMembers === staffMembers
-        ? parts.allowedUidsKey
-        : getCatalogAllowedUids(staffMembers).sort().join(',');
-    const prodSig =
-      parts.products === products
-        ? parts.prodSig
-        : products
-            .map(
-              (p) =>
-                `${p.id}:${p.name}:${p.categoryName}:${p.brandName}:${p.salePrice}:${p.wholesalePrice}:${p.currentStock}:${p.baseUnit || p.unit}:${JSON.stringify(p.packagingUnits || [])}:${p.originType || ''}:${p.bottleSize || ''}:${p.storageLocation || ''}:${Boolean(p.isReturnable)}:${p.returnableUnitName || ''}:${p.depositPerReturnable ?? 0}:${p.isActive}`
-            )
-            .join('|');
-    const catSig =
-      parts.staffCatalog === staffCatalog
-        ? parts.catSig
-        : staffCatalog
-            .map(
-              (c) =>
-                `${c.productId}:${c.name}:${c.categoryName}:${c.brandName}:${c.salePrice}:${c.wholesalePrice ?? 0}:${c.currentStock}:${c.baseUnit || c.unit}:${JSON.stringify(c.packagingUnits || [])}:${c.originType || ''}:${c.bottleSize || ''}:${c.storageLocation || ''}:${Boolean(c.isReturnable)}:${c.returnableUnitName || ''}:${c.depositPerReturnable ?? 0}:${c.isActive}:${(c.allowedStaffUids || []).slice().sort().join(',')}`
-            )
-            .join('|');
+    const prev = prevStaffSyncStateRef.current;
+    const isSameShop = prev.shopId === shopId;
+    const staffMembersChanged = !isSameShop || prev.staffMembers !== staffMembers;
+    const staffCatalogChanged = !isSameShop || prev.staffCatalog !== staffCatalog;
 
-    parts.staffMembers = staffMembers;
-    parts.allowedUidsKey = allowedUidsKey;
-    parts.products = products;
-    parts.prodSig = prodSig;
-    parts.staffCatalog = staffCatalog;
-    parts.catSig = catSig;
+    const changedProductIds = new Set<string>();
+    const nextProductsById = new Map<string, Product>();
+    let countOrKeysChanged = !isSameShop || products.length !== prev.productsById.size;
 
-    const combinedSig = `${allowedUidsKey}::${prodSig}::${catSig}`;
+    for (const p of products) {
+      nextProductsById.set(p.id, p);
+      const prevProd = prev.productsById.get(p.id);
+      if (!prevProd) {
+        countOrKeysChanged = true;
+      } else if (!isProductSameForStaffSync(prevProd, p)) {
+        changedProductIds.add(p.id);
+      }
+    }
 
-    if (catalogSyncSigRef.current === combinedSig) return;
-    catalogSyncSigRef.current = combinedSig;
+    prevStaffSyncStateRef.current = {
+      shopId,
+      productsById: nextProductsById,
+      staffMembers,
+      staffCatalog,
+    };
 
-    void syncStaffCatalogDocuments(shopId, products, staffMembers, staffCatalog).catch((err) => {
-      console.error('Staff catalog sync error:', err);
-    });
+    const allowedUidsKey = [...allowedUids].sort().join(',');
+    const canScopeToChangedIds =
+      !staffMembersChanged &&
+      !staffCatalogChanged &&
+      !countOrKeysChanged &&
+      changedProductIds.size > 0 &&
+      staffCatalog.length === products.length;
+
+    if (
+      !staffMembersChanged &&
+      !staffCatalogChanged &&
+      !countOrKeysChanged &&
+      changedProductIds.size === 0
+    ) {
+      return;
+    }
+
+    const existingMap = new Map(staffCatalog.map((c) => [c.productId, c]));
+    let anyDiff = staffCatalog.length !== products.length;
+    if (!anyDiff) {
+      const targetList = canScopeToChangedIds
+        ? products.filter((p) => changedProductIds.has(p.id))
+        : products;
+      for (const p of targetList) {
+        if (!isStaffCatalogEntryInSync(p, existingMap.get(p.id), allowedUidsKey)) {
+          anyDiff = true;
+          break;
+        }
+      }
+    }
+
+    if (!anyDiff) return;
+
+    if (staffSyncTimerRef.current !== null) {
+      window.clearTimeout(staffSyncTimerRef.current);
+      staffSyncTimerRef.current = null;
+    }
+
+    const scopedIds = canScopeToChangedIds ? changedProductIds : undefined;
+    staffSyncTimerRef.current = window.setTimeout(() => {
+      staffSyncTimerRef.current = null;
+      void syncStaffCatalogDocuments(
+        shopId,
+        products,
+        staffMembers,
+        staffCatalog,
+        scopedIds ? { onlyProductIds: scopedIds } : undefined
+      ).catch((err) => {
+        console.error('Staff catalog sync error:', err);
+      });
+    }, 650);
+
+    return () => {
+      if (staffSyncTimerRef.current !== null) {
+        window.clearTimeout(staffSyncTimerRef.current);
+        staffSyncTimerRef.current = null;
+      }
+    };
   }, [sessionRole, shopId, liveListenersSettled, products, staffMembers, staffCatalog]);
 
   // Owner: keep public storefront/meta synchronized with shop settings
@@ -784,7 +1087,7 @@ export function ShopDataProvider({ children }: { children: ReactNode }) {
     });
   }, [sessionRole, shopId, liveListenersSettled, settings]);
 
-  // Owner: keep public storefrontCatalog synchronized with real products & pending COD website reservations
+  // Owner: keep public storefrontCatalog synchronized incrementally (debounced, zero JSON.stringify)
   useEffect(() => {
     if (sessionRole !== 'owner' || !shopId || !liveListenersSettled) return;
     if (products.length === 0 && storefrontCatalog.length === 0) return;
@@ -793,47 +1096,97 @@ export function ShopDataProvider({ children }: { children: ReactNode }) {
       return;
     }
 
-    const parts = storefrontSyncPartsRef.current;
-    const prodSig =
-      parts.products === products
-        ? parts.prodSig
-        : products
-            .map(
-              (p) =>
-                `${p.id}:${p.name}:${p.categoryName}:${p.brandName}:${p.salePrice}:${p.currentStock}:${p.baseUnit || p.unit}:${JSON.stringify(p.packagingUnits || [])}:${p.image || ''}:${Boolean(p.isActive)}`
-            )
-            .join('|');
-    const pendingSig =
-      parts.websiteOrders === websiteOrders
-        ? parts.pendingSig
-        : websiteOrders
-            .filter((o) => o.status === 'Pending Confirmation')
-            .map((o) => `${o.id}:${(o.items || []).map((i) => `${i.productId}=${i.baseQuantity}`).join(',')}`)
-            .join('|');
-    const sfSig =
-      parts.storefrontCatalog === storefrontCatalog
-        ? parts.sfSig
-        : storefrontCatalog
-            .map(
-              (c) =>
-                `${c.productId || c.id}:${c.name}:${c.category}:${c.brand}:${c.salePrice}:${c.currentStock}:${c.baseUnit || c.unit}:${JSON.stringify(c.packagingUnits || [])}:${c.image || ''}:${Boolean(c.isActive)}`
-            )
-            .join('|');
+    const prev = prevStorefrontSyncStateRef.current;
+    const isSameShop = prev.shopId === shopId;
+    const ordersChanged = !isSameShop || prev.websiteOrders !== websiteOrders;
+    const sfCatalogChanged = !isSameShop || prev.storefrontCatalog !== storefrontCatalog;
 
-    parts.products = products;
-    parts.prodSig = prodSig;
-    parts.websiteOrders = websiteOrders;
-    parts.pendingSig = pendingSig;
-    parts.storefrontCatalog = storefrontCatalog;
-    parts.sfSig = sfSig;
+    const changedProductIds = new Set<string>();
+    const nextProductsById = new Map<string, Product>();
+    let countOrKeysChanged = !isSameShop || products.length !== prev.productsById.size;
 
-    const combinedSig = `${shopId}::${prodSig}::${pendingSig}::${sfSig}`;
-    if (storefrontSyncSigRef.current === combinedSig) return;
-    storefrontSyncSigRef.current = combinedSig;
+    for (const p of products) {
+      nextProductsById.set(p.id, p);
+      const prevProd = prev.productsById.get(p.id);
+      if (!prevProd) {
+        countOrKeysChanged = true;
+      } else if (!isProductSameForStorefrontSync(prevProd, p)) {
+        changedProductIds.add(p.id);
+      }
+    }
 
-    void syncStorefrontCatalogDocuments(shopId, products, websiteOrders, storefrontCatalog).catch((err) => {
-      console.error('Storefront catalog sync error:', err);
-    });
+    prevStorefrontSyncStateRef.current = {
+      shopId,
+      productsById: nextProductsById,
+      websiteOrders,
+      storefrontCatalog,
+    };
+
+    const canScopeToChangedIds =
+      !ordersChanged &&
+      !sfCatalogChanged &&
+      !countOrKeysChanged &&
+      changedProductIds.size > 0 &&
+      storefrontCatalog.length === products.length;
+
+    if (
+      !ordersChanged &&
+      !sfCatalogChanged &&
+      !countOrKeysChanged &&
+      changedProductIds.size === 0
+    ) {
+      return;
+    }
+
+    const pendingReserved = computePendingWebsiteReservedByProduct(websiteOrders);
+    const existingMap = new Map(storefrontCatalog.map((item) => [item.productId || item.id, item]));
+    let anyDiff = storefrontCatalog.length !== products.length;
+    if (!anyDiff) {
+      const targetList = canScopeToChangedIds
+        ? products.filter((p) => changedProductIds.has(p.id))
+        : products;
+      for (const p of targetList) {
+        if (
+          !isStorefrontCatalogEntryInSync(
+            shopId,
+            p,
+            existingMap.get(p.id),
+            pendingReserved.get(p.id) || 0
+          )
+        ) {
+          anyDiff = true;
+          break;
+        }
+      }
+    }
+
+    if (!anyDiff) return;
+
+    if (storefrontSyncTimerRef.current !== null) {
+      window.clearTimeout(storefrontSyncTimerRef.current);
+      storefrontSyncTimerRef.current = null;
+    }
+
+    const scopedIds = canScopeToChangedIds ? changedProductIds : undefined;
+    storefrontSyncTimerRef.current = window.setTimeout(() => {
+      storefrontSyncTimerRef.current = null;
+      void syncStorefrontCatalogDocuments(
+        shopId,
+        products,
+        websiteOrders,
+        storefrontCatalog,
+        scopedIds ? { onlyProductIds: scopedIds } : undefined
+      ).catch((err) => {
+        console.error('Storefront catalog sync error:', err);
+      });
+    }, 650);
+
+    return () => {
+      if (storefrontSyncTimerRef.current !== null) {
+        window.clearTimeout(storefrontSyncTimerRef.current);
+        storefrontSyncTimerRef.current = null;
+      }
+    };
   }, [sessionRole, shopId, liveListenersSettled, products, websiteOrders, storefrontCatalog]);
 
   // Owner: backfill username-only staffLookup documents (u_<username>) for any pre-existing staff
@@ -911,6 +1264,7 @@ export function ShopDataProvider({ children }: { children: ReactNode }) {
     let sig = '';
     let forceResetRebuild = false;
 
+    let skipBecauseIncrementallyHandled = false;
     if (sessionRole === 'owner') {
       const productIdsBySaleId = new Map<string, string[]>();
       for (const item of saleItems) {
@@ -960,6 +1314,7 @@ export function ShopDataProvider({ children }: { children: ReactNode }) {
         });
       }
 
+      const newlyAddedIds: string[] = [];
       if (prevCompletedSaleMapRef.current.shopId === shopId) {
         for (const [prevSaleId, prevFingerprint] of prevCompletedSaleMapRef.current.map.entries()) {
           const nextFingerprint = nextCompletedMap.get(prevSaleId);
@@ -968,8 +1323,26 @@ export function ShopDataProvider({ children }: { children: ReactNode }) {
             break;
           }
         }
+        if (!forceResetRebuild) {
+          for (const nextId of nextCompletedMap.keys()) {
+            if (!prevCompletedSaleMapRef.current.map.has(nextId)) {
+              newlyAddedIds.push(nextId);
+            }
+          }
+          if (
+            newlyAddedIds.length > 0 &&
+            prevCompletedSaleMapRef.current.staffSalesLen === staffSales.length &&
+            newlyAddedIds.every((id) => isSaleHandledIncrementally(shopId, id))
+          ) {
+            skipBecauseIncrementallyHandled = true;
+          }
+        }
       }
-      prevCompletedSaleMapRef.current = { shopId, map: nextCompletedMap };
+      prevCompletedSaleMapRef.current = {
+        shopId,
+        staffSalesLen: staffSales.length,
+        map: nextCompletedMap,
+      };
 
       sig = `owner:${shopId}:${completedSales.length}:${cancelledCount}:${rollingHash >>> 0}:${staffSales.length}`;
     } else {
@@ -978,6 +1351,10 @@ export function ShopDataProvider({ children }: { children: ReactNode }) {
 
     if (cooccurrenceBackfillSigRef.current === sig && !forceResetRebuild) return;
     cooccurrenceBackfillSigRef.current = sig;
+
+    if (skipBecauseIncrementallyHandled) {
+      return;
+    }
 
     const timer = window.setTimeout(() => {
       void syncCooccurrenceWithBackend({
@@ -998,11 +1375,29 @@ export function ShopDataProvider({ children }: { children: ReactNode }) {
     };
   }, [user, sessionRole, shopId, liveListenersSettled, sales, saleItems, staffSales]);
 
-  // Background incremental semantic & cross-category index builder (non-blocking, zero Firestore reads)
+  // Background incremental semantic & cross-category index builder (skips stock-only updates)
   useEffect(() => {
     if (!shopId || !sessionRole || !liveListenersSettled) return;
     if (sessionRole === 'owner') {
       if (products.length === 0) return;
+      const prev = catalogIntelPrevRef.current;
+      const sameMetadata =
+        prev.shopId === shopId &&
+        prev.categories === categories &&
+        prev.productTemplates === productTemplates &&
+        prev.productsById.size === products.length &&
+        products.every((p) => isProductSameForIntelligence(prev.productsById.get(p.id), p));
+      if (sameMetadata) return;
+
+      const nextProductsById = new Map<string, Product>();
+      for (const p of products) nextProductsById.set(p.id, p);
+      catalogIntelPrevRef.current = {
+        shopId,
+        categories,
+        productTemplates,
+        productsById: nextProductsById,
+      };
+
       scheduleCatalogIntelligenceBuild(
         shopId,
         mapProductsToSearchable(products, { categories, productTemplates })

@@ -1,6 +1,10 @@
 import { Ban, CheckCircle2, Download, Edit3, Filter, Grid3X3, Search, Trash2, X } from 'lucide-react';
-import { useCallback, useMemo, useRef, useState } from 'react';
-import { CompactSaleItemsList, type CompactSaleRowItem } from '../components/CompactSaleItemsList';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  CompactSaleItemsList,
+  type CompactSaleRowItem,
+  useIsDesktopViewport,
+} from '../components/CompactSaleItemsList';
 import { CompactExpandableRow, CompactSection } from '../components/CompactSection';
 import { NumericKeypadOverlay } from '../components/NumericKeypadOverlay';
 import { SearchableProductSelector } from '../components/SearchableProductSelector';
@@ -17,8 +21,14 @@ import {
   type SearchableProductItem,
 } from '../services/productSearchService';
 import { computeTopActivityValues } from '../services/recordSearchService';
-import { cancelSale, createSale, editSale, type SaleLineDraft } from '../services/shopService';
-import type { PaymentMethod, Sale, SaleItem } from '../types/shop';
+import {
+  cancelSale,
+  createSale,
+  editSale,
+  type SaleLineDraft,
+  selectMinimalFifoBatchPrefix,
+} from '../services/shopService';
+import type { InventoryBatch, PaymentMethod, Product, Sale, SaleItem } from '../types/shop';
 import {
   csvSafe,
   formatDateDDMMYYYY,
@@ -56,6 +66,56 @@ interface LineFormRow {
   salePricePerUnit: string;
 }
 
+const SALES_HISTORY_PAGE_SIZE = 30;
+
+function haveSameProductSearchMetadata(a: Product, b: Product): boolean {
+  if (
+    a.name !== b.name ||
+    (a.brandId || '') !== (b.brandId || '') ||
+    (a.brandName || '') !== (b.brandName || '') ||
+    (a.categoryId || '') !== (b.categoryId || '') ||
+    (a.categoryName || '') !== (b.categoryName || '') ||
+    a.salePrice !== b.salePrice ||
+    (a.wholesalePrice ?? 0) !== (b.wholesalePrice ?? 0) ||
+    a.purchasePrice !== b.purchasePrice ||
+    a.unit !== b.unit ||
+    (a.baseUnit || '') !== (b.baseUnit || '') ||
+    (a.originType || '') !== (b.originType || '') ||
+    (a.bottleSize || '') !== (b.bottleSize || '') ||
+    (a.storageLocation || '') !== (b.storageLocation || '') ||
+    Boolean(a.isReturnable) !== Boolean(b.isReturnable) ||
+    (a.returnableUnitName || '') !== (b.returnableUnitName || '') ||
+    (a.depositPerReturnable ?? 0) !== (b.depositPerReturnable ?? 0) ||
+    (a.isActive !== false) !== (b.isActive !== false)
+  ) {
+    return false;
+  }
+  const pkgsA = Array.isArray(a.packagingUnits) ? a.packagingUnits : [];
+  const pkgsB = Array.isArray(b.packagingUnits) ? b.packagingUnits : [];
+  if (pkgsA.length !== pkgsB.length) return false;
+  for (let i = 0; i < pkgsA.length; i += 1) {
+    const u = pkgsA[i];
+    const v = pkgsB[i];
+    if (
+      !u ||
+      !v ||
+      u.unitName !== v.unitName ||
+      u.conversionQty !== v.conversionQty ||
+      (u.containsQty ?? 0) !== (v.containsQty ?? 0) ||
+      (u.parentUnitName || '') !== (v.parentUnitName || '') ||
+      Boolean(u.allowSale) !== Boolean(v.allowSale) ||
+      Boolean(u.allowPurchase) !== Boolean(v.allowPurchase) ||
+      u.salePrice !== v.salePrice ||
+      u.wholesalePrice !== v.wholesalePrice ||
+      u.purchasePrice !== v.purchasePrice ||
+      Boolean(u.isDefaultSale) !== Boolean(v.isDefaultSale)
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
+
 export function SalesPage() {
   const { user, shopId } = useAuth();
   const activeShopId = shopId || user?.uid || '';
@@ -73,6 +133,7 @@ export function SalesPage() {
   const { showToast } = useToast();
   const sheetsSync = useGoogleSheetsSync();
   const todayIso = getKarachiDateIso();
+  const isHistoryDesktop = useIsDesktopViewport('(min-width: 768px)');
 
   // New Sale Form State
   const [saleDate, setSaleDate] = useState(todayIso);
@@ -101,7 +162,7 @@ export function SalesPage() {
   // Direct Database Fallback Cache if needed
   const [dbFallbackItems, setDbFallbackItems] = useState<SearchableProductItem[] | null>(null);
 
-  // Filters
+  // Filters & History Window
   const [searchTerm, setSearchTerm] = useState('');
   const [filterFrom, setFilterFrom] = useState('');
   const [filterTo, setFilterTo] = useState('');
@@ -111,6 +172,7 @@ export function SalesPage() {
   const [filterPayment, setFilterPayment] = useState<'' | PaymentMethod>('');
   const [filterStaffId, setFilterStaffId] = useState('');
   const [filterWhatsappOnly, setFilterWhatsappOnly] = useState(false);
+  const [historyRenderLimit, setHistoryRenderLimit] = useState(SALES_HISTORY_PAGE_SIZE);
 
   // Edit Modal State
   const [editingSale, setEditingSale] = useState<Sale | null>(null);
@@ -122,21 +184,42 @@ export function SalesPage() {
   const [editError, setEditError] = useState<string | null>(null);
   const [savingEdit, setSavingEdit] = useState(false);
 
-  const historyProductOptions = useMemo<SearchableSelectOption[]>(
-    () =>
-      products.map((p) => {
-        const bd = formatStockBreakdown(p.currentStock, p);
-        const statusTag = p.isActive === false ? ' · Inactive' : '';
-        return {
-          value: p.id,
-          label: p.name,
-          subtitle: `${p.brandName || 'Unbranded'} · ${p.categoryName || 'Uncategorized'}${statusTag}`,
-          meta: `Stock: ${bd.summaryText}`,
-          keywords: [p.name, p.brandName, p.categoryName],
-        };
-      }),
-    [products]
+  const prevHistoryOptionsRef = useRef<Map<string, { prod: Product; opt: SearchableSelectOption }>>(
+    new Map()
   );
+  const historyProductOptions = useMemo<SearchableSelectOption[]>(() => {
+    const prevMap = prevHistoryOptionsRef.current;
+    return products.map((p) => {
+      const cached = prevMap.get(p.id);
+      if (
+        cached &&
+        cached.prod.name === p.name &&
+        cached.prod.brandName === p.brandName &&
+        cached.prod.categoryName === p.categoryName &&
+        cached.prod.currentStock === p.currentStock &&
+        (cached.prod.isActive !== false) === (p.isActive !== false) &&
+        (cached.prod.baseUnit || cached.prod.unit) === (p.baseUnit || p.unit)
+      ) {
+        return cached.opt;
+      }
+      const bd = formatStockBreakdown(p.currentStock, p);
+      const statusTag = p.isActive === false ? ' · Inactive' : '';
+      return {
+        value: p.id,
+        label: p.name,
+        subtitle: `${p.brandName || 'Unbranded'} · ${p.categoryName || 'Uncategorized'}${statusTag}`,
+        meta: `Stock: ${bd.summaryText}`,
+        keywords: [p.name, p.brandName, p.categoryName],
+      };
+    });
+  }, [products]);
+  useEffect(() => {
+    const next = new Map<string, { prod: Product; opt: SearchableSelectOption }>();
+    for (let i = 0; i < products.length; i += 1) {
+      next.set(products[i].id, { prod: products[i], opt: historyProductOptions[i] });
+    }
+    prevHistoryOptionsRef.current = next;
+  }, [products, historyProductOptions]);
 
   const historyPaymentOptions = useMemo<SearchableSelectOption[]>(
     () => [
@@ -170,25 +253,114 @@ export function SalesPage() {
   );
 
   const productMap = useMemo(() => new Map(products.map((p) => [p.id, p])), [products]);
+
+  const activeBatchesByProductId = useMemo(() => {
+    const map = new Map<string, InventoryBatch[]>();
+    for (const b of inventoryBatches) {
+      if (b.status !== 'active' || roundStockQty(b.remainingBaseQty) <= 0) continue;
+      let list = map.get(b.productId);
+      if (!list) {
+        list = [];
+        map.set(b.productId, list);
+      }
+      list.push(b);
+    }
+    return map;
+  }, [inventoryBatches]);
+
+  const prevAllowedUnitsRef = useRef<
+    Map<string, { prod: Product; units: ReturnType<typeof getAllowedSaleUnits> }>
+  >(new Map());
   const allowedUnitsByProductId = useMemo(() => {
+    const prevMap = prevAllowedUnitsRef.current;
     const map = new Map<string, ReturnType<typeof getAllowedSaleUnits>>();
     for (const p of products) {
-      map.set(p.id, getAllowedSaleUnits(p));
+      const cached = prevMap.get(p.id);
+      if (cached && haveSameProductSearchMetadata(cached.prod, p)) {
+        map.set(p.id, cached.units);
+      } else {
+        map.set(p.id, getAllowedSaleUnits(p));
+      }
     }
     return map;
   }, [products]);
+  useEffect(() => {
+    const next = new Map<string, { prod: Product; units: ReturnType<typeof getAllowedSaleUnits> }>();
+    for (const p of products) {
+      const units = allowedUnitsByProductId.get(p.id);
+      if (units) next.set(p.id, { prod: p, units });
+    }
+    prevAllowedUnitsRef.current = next;
+  }, [products, allowedUnitsByProductId]);
 
   const activeProducts = useMemo(
     () => products.filter((p) => p.isActive !== false),
     [products]
   );
 
+  const prevSearchableRef = useRef<{
+    categories: typeof categories;
+    productTemplates: typeof productTemplates;
+    byId: Map<string, { prod: Product; item: SearchableProductItem }>;
+  } | null>(null);
+
   const searchableItems = useMemo(() => {
     if (products.length > 0) {
+      const prev = prevSearchableRef.current;
+      if (
+        prev &&
+        prev.categories === categories &&
+        prev.productTemplates === productTemplates &&
+        prev.byId.size > 0
+      ) {
+        const result: SearchableProductItem[] = [];
+        const dirtyProducts: Product[] = [];
+        const dirtyIndices: number[] = [];
+
+        for (let i = 0; i < activeProducts.length; i += 1) {
+          const p = activeProducts[i];
+          const cached = prev.byId.get(p.id);
+          if (cached && haveSameProductSearchMetadata(cached.prod, p)) {
+            if (cached.prod.currentStock === p.currentStock) {
+              result.push(cached.item);
+            } else {
+              result.push({ ...cached.item, currentStock: p.currentStock });
+            }
+          } else {
+            dirtyProducts.push(p);
+            dirtyIndices.push(result.length);
+            result.push(null as unknown as SearchableProductItem);
+          }
+        }
+
+        if (dirtyProducts.length > 0) {
+          const builtDirty = mapProductsToSearchable(dirtyProducts, {
+            categories,
+            productTemplates,
+          });
+          for (let j = 0; j < dirtyIndices.length; j += 1) {
+            result[dirtyIndices[j]] = builtDirty[j];
+          }
+        }
+        return result;
+      }
       return mapProductsToSearchable(activeProducts, { categories, productTemplates });
     }
     return (dbFallbackItems || []).filter((i) => i.isActive !== false);
   }, [products.length, activeProducts, categories, productTemplates, dbFallbackItems]);
+
+  useEffect(() => {
+    if (products.length === 0) return;
+    const byId = new Map<string, { prod: Product; item: SearchableProductItem }>();
+    for (let i = 0; i < activeProducts.length; i += 1) {
+      const p = activeProducts[i];
+      const item = searchableItems[i];
+      if (p && item && p.id === item.id) {
+        byId.set(p.id, { prod: p, item });
+      }
+    }
+    prevSearchableRef.current = { categories, productTemplates, byId };
+  }, [products.length, activeProducts, searchableItems, categories, productTemplates]);
 
   const {
     suggestion: upsellSuggestion,
@@ -515,6 +687,7 @@ export function SalesPage() {
   const handleSaveSale = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!activeShopId || submitLockRef.current) return;
+    const stopClientPrep = startPerfTimer();
     setFormError(null);
     setFormSuccess(null);
 
@@ -531,6 +704,7 @@ export function SalesPage() {
     }
 
     const baseQtyByProduct = new Map<string, number>();
+    const expectedStockByProduct: Record<string, number> = {};
     const items: SaleLineDraft[] = [];
     for (const r of activeRows) {
       const prod = productMap.get(r.productId);
@@ -542,6 +716,7 @@ export function SalesPage() {
         setFormError(`Selected product "${prod.name}" is inactive and cannot be sold.`);
         return;
       }
+      expectedStockByProduct[prod.id] = roundStockQty(prod.currentStock);
       const baseUnit = getEffectiveBaseUnit(prod);
       const unitLabel = r.unitName || baseUnit;
       const conv = roundStockQty(r.conversionFactor || 1) || 1;
@@ -577,14 +752,17 @@ export function SalesPage() {
       });
     }
 
-    const activeBatchIds = inventoryBatches
-      .filter(
-        (b) =>
-          b.status === 'active' &&
-          Number(b.remainingBaseQty) > 0 &&
-          baseQtyByProduct.has(b.productId)
-      )
-      .map((b) => b.id);
+    const candidateBatches: InventoryBatch[] = [];
+    for (const pid of baseQtyByProduct.keys()) {
+      const list = activeBatchesByProductId.get(pid);
+      if (list && list.length > 0) {
+        for (const b of list) candidateBatches.push(b);
+      }
+    }
+    const { prefixBatchIds, hasMoreActiveBatchesByProduct } = selectMinimalFifoBatchPrefix(
+      candidateBatches,
+      baseQtyByProduct
+    );
 
     const currentSeller = resolveCurrentAdminSeller(
       user,
@@ -592,6 +770,19 @@ export function SalesPage() {
       adminMembers,
       settings,
       sales
+    );
+
+    recordPerfMetric(
+      'sales_save',
+      'client_validate_prep',
+      stopClientPrep(),
+      {
+        lines: items.length,
+        products: baseQtyByProduct.size,
+        prefixBatches: prefixBatchIds.length,
+        totalActiveBatches: candidateBatches.length,
+      },
+      { docsRead: 0 }
     );
 
     submitLockRef.current = true;
@@ -607,12 +798,19 @@ export function SalesPage() {
           notes,
           items,
         },
-        { allowStockOverride, activeBatchIds, recordedBy: currentSeller }
+        {
+          allowStockOverride,
+          activeBatchIds: prefixBatchIds,
+          expectedStockByProduct,
+          hasMoreActiveBatchesByProduct,
+          recordedBy: currentSeller,
+        }
       );
       recordPerfMetric('sales_save', 'owner_checkout_commit', stopSave(), {
         lines: items.length,
-        batches: activeBatchIds.length,
+        batches: prefixBatchIds.length,
       });
+      const stopUiRaf = startPerfTimer();
       setCustomerWhatsapp('');
       setNotes('');
       setRows([]);
@@ -621,6 +819,9 @@ export function SalesPage() {
       notifyAssistantSaleSaved();
       setFormSuccess('Sale saved and inventory updated.');
       window.requestAnimationFrame(() => {
+        recordPerfMetric('sales_save', 'ui_response_raf', stopUiRaf(), {
+          lines: items.length,
+        });
         const searchEl = document.getElementById('quick-add-product-search') as HTMLInputElement | null;
         if (searchEl && window.innerWidth >= 768) {
           searchEl.focus();
@@ -829,6 +1030,23 @@ export function SalesPage() {
     filterProductId,
     filterWhatsappOnly,
   ]);
+
+  useEffect(() => {
+    setHistoryRenderLimit(SALES_HISTORY_PAGE_SIZE);
+  }, [
+    searchTerm,
+    filterFrom,
+    filterTo,
+    filterPayment,
+    filterStaffId,
+    filterProductId,
+    filterWhatsappOnly,
+  ]);
+
+  const visibleHistorySales = useMemo(
+    () => filteredSales.slice(0, historyRenderLimit),
+    [filteredSales, historyRenderLimit]
+  );
 
   const handleExportCustomerContactsCsv = () => {
     const contacts = filteredSales.filter((s) => Boolean(s.customerWhatsapp?.trim()));
@@ -1260,195 +1478,221 @@ export function SalesPage() {
           </div>
         ) : (
           <>
-            {/* Mobile Compact Expandable List */}
-            <div className="md:hidden divide-y divide-[var(--cm-border)]">
-              {filteredSales.map((sale) => {
-                const items = saleItemsBySaleId.get(sale.id) || [];
-                const isCancelled = sale.status === 'cancelled';
-                return (
-                  <CompactExpandableRow
-                    key={sale.id}
-                    dimmed={isCancelled}
-                    title={
-                      <span className="flex items-center gap-1.5 truncate">
-                        <span className="font-mono-num">{sale.saleNumber}</span>
-                        <span className="text-[var(--cm-text-muted)]">·</span>
-                        <span className="truncate font-normal text-[var(--cm-text-secondary)]">
-                          {items[0]?.productName || `${sale.itemCount} items`}
-                          {items.length > 1 ? ` +${items.length - 1}` : ''}
-                        </span>
-                      </span>
-                    }
-                    subtitle={`${sale.saleDateTime || formatDateDDMMYYYY(sale.saleDate)} · ${sale.paymentMethod} · ${formatNumber(sale.totalQuantity)} base qty`}
-                    rightPrimary={formatPKR(sale.totalAmount)}
-                    rightSecondary={
-                      isCancelled ? (
-                        <span className="text-[var(--cm-danger)]">Cancelled</span>
-                      ) : (
-                        <span className={sale.totalProfit >= 0 ? 'text-[var(--cm-success)]' : 'text-[var(--cm-danger)]'}>
-                          +{formatPKR(sale.totalProfit)}
-                        </span>
-                      )
-                    }
-                    isExpanded={expandedHistoryId === sale.id}
-                    onToggle={() =>
-                      setExpandedHistoryId((cur) => (cur === sale.id ? null : sale.id))
-                    }
-                    expandedContent={
-                      <div className="space-y-2">
-                        <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-[var(--cm-text-secondary)]">
-                          <span>
-                            Recorded by: <strong>{formatSaleSellerLabel(sale)}</strong>
+            {!isHistoryDesktop ? (
+              /* Mobile Compact Expandable List (mounted only on mobile viewports) */
+              <div className="divide-y divide-[var(--cm-border)]">
+                {visibleHistorySales.map((sale) => {
+                  const items = saleItemsBySaleId.get(sale.id) || [];
+                  const isCancelled = sale.status === 'cancelled';
+                  return (
+                    <CompactExpandableRow
+                      key={sale.id}
+                      dimmed={isCancelled}
+                      title={
+                        <span className="flex items-center gap-1.5 truncate">
+                          <span className="font-mono-num">{sale.saleNumber}</span>
+                          <span className="text-[var(--cm-text-muted)]">·</span>
+                          <span className="truncate font-normal text-[var(--cm-text-secondary)]">
+                            {items[0]?.productName || `${sale.itemCount} items`}
+                            {items.length > 1 ? ` +${items.length - 1}` : ''}
                           </span>
-                          <span className={isCancelled ? 'text-[var(--cm-danger)] font-semibold' : 'text-[var(--cm-success)] font-semibold'}>
-                            {isCancelled ? 'Cancelled' : 'Completed'}
+                        </span>
+                      }
+                      subtitle={`${sale.saleDateTime || formatDateDDMMYYYY(sale.saleDate)} · ${sale.paymentMethod} · ${formatNumber(sale.totalQuantity)} base qty`}
+                      rightPrimary={formatPKR(sale.totalAmount)}
+                      rightSecondary={
+                        isCancelled ? (
+                          <span className="text-[var(--cm-danger)]">Cancelled</span>
+                        ) : (
+                          <span className={sale.totalProfit >= 0 ? 'text-[var(--cm-success)]' : 'text-[var(--cm-danger)]'}>
+                            +{formatPKR(sale.totalProfit)}
                           </span>
-                        </div>
-                        <div className="space-y-1 cm-surface border rounded-lg p-2">
-                          {items.map((item) => (
-                            <div
-                              key={item.id}
-                              className="flex items-center justify-between gap-2 text-xs"
-                            >
-                              <span className="truncate text-[var(--cm-text-primary)]">
-                                {item.productName}{' '}
-                                <span className="text-[var(--cm-text-muted)] font-mono-num">
-                                  ×{formatSaleItemQty(item)}
-                                </span>
-                              </span>
-                              <span className="font-mono-num font-semibold text-[var(--cm-text-primary)] shrink-0">
-                                {formatPKR(item.lineTotal)}
-                              </span>
-                            </div>
-                          ))}
-                        </div>
-                        {sale.customerWhatsapp && (
-                          <p className="text-[11px] text-[var(--cm-text-secondary)]">
-                            WhatsApp: <span className="font-mono-num font-medium">{sale.customerWhatsapp}</span>
-                          </p>
-                        )}
-                        {sale.notes && (
-                          <p className="text-[11px] text-[var(--cm-text-muted)]">Note: {sale.notes}</p>
-                        )}
-                        {!isCancelled && (
-                          <div className="flex items-center justify-end gap-2 pt-1">
-                            <button
-                              type="button"
-                              onClick={() => openEditModal(sale)}
-                              className="min-h-[36px] px-3 py-1.5 text-xs font-medium text-[var(--cm-text-secondary)] cm-surface border hover:bg-[var(--cm-bg-hover)] rounded-lg inline-flex items-center gap-1.5 cursor-pointer"
-                            >
-                              <Edit3 className="w-3.5 h-3.5" />
-                              <span>Edit</span>
-                            </button>
-                            <button
-                              type="button"
-                              disabled={cancellingSaleId === sale.id}
-                              onClick={() => void handleCancelSale(sale)}
-                              className="min-h-[36px] px-3 py-1.5 text-xs font-medium text-[var(--cm-danger)] bg-[var(--cm-danger-soft)] border border-[var(--cm-danger-border)] rounded-lg inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
-                            >
-                              <Ban className="w-3.5 h-3.5" />
-                              <span>{cancellingSaleId === sale.id ? 'Cancelling...' : 'Cancel Sale'}</span>
-                            </button>
+                        )
+                      }
+                      isExpanded={expandedHistoryId === sale.id}
+                      onToggle={() =>
+                        setExpandedHistoryId((cur) => (cur === sale.id ? null : sale.id))
+                      }
+                      expandedContent={
+                        <div className="space-y-2">
+                          <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-[var(--cm-text-secondary)]">
+                            <span>
+                              Recorded by: <strong>{formatSaleSellerLabel(sale)}</strong>
+                            </span>
+                            <span className={isCancelled ? 'text-[var(--cm-danger)] font-semibold' : 'text-[var(--cm-success)] font-semibold'}>
+                              {isCancelled ? 'Cancelled' : 'Completed'}
+                            </span>
                           </div>
-                        )}
-                      </div>
-                    }
-                  />
-                );
-              })}
-            </div>
-
-            {/* Desktop Dense Table */}
-            <div className="hidden md:block overflow-x-auto">
-              <table className="w-full text-left border-collapse">
-                <thead>
-                  <tr className="border-b border-[var(--cm-border)] bg-[var(--cm-bg-subtle)] text-xs font-semibold text-[var(--cm-text-secondary)]">
-                    <th className="py-2.5 px-3">Date & Time</th>
-                    <th className="py-2.5 px-3">Sale #</th>
-                    <th className="py-2.5 px-3">Customer WhatsApp</th>
-                    <th className="py-2.5 px-3">Recorded By</th>
-                    <th className="py-2.5 px-3">Products</th>
-                    <th className="py-2.5 px-3">Payment</th>
-                    <th className="py-2.5 px-3 text-right">Base Qty</th>
-                    <th className="py-2.5 px-3 text-right">Total</th>
-                    <th className="py-2.5 px-3 text-right">Profit</th>
-                    <th className="py-2.5 px-3">Status</th>
-                    <th className="py-2.5 px-3 text-right">Actions</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-[var(--cm-border)] text-xs sm:text-sm">
-                  {filteredSales.map((sale) => {
-                    const items = saleItemsBySaleId.get(sale.id) || [];
-                    const summaryText = items
-                      .map((i) => `${i.productName} ×${formatSaleItemQty(i)}`)
-                      .join(', ');
-                    const isCancelled = sale.status === 'cancelled';
-
-                    return (
-                      <tr key={sale.id} className={`hover:bg-[var(--cm-bg-hover)] ${isCancelled ? 'opacity-60' : ''}`}>
-                        <td className="py-2 px-3 font-mono-num text-xs whitespace-nowrap text-[var(--cm-text-secondary)]">
-                          {sale.saleDateTime || formatDateDDMMYYYY(sale.saleDate)}
-                        </td>
-                        <td className="py-2 px-3 font-mono-num text-xs font-medium text-[var(--cm-text-primary)] whitespace-nowrap">
-                          {sale.saleNumber}
-                        </td>
-                        <td className="py-2 px-3 font-mono-num text-xs text-[var(--cm-text-secondary)] whitespace-nowrap">
-                          {sale.customerWhatsapp || '—'}
-                        </td>
-                        <td className="py-2 px-3 text-xs font-medium text-[var(--cm-text-secondary)] whitespace-nowrap">
-                          {formatSaleSellerLabel(sale)}
-                        </td>
-                        <td className="py-2 px-3 text-[var(--cm-text-secondary)] max-w-xs truncate" title={summaryText}>
-                          {summaryText || `${sale.itemCount} items`}
-                        </td>
-                        <td className="py-2 px-3 text-xs text-[var(--cm-text-muted)]">{sale.paymentMethod}</td>
-                        <td className="py-2 px-3 text-right font-mono-num text-[var(--cm-text-primary)]">
-                          {formatNumber(sale.totalQuantity)}
-                        </td>
-                        <td className="py-2 px-3 text-right font-mono-num font-semibold text-[var(--cm-text-primary)] whitespace-nowrap">
-                          {formatPKR(sale.totalAmount)}
-                        </td>
-                        <td
-                          className={`py-2 px-3 text-right font-mono-num font-semibold whitespace-nowrap ${
-                            sale.totalProfit >= 0 ? 'text-[var(--cm-success)]' : 'text-[var(--cm-danger)]'
-                          }`}
-                        >
-                          {formatPKR(sale.totalProfit)}
-                        </td>
-                        <td className="py-2 px-3 text-xs font-semibold">
-                          <span className={isCancelled ? 'text-[var(--cm-danger)]' : 'text-[var(--cm-success)]'}>
-                            {isCancelled ? 'Cancelled' : 'Completed'}
-                          </span>
-                        </td>
-                        <td className="py-2 px-3 text-right whitespace-nowrap">
+                          <div className="space-y-1 cm-surface border rounded-lg p-2">
+                            {items.map((item) => (
+                              <div
+                                key={item.id}
+                                className="flex items-center justify-between gap-2 text-xs"
+                              >
+                                <span className="truncate text-[var(--cm-text-primary)]">
+                                  {item.productName}{' '}
+                                  <span className="text-[var(--cm-text-muted)] font-mono-num">
+                                    ×{formatSaleItemQty(item)}
+                                  </span>
+                                </span>
+                                <span className="font-mono-num font-semibold text-[var(--cm-text-primary)] shrink-0">
+                                  {formatPKR(item.lineTotal)}
+                                </span>
+                              </div>
+                            ))}
+                          </div>
+                          {sale.customerWhatsapp && (
+                            <p className="text-[11px] text-[var(--cm-text-secondary)]">
+                              WhatsApp: <span className="font-mono-num font-medium">{sale.customerWhatsapp}</span>
+                            </p>
+                          )}
+                          {sale.notes && (
+                            <p className="text-[11px] text-[var(--cm-text-muted)]">Note: {sale.notes}</p>
+                          )}
                           {!isCancelled && (
-                            <div className="inline-flex items-center gap-1">
+                            <div className="flex items-center justify-end gap-2 pt-1">
                               <button
                                 type="button"
                                 onClick={() => openEditModal(sale)}
-                                className="p-1.5 text-[var(--cm-text-muted)] hover:text-[var(--cm-accent-text)] rounded cursor-pointer"
-                                title="Edit sale"
+                                className="min-h-[36px] px-3 py-1.5 text-xs font-medium text-[var(--cm-text-secondary)] cm-surface border hover:bg-[var(--cm-bg-hover)] rounded-lg inline-flex items-center gap-1.5 cursor-pointer"
                               >
-                                <Edit3 className="w-4 h-4" />
+                                <Edit3 className="w-3.5 h-3.5" />
+                                <span>Edit</span>
                               </button>
                               <button
                                 type="button"
                                 disabled={cancellingSaleId === sale.id}
                                 onClick={() => void handleCancelSale(sale)}
-                                className="p-1.5 text-[var(--cm-text-muted)] hover:text-[var(--cm-danger)] rounded cursor-pointer disabled:opacity-50"
-                                title="Cancel sale and restore stock"
+                                className="min-h-[36px] px-3 py-1.5 text-xs font-medium text-[var(--cm-danger)] bg-[var(--cm-danger-soft)] border border-[var(--cm-danger-border)] rounded-lg inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
                               >
-                                <Ban className="w-4 h-4" />
+                                <Ban className="w-3.5 h-3.5" />
+                                <span>{cancellingSaleId === sale.id ? 'Cancelling...' : 'Cancel Sale'}</span>
                               </button>
                             </div>
                           )}
-                        </td>
-                      </tr>
-                    );
-                  })}
-                </tbody>
-              </table>
-            </div>
+                        </div>
+                      }
+                    />
+                  );
+                })}
+              </div>
+            ) : (
+              /* Desktop Dense Table (mounted only on desktop viewports) */
+              <div className="overflow-x-auto">
+                <table className="w-full text-left border-collapse">
+                  <thead>
+                    <tr className="border-b border-[var(--cm-border)] bg-[var(--cm-bg-subtle)] text-xs font-semibold text-[var(--cm-text-secondary)]">
+                      <th className="py-2.5 px-3">Date & Time</th>
+                      <th className="py-2.5 px-3">Sale #</th>
+                      <th className="py-2.5 px-3">Customer WhatsApp</th>
+                      <th className="py-2.5 px-3">Recorded By</th>
+                      <th className="py-2.5 px-3">Products</th>
+                      <th className="py-2.5 px-3">Payment</th>
+                      <th className="py-2.5 px-3 text-right">Base Qty</th>
+                      <th className="py-2.5 px-3 text-right">Total</th>
+                      <th className="py-2.5 px-3 text-right">Profit</th>
+                      <th className="py-2.5 px-3">Status</th>
+                      <th className="py-2.5 px-3 text-right">Actions</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-[var(--cm-border)] text-xs sm:text-sm">
+                    {visibleHistorySales.map((sale) => {
+                      const items = saleItemsBySaleId.get(sale.id) || [];
+                      const summaryText = items
+                        .map((i) => `${i.productName} ×${formatSaleItemQty(i)}`)
+                        .join(', ');
+                      const isCancelled = sale.status === 'cancelled';
+
+                      return (
+                        <tr key={sale.id} className={`hover:bg-[var(--cm-bg-hover)] ${isCancelled ? 'opacity-60' : ''}`}>
+                          <td className="py-2 px-3 font-mono-num text-xs whitespace-nowrap text-[var(--cm-text-secondary)]">
+                            {sale.saleDateTime || formatDateDDMMYYYY(sale.saleDate)}
+                          </td>
+                          <td className="py-2 px-3 font-mono-num text-xs font-medium text-[var(--cm-text-primary)] whitespace-nowrap">
+                            {sale.saleNumber}
+                          </td>
+                          <td className="py-2 px-3 font-mono-num text-xs text-[var(--cm-text-secondary)] whitespace-nowrap">
+                            {sale.customerWhatsapp || '—'}
+                          </td>
+                          <td className="py-2 px-3 text-xs font-medium text-[var(--cm-text-secondary)] whitespace-nowrap">
+                            {formatSaleSellerLabel(sale)}
+                          </td>
+                          <td className="py-2 px-3 text-[var(--cm-text-secondary)] max-w-xs truncate" title={summaryText}>
+                            {summaryText || `${sale.itemCount} items`}
+                          </td>
+                          <td className="py-2 px-3 text-xs text-[var(--cm-text-muted)]">{sale.paymentMethod}</td>
+                          <td className="py-2 px-3 text-right font-mono-num text-[var(--cm-text-primary)]">
+                            {formatNumber(sale.totalQuantity)}
+                          </td>
+                          <td className="py-2 px-3 text-right font-mono-num font-semibold text-[var(--cm-text-primary)] whitespace-nowrap">
+                            {formatPKR(sale.totalAmount)}
+                          </td>
+                          <td
+                            className={`py-2 px-3 text-right font-mono-num font-semibold whitespace-nowrap ${
+                              sale.totalProfit >= 0 ? 'text-[var(--cm-success)]' : 'text-[var(--cm-danger)]'
+                            }`}
+                          >
+                            {formatPKR(sale.totalProfit)}
+                          </td>
+                          <td className="py-2 px-3 text-xs font-semibold">
+                            <span className={isCancelled ? 'text-[var(--cm-danger)]' : 'text-[var(--cm-success)]'}>
+                              {isCancelled ? 'Cancelled' : 'Completed'}
+                            </span>
+                          </td>
+                          <td className="py-2 px-3 text-right whitespace-nowrap">
+                            {!isCancelled && (
+                              <div className="inline-flex items-center gap-1">
+                                <button
+                                  type="button"
+                                  onClick={() => openEditModal(sale)}
+                                  className="p-1.5 text-[var(--cm-text-muted)] hover:text-[var(--cm-accent-text)] rounded cursor-pointer"
+                                  title="Edit sale"
+                                >
+                                  <Edit3 className="w-4 h-4" />
+                                </button>
+                                <button
+                                  type="button"
+                                  disabled={cancellingSaleId === sale.id}
+                                  onClick={() => void handleCancelSale(sale)}
+                                  className="p-1.5 text-[var(--cm-text-muted)] hover:text-[var(--cm-danger)] rounded cursor-pointer disabled:opacity-50"
+                                  title="Cancel sale and restore stock"
+                                >
+                                  <Ban className="w-4 h-4" />
+                                </button>
+                              </div>
+                            )}
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            )}
+
+            {filteredSales.length > visibleHistorySales.length && (
+              <div className="px-4 py-3 border-t border-[var(--cm-border)] bg-[var(--cm-bg-subtle)] flex flex-wrap items-center justify-between gap-2 text-xs">
+                <span className="text-[var(--cm-text-muted)] font-mono-num">
+                  Showing {formatNumber(visibleHistorySales.length)} of {formatNumber(filteredSales.length)} sales
+                </span>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setHistoryRenderLimit((n) => n + SALES_HISTORY_PAGE_SIZE)}
+                    className="min-h-[34px] px-3 py-1 font-medium text-[var(--cm-text-primary)] cm-surface border hover:bg-[var(--cm-bg-hover)] rounded-lg cursor-pointer"
+                  >
+                    Show {Math.min(SALES_HISTORY_PAGE_SIZE, filteredSales.length - visibleHistorySales.length)} more
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setHistoryRenderLimit(filteredSales.length)}
+                    className="min-h-[34px] px-3 py-1 font-medium text-[var(--cm-accent-text)] hover:underline cursor-pointer"
+                  >
+                    Show all ({formatNumber(filteredSales.length)})
+                  </button>
+                </div>
+              </div>
+            )}
           </>
         )}
       </CompactSection>

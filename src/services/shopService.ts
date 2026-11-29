@@ -90,6 +90,75 @@ function shopDoc(uid: string, name: string, id: string) {
   return doc(db, 'shops', uid, name, id);
 }
 
+function isFirestorePermissionDenied(err: unknown): boolean {
+  const code =
+    typeof err === 'object' && err !== null && 'code' in err
+      ? String((err as { code?: unknown }).code || '')
+      : '';
+  const msg = err instanceof Error ? err.message : String(err || '');
+  return (
+    code === 'permission-denied' ||
+    msg.includes('Missing or insufficient permissions') ||
+    msg.includes('PERMISSION_DENIED')
+  );
+}
+
+async function healLegacyProductsActiveStatus(
+  uid: string,
+  productIds: string[]
+): Promise<boolean> {
+  const uniqueIds = Array.from(new Set(productIds.filter(Boolean)));
+  if (uniqueIds.length === 0) return false;
+  try {
+    const CHUNK_SIZE = 350;
+    for (let i = 0; i < uniqueIds.length; i += CHUNK_SIZE) {
+      const batch = writeBatch(db);
+      const chunk = uniqueIds.slice(i, i + CHUNK_SIZE);
+      for (const pid of chunk) {
+        batch.update(shopDoc(uid, 'products', pid), {
+          isActive: true,
+          updatedAt: serverTimestamp(),
+        });
+      }
+      await batch.commit();
+    }
+    return true;
+  } catch (err) {
+    console.warn('Legacy product isActive heal skipped:', err);
+    return false;
+  }
+}
+
+export async function ensureProductsActiveStatus(
+  uid: string,
+  existingProducts: Product[]
+): Promise<void> {
+  const missingIds = existingProducts
+    .filter((p) => p.isActive === undefined)
+    .map((p) => p.id);
+  if (missingIds.length === 0) return;
+  await healLegacyProductsActiveStatus(uid, missingIds);
+}
+
+async function runTxWithLegacyProductActiveHeal<T>(
+  uid: string,
+  getMissingActiveProductIds: () => string[],
+  executeTx: () => Promise<T>
+): Promise<T> {
+  try {
+    return await executeTx();
+  } catch (err) {
+    const missingIds = getMissingActiveProductIds();
+    if (isFirestorePermissionDenied(err) && missingIds.length > 0) {
+      const healed = await healLegacyProductsActiveStatus(uid, missingIds);
+      if (healed) {
+        return await executeTx();
+      }
+    }
+    throw err;
+  }
+}
+
 function generateTxnNumber(prefix: string): string {
   const now = new Date();
   const y = now.getFullYear().toString().slice(-2);
@@ -3115,8 +3184,11 @@ export async function createSale(
     let discordPayload: Parameters<typeof notifyDiscordTransaction>[1] | null = null;
     let txDocsWritten = 0;
 
+    let missingActiveProductIds: string[] = [];
+
     const executeSaleTx = async (batchIdsToLock: string[], verifyFastPathSafety: boolean) => {
       await runTransaction(db, async (tx) => {
+        missingActiveProductIds = [];
         txAttempts += 1;
         const stopTxReads = startPerfTimer();
         // Phase 1: ALL reads before ANY writes (parallelized via Promise.all)
@@ -3149,7 +3221,11 @@ export async function createSale(
           if (!pSnap.exists()) {
             throw new Error('Selected product no longer exists.');
           }
-          productMap.set(pid, { id: pSnap.id, ...(pSnap.data() as Omit<Product, 'id'>) });
+          const rawProd = pSnap.data() as Omit<Product, 'id'>;
+          if (rawProd.isActive === undefined) {
+            missingActiveProductIds.push(pid);
+          }
+          productMap.set(pid, { id: pSnap.id, ...rawProd });
         }
 
         const batchesByProduct = new Map<string, InventoryBatch[]>();
@@ -3216,7 +3292,11 @@ export async function createSale(
 
     let preFallbackQueryMs = 0;
     try {
-      await executeSaleTx(candidateBatchIds, canUseFastPath);
+      await runTxWithLegacyProductActiveHeal(
+        uid,
+        () => missingActiveProductIds,
+        () => executeSaleTx(candidateBatchIds, canUseFastPath)
+      );
     } catch (txErr) {
       if (txErr instanceof FifoPrefixFallbackError) {
         fallbackTriggered = true;
@@ -3237,7 +3317,11 @@ export async function createSale(
           { fallbackTriggered: true, items: merged.size, products: involvedPids.length },
           { queries: fullResult.queries, docsRead: fullResult.docsRead }
         );
-        await executeSaleTx(candidateBatchIds, false);
+        await runTxWithLegacyProductActiveHeal(
+          uid,
+          () => missingActiveProductIds,
+          () => executeSaleTx(candidateBatchIds, false)
+        );
       } else {
         throw txErr;
       }
@@ -3451,26 +3535,36 @@ export async function editSale(
   const candidateBatchIds = Array.from(batchIdSet);
 
   try {
-    await runTransaction(db, async (tx) => {
-      const saleRef = shopDoc(uid, 'sales', sale.id);
-      const ssRef = shopDoc(uid, 'staffSales', sale.id);
-      const [saleSnap, ssSnap, prodSnaps, batchSnaps] = await Promise.all([
-        tx.get(saleRef),
-        tx.get(ssRef),
-        Promise.all(allProductIds.map((pid) => tx.get(shopDoc(uid, 'products', pid)))),
-        Promise.all(candidateBatchIds.map((bId) => tx.get(shopDoc(uid, 'inventoryBatches', bId)))),
-      ]);
-      if (!saleSnap.exists() || saleSnap.data()?.status === 'cancelled') {
-        throw new Error('Sale no longer active.');
-      }
+    let missingActiveProductIds: string[] = [];
+    await runTxWithLegacyProductActiveHeal(
+      uid,
+      () => missingActiveProductIds,
+      () =>
+        runTransaction(db, async (tx) => {
+          missingActiveProductIds = [];
+          const saleRef = shopDoc(uid, 'sales', sale.id);
+          const ssRef = shopDoc(uid, 'staffSales', sale.id);
+          const [saleSnap, ssSnap, prodSnaps, batchSnaps] = await Promise.all([
+            tx.get(saleRef),
+            tx.get(ssRef),
+            Promise.all(allProductIds.map((pid) => tx.get(shopDoc(uid, 'products', pid)))),
+            Promise.all(candidateBatchIds.map((bId) => tx.get(shopDoc(uid, 'inventoryBatches', bId)))),
+          ]);
+          if (!saleSnap.exists() || saleSnap.data()?.status === 'cancelled') {
+            throw new Error('Sale no longer active.');
+          }
 
-      const productMap = new Map<string, Product>();
-      for (let i = 0; i < allProductIds.length; i += 1) {
-        const pSnap = prodSnaps[i];
-        if (pSnap.exists()) {
-          productMap.set(allProductIds[i], { id: pSnap.id, ...(pSnap.data() as Omit<Product, 'id'>) });
-        }
-      }
+          const productMap = new Map<string, Product>();
+          for (let i = 0; i < allProductIds.length; i += 1) {
+            const pSnap = prodSnaps[i];
+            if (pSnap.exists()) {
+              const rawProd = pSnap.data() as Omit<Product, 'id'>;
+              if (rawProd.isActive === undefined) {
+                missingActiveProductIds.push(allProductIds[i]);
+              }
+              productMap.set(allProductIds[i], { id: pSnap.id, ...rawProd });
+            }
+          }
 
       const batchMap = new Map<string, InventoryBatch>();
       const batchesByProduct = new Map<string, InventoryBatch[]>();
@@ -3759,16 +3853,17 @@ export async function editSale(
         });
       }
 
-      const logRef = doc(shopCol(uid, 'auditLogs'));
-      tx.set(logRef, {
-        ownerUid: uid,
-        action: 'EDIT_SALE',
-        entityType: 'sale',
-        entityId: sale.id,
-        summary: clip(`Edited sale ${sale.saleNumber}: New Total PKR ${totalAmount} · Profit PKR ${totalProfit}`, 400),
-        createdAt: serverTimestamp(),
-      });
-    });
+          const logRef = doc(shopCol(uid, 'auditLogs'));
+          tx.set(logRef, {
+            ownerUid: uid,
+            action: 'EDIT_SALE',
+            entityType: 'sale',
+            entityId: sale.id,
+            summary: clip(`Edited sale ${sale.saleNumber}: New Total PKR ${totalAmount} · Profit PKR ${totalProfit}`, 400),
+            createdAt: serverTimestamp(),
+          });
+        })
+    );
 
     enqueueSheetsBackgroundTask({
       dedupeId: `${sale.id}:edit:${Date.now()}`,
@@ -3992,52 +4087,63 @@ export async function cancelSale(uid: string, sale: Sale, reason = 'Cancelled by
   const todayIso = getKarachiDateIso();
 
   try {
-    await runTransaction(db, async (tx) => {
-      const saleRef = shopDoc(uid, 'sales', sale.id);
-      const ssRef = shopDoc(uid, 'staffSales', sale.id);
+    let missingActiveProductIds: string[] = [];
+    await runTxWithLegacyProductActiveHeal(
+      uid,
+      () => missingActiveProductIds,
+      () =>
+        runTransaction(db, async (tx) => {
+          missingActiveProductIds = [];
+          const saleRef = shopDoc(uid, 'sales', sale.id);
+          const ssRef = shopDoc(uid, 'staffSales', sale.id);
 
-      const [saleSnap, ssSnap, prodDocs, batchDocs] = await Promise.all([
-        tx.get(saleRef),
-        tx.get(ssRef),
-        Promise.all(uniqueProdIds.map((pid) => tx.get(shopDoc(uid, 'products', pid)))),
-        Promise.all(referencedBatchIds.map((bId) => tx.get(shopDoc(uid, 'inventoryBatches', bId)))),
-      ]);
-      if (!saleSnap.exists() || saleSnap.data()?.status === 'cancelled') {
-        throw new Error('Sale is already cancelled.');
-      }
+          const [saleSnap, ssSnap, prodDocs, batchDocs] = await Promise.all([
+            tx.get(saleRef),
+            tx.get(ssRef),
+            Promise.all(uniqueProdIds.map((pid) => tx.get(shopDoc(uid, 'products', pid)))),
+            Promise.all(referencedBatchIds.map((bId) => tx.get(shopDoc(uid, 'inventoryBatches', bId)))),
+          ]);
+          if (!saleSnap.exists() || saleSnap.data()?.status === 'cancelled') {
+            throw new Error('Sale is already cancelled.');
+          }
 
-      const prodSnaps = new Map<string, Product>();
-      for (let i = 0; i < uniqueProdIds.length; i += 1) {
-        const pSnap = prodDocs[i];
-        if (pSnap.exists()) {
-          prodSnaps.set(uniqueProdIds[i], { id: pSnap.id, ...(pSnap.data() as Omit<Product, 'id'>) });
-        }
-      }
+          const prodSnaps = new Map<string, Product>();
+          for (let i = 0; i < uniqueProdIds.length; i += 1) {
+            const pSnap = prodDocs[i];
+            if (pSnap.exists()) {
+              const rawProd = pSnap.data() as Omit<Product, 'id'>;
+              if (rawProd.isActive === undefined) {
+                missingActiveProductIds.push(uniqueProdIds[i]);
+              }
+              prodSnaps.set(uniqueProdIds[i], { id: pSnap.id, ...rawProd });
+            }
+          }
 
-      const batchSnaps = new Map<string, InventoryBatch>();
-      for (const bSnap of batchDocs) {
-        if (bSnap.exists()) {
-          batchSnaps.set(bSnap.id, { id: bSnap.id, ...(bSnap.data() as Omit<InventoryBatch, 'id'>) });
-        }
-      }
+          const batchSnaps = new Map<string, InventoryBatch>();
+          for (const bSnap of batchDocs) {
+            if (bSnap.exists()) {
+              batchSnaps.set(bSnap.id, { id: bSnap.id, ...(bSnap.data() as Omit<InventoryBatch, 'id'>) });
+            }
+          }
 
-      stageCancelSaleLedgerWrites({
-        tx,
-        uid,
-        saleId: sale.id,
-        saleNumber: sale.saleNumber,
-        saleTotalAmount: sale.totalAmount,
-        existingNotes: sale.notes,
-        reason,
-        todayIso,
-        items,
-        saleRef,
-        ssRef,
-        ssExists: ssSnap.exists(),
-        prodSnaps,
-        batchSnaps,
-      });
-    });
+          stageCancelSaleLedgerWrites({
+            tx,
+            uid,
+            saleId: sale.id,
+            saleNumber: sale.saleNumber,
+            saleTotalAmount: sale.totalAmount,
+            existingNotes: sale.notes,
+            reason,
+            todayIso,
+            items,
+            saleRef,
+            ssRef,
+            ssExists: ssSnap.exists(),
+            prodSnaps,
+            batchSnaps,
+          });
+        })
+    );
 
     enqueueSheetsBackgroundTask({
       dedupeId: `${sale.id}:cancel`,
@@ -4139,23 +4245,33 @@ export async function createPurchase(
 
   try {
     let discordPayload: Parameters<typeof notifyDiscordTransaction>[1] | null = null;
+    let missingActiveProductIds: string[] = [];
 
-    await runTransaction(db, async (tx) => {
-      const supRef = shopDoc(uid, 'suppliers', input.supplierId);
-      const involvedPids = Array.from(involvedProductIds);
-      const [supSnap, prodSnaps] = await Promise.all([
-        tx.get(supRef),
-        Promise.all(involvedPids.map((pid) => tx.get(shopDoc(uid, 'products', pid)))),
-      ]);
-      if (!supSnap.exists()) throw new Error('Selected supplier not found.');
-      const supplier = { id: supSnap.id, ...(supSnap.data() as Omit<Supplier, 'id'>) };
+    await runTxWithLegacyProductActiveHeal(
+      uid,
+      () => missingActiveProductIds,
+      () =>
+        runTransaction(db, async (tx) => {
+          missingActiveProductIds = [];
+          const supRef = shopDoc(uid, 'suppliers', input.supplierId);
+          const involvedPids = Array.from(involvedProductIds);
+          const [supSnap, prodSnaps] = await Promise.all([
+            tx.get(supRef),
+            Promise.all(involvedPids.map((pid) => tx.get(shopDoc(uid, 'products', pid)))),
+          ]);
+          if (!supSnap.exists()) throw new Error('Selected supplier not found.');
+          const supplier = { id: supSnap.id, ...(supSnap.data() as Omit<Supplier, 'id'>) };
 
-      const productMap = new Map<string, Product>();
-      for (let i = 0; i < involvedPids.length; i += 1) {
-        const pSnap = prodSnaps[i];
-        if (!pSnap.exists()) throw new Error('Selected product not found.');
-        productMap.set(involvedPids[i], { id: pSnap.id, ...(pSnap.data() as Omit<Product, 'id'>) });
-      }
+          const productMap = new Map<string, Product>();
+          for (let i = 0; i < involvedPids.length; i += 1) {
+            const pSnap = prodSnaps[i];
+            if (!pSnap.exists()) throw new Error('Selected product not found.');
+            const rawProd = pSnap.data() as Omit<Product, 'id'>;
+            if (rawProd.isActive === undefined) {
+              missingActiveProductIds.push(involvedPids[i]);
+            }
+            productMap.set(involvedPids[i], { id: pSnap.id, ...rawProd });
+          }
 
       let totalAmount = 0;
       let totalQuantity = 0;
@@ -4276,7 +4392,10 @@ export async function createPurchase(
       }
 
       for (const [pid, state] of runningProductState.entries()) {
-        const newMargin = calcProfitMarginPct(state.purchasePrice, state.salePrice);
+        const newMargin = Math.max(
+          -1000,
+          Math.min(100, calcProfitMarginPct(state.purchasePrice, state.salePrice))
+        );
         tx.update(shopDoc(uid, 'products', pid), {
           currentStock: state.currentStock,
           purchasePrice: state.purchasePrice,
@@ -4326,20 +4445,21 @@ export async function createPurchase(
         createdAt: serverTimestamp(),
       });
 
-      discordPayload = {
-        type: 'purchase',
-        dedupeId: purchaseRef.id,
-        purchaseId: purchaseNumber,
-        purchaseDate: input.purchaseDate,
-        supplierName: clip(supplier.name, 150),
-        paymentMethod: input.paymentMethod,
-        items: discordItems,
-        totalAmount,
-        amountPaid,
-        balanceDue,
-        notes: clip(input.notes, 500),
-      };
-    });
+          discordPayload = {
+            type: 'purchase',
+            dedupeId: purchaseRef.id,
+            purchaseId: purchaseNumber,
+            purchaseDate: input.purchaseDate,
+            supplierName: clip(supplier.name, 150),
+            paymentMethod: input.paymentMethod,
+            items: discordItems,
+            totalAmount,
+            amountPaid,
+            balanceDue,
+            notes: clip(input.notes, 500),
+          };
+        })
+    );
 
     if (discordPayload) {
       void notifyDiscordTransaction(uid, discordPayload);
@@ -4525,138 +4645,154 @@ export async function cancelPurchase(uid: string, purchase: Purchase, reason = '
 
   try {
     let cancelledPurchaseNumber = purchase.purchaseNumber;
-    await runTransaction(db, async (tx) => {
-      const pRef = shopDoc(uid, 'purchases', purchase.id);
-      const supRef = shopDoc(uid, 'suppliers', purchase.supplierId);
-      const uniqueProdIds = Array.from(new Set(items.map((item) => item.productId)));
+    let missingActiveProductIds: string[] = [];
 
-      const [pSnap, supSnap, prodSnaps, batchSnaps] = await Promise.all([
-        tx.get(pRef),
-        tx.get(supRef),
-        Promise.all(uniqueProdIds.map((pid) => tx.get(shopDoc(uid, 'products', pid)))),
-        Promise.all(linkedBatchIds.map((bId) => tx.get(shopDoc(uid, 'inventoryBatches', bId)))),
-      ]);
-      if (!pSnap.exists()) {
-        throw new Error('Purchase not found.');
-      }
-      const curP = pSnap.data() as Purchase;
-      if (curP.status === 'cancelled') {
-        throw new Error('Purchase is already cancelled.');
-      }
-      const purchaseNumber = curP.purchaseNumber || purchase.purchaseNumber;
-      cancelledPurchaseNumber = purchaseNumber;
+    await runTxWithLegacyProductActiveHeal(
+      uid,
+      () => missingActiveProductIds,
+      () =>
+        runTransaction(db, async (tx) => {
+          missingActiveProductIds = [];
+          const pRef = shopDoc(uid, 'purchases', purchase.id);
+          const supRef = shopDoc(uid, 'suppliers', purchase.supplierId);
+          const uniqueProdIds = Array.from(new Set(items.map((item) => item.productId)));
 
-      const prodMap = new Map<string, Product>();
-      for (let i = 0; i < uniqueProdIds.length; i += 1) {
-        const prodSnap = prodSnaps[i];
-        if (prodSnap.exists()) {
-          prodMap.set(uniqueProdIds[i], { id: prodSnap.id, ...(prodSnap.data() as Omit<Product, 'id'>) });
-        }
-      }
+          const [pSnap, supSnap, prodSnaps, batchSnaps] = await Promise.all([
+            tx.get(pRef),
+            tx.get(supRef),
+            Promise.all(uniqueProdIds.map((pid) => tx.get(shopDoc(uid, 'products', pid)))),
+            Promise.all(linkedBatchIds.map((bId) => tx.get(shopDoc(uid, 'inventoryBatches', bId)))),
+          ]);
+          if (!pSnap.exists()) {
+            throw new Error('Purchase not found.');
+          }
+          const curP = pSnap.data() as Purchase;
+          if (curP.status === 'cancelled') {
+            throw new Error('Purchase is already cancelled.');
+          }
+          const purchaseNumber = curP.purchaseNumber || purchase.purchaseNumber;
+          cancelledPurchaseNumber = purchaseNumber;
 
-      const batchDocs: InventoryBatch[] = [];
-      for (const bSnap of batchSnaps) {
-        if (bSnap.exists()) {
-          const bData = { id: bSnap.id, ...(bSnap.data() as Omit<InventoryBatch, 'id'>) };
-          if (bData.status !== 'cancelled') {
-            if (roundStockQty(bData.remainingBaseQty) < roundStockQty(bData.initialBaseQty)) {
-              throw new Error(
-                `Cannot cancel purchase: some units from "${bData.productName}" (${purchaseNumber}) have already been sold or adjusted.`
-              );
+          const prodMap = new Map<string, Product>();
+          for (let i = 0; i < uniqueProdIds.length; i += 1) {
+            const prodSnap = prodSnaps[i];
+            if (prodSnap.exists()) {
+              const rawProd = prodSnap.data() as Omit<Product, 'id'>;
+              if (rawProd.isActive === undefined) {
+                missingActiveProductIds.push(uniqueProdIds[i]);
+              }
+              prodMap.set(uniqueProdIds[i], { id: prodSnap.id, ...rawProd });
             }
-            batchDocs.push(bData);
           }
-        }
-      }
 
-      const runningStock = new Map<string, number>();
-      for (const [pid, prod] of prodMap.entries()) {
-        runningStock.set(pid, roundStockQty(prod.currentStock));
-      }
-
-      for (const item of items) {
-        if (item.status === 'cancelled') continue;
-        const baseQty = roundStockQty(item.baseQuantity ?? item.quantity * (item.conversionFactor || 1));
-        const cur = runningStock.get(item.productId);
-        if (cur !== undefined) {
-          if (cur < baseQty) {
-            throw new Error(
-              `Cannot cancel purchase: "${item.productName}" only has ${cur} in stock (purchased ${baseQty}).`
-            );
+          const batchDocs: InventoryBatch[] = [];
+          for (const bSnap of batchSnaps) {
+            if (bSnap.exists()) {
+              const bData = { id: bSnap.id, ...(bSnap.data() as Omit<InventoryBatch, 'id'>) };
+              if (bData.status !== 'cancelled') {
+                if (roundStockQty(bData.remainingBaseQty) < roundStockQty(bData.initialBaseQty)) {
+                  throw new Error(
+                    `Cannot cancel purchase: some units from "${bData.productName}" (${purchaseNumber}) have already been sold or adjusted.`
+                  );
+                }
+                batchDocs.push(bData);
+              }
+            }
           }
-          const next = roundStockQty(cur - baseQty);
-          runningStock.set(item.productId, next);
 
-          const movRef = doc(shopCol(uid, 'stockMovements'));
-          tx.set(movRef, {
+          const runningStock = new Map<string, number>();
+          for (const [pid, prod] of prodMap.entries()) {
+            runningStock.set(pid, roundStockQty(prod.currentStock));
+          }
+
+          for (const item of items) {
+            if (item.status === 'cancelled') continue;
+            const baseQty = roundStockQty(item.baseQuantity ?? item.quantity * (item.conversionFactor || 1));
+            const cur = runningStock.get(item.productId);
+            if (cur !== undefined) {
+              if (cur < baseQty) {
+                throw new Error(
+                  `Cannot cancel purchase: "${item.productName}" only has ${cur} in stock (purchased ${baseQty}).`
+                );
+              }
+              const next = roundStockQty(cur - baseQty);
+              runningStock.set(item.productId, next);
+
+              const movProductName =
+                clip(item.productName || prodMap.get(item.productId)?.name || 'Product', 180) || 'Product';
+              const movUnitQty = roundStockQty(Number(item.unitQuantity ?? item.quantity) || 0);
+              const movConv = roundStockQty(Number(item.conversionFactor) || 1);
+              const movRef = doc(shopCol(uid, 'stockMovements'));
+              tx.set(movRef, {
+                ownerUid: uid,
+                productId: item.productId,
+                productName: movProductName,
+                movementDate: todayIso,
+                movementType: 'purchase_cancel',
+                quantityChange: -baseQty,
+                previousStock: cur,
+                newStock: next,
+                unitName: clip(item.unitName || '', 40),
+                ...(movUnitQty > 0 ? { unitQuantity: movUnitQty } : {}),
+                ...(movConv > 0 ? { conversionFactor: movConv } : {}),
+                ...(baseQty > 0 ? { baseQuantity: baseQty } : {}),
+                referenceId: purchase.id,
+                notes: clip(`Reversed from cancelled purchase ${purchaseNumber}`, 500),
+                createdAt: serverTimestamp(),
+              });
+            }
+            tx.update(shopDoc(uid, 'purchaseItems', item.id), {
+              status: 'cancelled',
+              updatedAt: serverTimestamp(),
+            });
+          }
+
+          for (const batchDoc of batchDocs) {
+            tx.update(shopDoc(uid, 'inventoryBatches', batchDoc.id), {
+              remainingBaseQty: 0,
+              status: 'cancelled',
+              updatedAt: serverTimestamp(),
+            });
+          }
+
+          for (const [pid, nextStock] of runningStock.entries()) {
+            tx.update(shopDoc(uid, 'products', pid), {
+              currentStock: nextStock,
+              updatedAt: serverTimestamp(),
+            });
+          }
+
+          if (supSnap.exists()) {
+            const sup = supSnap.data() as Supplier;
+            const revTotal = roundMoney(curP.totalAmount || 0);
+            const revPaid = roundMoney(curP.amountPaid || 0);
+            const revDue = roundMoney(curP.balanceDue ?? Math.max(0, revTotal - revPaid));
+            tx.update(supRef, {
+              totalPurchased: Math.max(0, roundMoney((sup.totalPurchased || 0) - revTotal)),
+              totalPaid: Math.max(0, roundMoney((sup.totalPaid || 0) - revPaid)),
+              outstandingBalance: Math.max(0, roundMoney((sup.outstandingBalance || 0) - revDue)),
+              updatedAt: serverTimestamp(),
+            });
+          }
+
+          const notes = curP.notes ? `${curP.notes} | Cancelled: ${reason}` : `Cancelled: ${reason}`;
+          tx.update(pRef, {
+            status: 'cancelled',
+            notes: clip(notes, 500),
+            updatedAt: serverTimestamp(),
+          });
+
+          const logRef = doc(shopCol(uid, 'auditLogs'));
+          tx.set(logRef, {
             ownerUid: uid,
-            productId: item.productId,
-            productName: clip(item.productName, 180),
-            movementDate: todayIso,
-            movementType: 'purchase_cancel',
-            quantityChange: -baseQty,
-            previousStock: cur,
-            newStock: next,
-            unitName: clip(item.unitName || '', 40),
-            unitQuantity: item.unitQuantity ?? item.quantity,
-            conversionFactor: item.conversionFactor ?? 1,
-            baseQuantity: baseQty,
-            referenceId: purchase.id,
-            notes: clip(`Reversed from cancelled purchase ${purchaseNumber}`, 500),
+            action: 'CANCEL_PURCHASE',
+            entityType: 'purchase',
+            entityId: purchase.id,
+            summary: clip(`Cancelled purchase ${purchaseNumber} and reversed stock`, 400),
             createdAt: serverTimestamp(),
           });
-        }
-        tx.update(shopDoc(uid, 'purchaseItems', item.id), {
-          status: 'cancelled',
-          updatedAt: serverTimestamp(),
-        });
-      }
-
-      for (const batchDoc of batchDocs) {
-        tx.update(shopDoc(uid, 'inventoryBatches', batchDoc.id), {
-          remainingBaseQty: 0,
-          status: 'cancelled',
-          updatedAt: serverTimestamp(),
-        });
-      }
-
-      for (const [pid, nextStock] of runningStock.entries()) {
-        tx.update(shopDoc(uid, 'products', pid), {
-          currentStock: nextStock,
-          updatedAt: serverTimestamp(),
-        });
-      }
-
-      if (supSnap.exists()) {
-        const sup = supSnap.data() as Supplier;
-        const revTotal = roundMoney(curP.totalAmount || 0);
-        const revPaid = roundMoney(curP.amountPaid || 0);
-        const revDue = roundMoney(curP.balanceDue ?? Math.max(0, revTotal - revPaid));
-        tx.update(supRef, {
-          totalPurchased: Math.max(0, roundMoney((sup.totalPurchased || 0) - revTotal)),
-          totalPaid: Math.max(0, roundMoney((sup.totalPaid || 0) - revPaid)),
-          outstandingBalance: Math.max(0, roundMoney((sup.outstandingBalance || 0) - revDue)),
-          updatedAt: serverTimestamp(),
-        });
-      }
-
-      const notes = curP.notes ? `${curP.notes} | Cancelled: ${reason}` : `Cancelled: ${reason}`;
-      tx.update(pRef, {
-        status: 'cancelled',
-        notes: clip(notes, 500),
-        updatedAt: serverTimestamp(),
-      });
-
-      const logRef = doc(shopCol(uid, 'auditLogs'));
-      tx.set(logRef, {
-        ownerUid: uid,
-        action: 'CANCEL_PURCHASE',
-        entityType: 'purchase',
-        entityId: purchase.id,
-        summary: clip(`Cancelled purchase ${purchaseNumber} and reversed stock`, 400),
-        createdAt: serverTimestamp(),
-      });
-    });
+        })
+    );
 
     enqueueSheetsBackgroundTask({
       dedupeId: `${purchase.id}:cancel`,
@@ -4891,14 +5027,24 @@ export async function createStockAdjustment(
   }
 
   try {
-    await runTransaction(db, async (tx) => {
-      const pRef = shopDoc(uid, 'products', input.productId);
-      const [pSnap, batchSnaps] = await Promise.all([
-        tx.get(pRef),
-        Promise.all(activeBatchIds.map((bId) => tx.get(shopDoc(uid, 'inventoryBatches', bId)))),
-      ]);
-      if (!pSnap.exists()) throw new Error('Product not found.');
-      const product = { id: pSnap.id, ...(pSnap.data() as Omit<Product, 'id'>) };
+    let missingActiveProductIds: string[] = [];
+    await runTxWithLegacyProductActiveHeal(
+      uid,
+      () => missingActiveProductIds,
+      () =>
+        runTransaction(db, async (tx) => {
+          missingActiveProductIds = [];
+          const pRef = shopDoc(uid, 'products', input.productId);
+          const [pSnap, batchSnaps] = await Promise.all([
+            tx.get(pRef),
+            Promise.all(activeBatchIds.map((bId) => tx.get(shopDoc(uid, 'inventoryBatches', bId)))),
+          ]);
+          if (!pSnap.exists()) throw new Error('Product not found.');
+          const rawProd = pSnap.data() as Omit<Product, 'id'>;
+          if (rawProd.isActive === undefined) {
+            missingActiveProductIds.push(input.productId);
+          }
+          const product = { id: pSnap.id, ...rawProd };
 
       const batchDocs: InventoryBatch[] = [];
       for (const bSnap of batchSnaps) {
@@ -4999,19 +5145,20 @@ export async function createStockAdjustment(
         createdAt: serverTimestamp(),
       });
 
-      const logRef = doc(shopCol(uid, 'auditLogs'));
-      tx.set(logRef, {
-        ownerUid: uid,
-        action: 'STOCK_ADJUSTMENT',
-        entityType: 'stockAdjustment',
-        entityId: adjRef.id,
-        summary: clip(
-          `${input.adjustmentType.toUpperCase()} ${unitQty} ${unitLabel} (${baseQuantity} ${baseUnit}) on ${product.name} (${previousStock} -> ${newStock})`,
-          400
-        ),
-        createdAt: serverTimestamp(),
-      });
-    });
+          const logRef = doc(shopCol(uid, 'auditLogs'));
+          tx.set(logRef, {
+            ownerUid: uid,
+            action: 'STOCK_ADJUSTMENT',
+            entityType: 'stockAdjustment',
+            entityId: adjRef.id,
+            summary: clip(
+              `${input.adjustmentType.toUpperCase()} ${unitQty} ${unitLabel} (${baseQuantity} ${baseUnit}) on ${product.name} (${previousStock} -> ${newStock})`,
+              400
+            ),
+            createdAt: serverTimestamp(),
+          });
+        })
+    );
 
     enqueueSheetsBackgroundTask({
       dedupeId: adjRef.id,

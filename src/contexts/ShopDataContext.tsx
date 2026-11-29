@@ -23,6 +23,7 @@ import {
   ensureDefaultBrands,
   ensureDefaultCategories,
   ensureDefaultProductTemplates,
+  ensureProductsActiveStatus,
   recordBackupSnapshot,
 } from '../services/shopService';
 import {
@@ -968,7 +969,7 @@ function isStorefrontCatalogEntryInSync(
     };
   }, [sessionRole, shopId, liveListenersSettled, categories, brands, products, productTemplates]);
 
-  // Owner: consolidate legacy/overlapping categories, backfill preloaded brand library & product templates
+  // Owner: consolidate legacy/overlapping categories, backfill preloaded brand library, product templates, and legacy product isActive
   useEffect(() => {
     if (sessionRole !== 'owner' || !shopId || !liveListenersSettled) return;
     if (defaultCatsCheckedRef.current === shopId) return;
@@ -976,8 +977,9 @@ function isStorefrontCatalogEntryInSync(
     void ensureDefaultCategories(shopId, categories, products)
       .then(() => ensureDefaultBrands(shopId, brands, categories))
       .then(() => ensureDefaultProductTemplates(shopId, productTemplates, categories, brands))
+      .then(() => ensureProductsActiveStatus(shopId, products))
       .catch((err) => {
-        console.warn('Category/brand/template backfill skipped:', err);
+        console.warn('Category/brand/template/product backfill skipped:', err);
       });
   }, [sessionRole, shopId, liveListenersSettled, categories, brands, products, productTemplates]);
 

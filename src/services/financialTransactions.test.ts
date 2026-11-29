@@ -6,6 +6,7 @@ const state = vi.hoisted(() => ({
   docs: new Map<string, Record<string, unknown>>(),
   autoIdSeq: 1,
   lastRecordedSaleCooccurrencePids: [] as string[],
+  requireProductIsActiveOnStockUpdate: false,
 }));
 
 vi.mock('../lib/firebase', () => ({
@@ -157,7 +158,17 @@ vi.mock('firebase/firestore', () => {
       },
       update: (ref: { path: string }, patch: Record<string, unknown>) => {
         const cur = staged.get(ref.path) || {};
-        staged.set(ref.path, { ...cur, ...structuredClone(patch) });
+        const next = { ...cur, ...structuredClone(patch) };
+        if (
+          state.requireProductIsActiveOnStockUpdate &&
+          /^shops\/[^/]+\/products\/[^/]+$/.test(ref.path) &&
+          typeof next.isActive !== 'boolean'
+        ) {
+          const err = new Error('Missing or insufficient permissions.') as Error & { code?: string };
+          err.code = 'permission-denied';
+          throw err;
+        }
+        staged.set(ref.path, next);
       },
       delete: (ref: { path: string }) => {
         staged.delete(ref.path);
@@ -218,9 +229,11 @@ vi.mock('firebase/firestore', () => {
 
 import {
   cancelPurchase,
+  createPurchase,
   createSale,
   deleteProduct,
   deleteSupplier,
+  ensureProductsActiveStatus,
   settlePurchaseBalance,
 } from './shopService';
 
@@ -276,6 +289,7 @@ describe('financialTransactions safety regressions', () => {
     state.docs.clear();
     state.autoIdSeq = 1;
     state.lastRecordedSaleCooccurrencePids = [];
+    state.requireProductIsActiveOnStockUpdate = false;
   });
 
   it('validates balanceDue and cancelled status INSIDE settlePurchaseBalance transaction', async () => {
@@ -469,5 +483,136 @@ describe('financialTransactions safety regressions', () => {
     });
     await deleteSupplier(UID, 'sup_clean', { hasLinkedRecords: false });
     expect(state.docs.has(`shops/${UID}/suppliers/sup_clean`)).toBe(false);
+  });
+
+  it('heals legacy products missing isActive when cancelPurchase, createPurchase, or createSale hit permission-denied', async () => {
+    state.requireProductIsActiveOnStockUpdate = true;
+
+    const legacyProd = makeProductDoc({ id: 'prod_legacy', currentStock: 10, salePrice: 10, purchasePrice: 100 });
+    const legacyProdRecord = { ...legacyProd } as Record<string, unknown>;
+    delete legacyProdRecord.isActive;
+    state.docs.set(`shops/${UID}/products/prod_legacy`, legacyProdRecord);
+
+    state.docs.set(`shops/${UID}/suppliers/sup_1`, {
+      ownerUid: UID,
+      name: 'ABC Traders',
+      phone: '',
+      address: '',
+      totalPurchased: 1000,
+      totalPaid: 1000,
+      outstandingBalance: 0,
+      notes: '',
+    });
+    state.docs.set(
+      `shops/${UID}/purchases/pur_legacy`,
+      makePurchaseDoc({ id: 'pur_legacy', amountPaid: 1000, balanceDue: 0 }) as unknown as Record<string, unknown>
+    );
+    state.docs.set(`shops/${UID}/purchaseItems/pi_legacy`, {
+      ownerUid: UID,
+      purchaseId: 'pur_legacy',
+      purchaseDate: '2026-01-01',
+      supplierId: 'sup_1',
+      productId: 'prod_legacy',
+      productName: 'Test Shampoo',
+      quantity: 10,
+      unitName: 'Piece',
+      unitQuantity: 10,
+      conversionFactor: 1,
+      baseQuantity: 10,
+      purchasePricePerUnit: 100,
+      lineTotal: 1000,
+      status: 'completed',
+    });
+    state.docs.set(`shops/${UID}/inventoryBatches/batch_legacy`, {
+      ownerUid: UID,
+      purchaseId: 'pur_legacy',
+      productId: 'prod_legacy',
+      productName: 'Test Shampoo',
+      purchaseDate: '2026-01-01',
+      initialBaseQty: 10,
+      remainingBaseQty: 10,
+      unitCostInBase: 100,
+      status: 'active',
+    });
+
+    await cancelPurchase(
+      UID,
+      makePurchaseDoc({ id: 'pur_legacy', amountPaid: 1000, balanceDue: 0 })
+    );
+
+    const cancelledPurchase = state.docs.get(`shops/${UID}/purchases/pur_legacy`) as unknown as Purchase;
+    expect(cancelledPurchase.status).toBe('cancelled');
+    const healedAfterCancel = state.docs.get(`shops/${UID}/products/prod_legacy`) as unknown as Product;
+    expect(healedAfterCancel.isActive).toBe(true);
+    expect(healedAfterCancel.currentStock).toBe(0);
+
+    // Next, test createPurchase on another legacy product missing isActive & extreme cost margin clamping
+    const legacyProd2 = makeProductDoc({ id: 'prod_legacy_2', currentStock: 0, salePrice: 10, purchasePrice: 100 });
+    const legacyProd2Record = { ...legacyProd2 } as Record<string, unknown>;
+    delete legacyProd2Record.isActive;
+    state.docs.set(`shops/${UID}/products/prod_legacy_2`, legacyProd2Record);
+
+    const newPurchaseId = await createPurchase(UID, {
+      purchaseDate: '2026-02-01',
+      supplierId: 'sup_1',
+      paymentMethod: 'Cash',
+      amountPaid: 500,
+      notes: '',
+      items: [
+        {
+          productId: 'prod_legacy_2',
+          unitName: 'Piece',
+          conversionFactor: 1,
+          quantity: 2,
+          purchasePricePerUnit: 250,
+        },
+      ],
+    });
+    expect(newPurchaseId).toBeTruthy();
+    const healedAfterPurchase = state.docs.get(`shops/${UID}/products/prod_legacy_2`) as unknown as Product;
+    expect(healedAfterPurchase.isActive).toBe(true);
+    expect(healedAfterPurchase.currentStock).toBe(2);
+    expect(healedAfterPurchase.profitMarginPct).toBe(-1000);
+
+    // Next, test createSale on a legacy product missing isActive
+    const legacyProd3 = makeProductDoc({ id: 'prod_legacy_3', currentStock: 5 });
+    const legacyProd3Record = { ...legacyProd3 } as Record<string, unknown>;
+    delete legacyProd3Record.isActive;
+    state.docs.set(`shops/${UID}/products/prod_legacy_3`, legacyProd3Record);
+
+    const saleId = await createSale(UID, {
+      saleDate: '2026-02-02',
+      paymentMethod: 'Cash',
+      notes: '',
+      items: [
+        {
+          productId: 'prod_legacy_3',
+          unitName: 'Piece',
+          conversionFactor: 1,
+          quantity: 1,
+          salePricePerUnit: 150,
+        },
+      ],
+    });
+    expect(saleId).toBeTruthy();
+    const healedAfterSale = state.docs.get(`shops/${UID}/products/prod_legacy_3`) as unknown as Product;
+    expect(healedAfterSale.isActive).toBe(true);
+    expect(healedAfterSale.currentStock).toBe(4);
+  });
+
+  it('ensureProductsActiveStatus only backfills products where isActive is undefined', async () => {
+    const pMissing = makeProductDoc({ id: 'p_missing' });
+    const pMissingRaw = { ...pMissing } as Record<string, unknown>;
+    delete pMissingRaw.isActive;
+    state.docs.set(`shops/${UID}/products/p_missing`, pMissingRaw);
+
+    const pInactive = makeProductDoc({ id: 'p_inactive', isActive: false });
+    state.docs.set(`shops/${UID}/products/p_inactive`, pInactive as unknown as Record<string, unknown>);
+
+    const { isActive: _omittedActive, ...pMissingWithoutActive } = pMissing;
+    await ensureProductsActiveStatus(UID, [pMissingWithoutActive as unknown as Product, pInactive]);
+
+    expect(state.docs.get(`shops/${UID}/products/p_missing`)?.isActive).toBe(true);
+    expect(state.docs.get(`shops/${UID}/products/p_inactive`)?.isActive).toBe(false);
   });
 });

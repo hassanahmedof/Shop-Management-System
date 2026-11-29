@@ -426,7 +426,7 @@ service cloud.firestore {
           'purchasePrice', 'salePrice', 'wholesalePrice',
           'currentStock', 'minStockLevel', 'maxStockLevel',
           'unit', 'supplierId', 'supplierName', 'expiryDate', 'profitMarginPct',
-          'isActive', 'createdAt', 'updatedAt'
+          'createdAt', 'updatedAt'
         ])
         && data.keys().hasOnly([
           'ownerUid', 'name', 'categoryId', 'categoryName', 'brandId', 'brandName',
@@ -464,7 +464,7 @@ service cloud.firestore {
         && isValidOptionalDateStr(data.expiryDate)
         && data.profitMarginPct is number && data.profitMarginPct >= -1000 && data.profitMarginPct <= 100
         && (!('image' in data) || (data.image is string && data.image.size() <= 500))
-        && data.isActive is bool
+        && (!('isActive' in data) || data.isActive is bool)
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
     }
@@ -1389,6 +1389,7 @@ service cloud.firestore {
         allow create: if isOwner(shopId)
           && isValidId(productId)
           && isValidProduct(incoming(), shopId)
+          && ('isActive' in incoming() && incoming().isActive is bool)
           && incoming().createdAt == request.time
           && incoming().updatedAt == request.time
           && shopExists(shopId);
@@ -1410,13 +1411,13 @@ service cloud.firestore {
               'isActive', 'updatedAt'
             ]) ||
             incoming().diff(existing()).affectedKeys().hasOnly([
-              'currentStock', 'purchasePrice', 'profitMarginPct', 'updatedAt'
+              'currentStock', 'purchasePrice', 'profitMarginPct', 'isActive', 'updatedAt'
             ]) ||
             incoming().diff(existing()).affectedKeys().hasOnly([
-              'currentStock', 'emptyContainersOnHand', 'updatedAt'
+              'currentStock', 'emptyContainersOnHand', 'isActive', 'updatedAt'
             ]) ||
             incoming().diff(existing()).affectedKeys().hasOnly([
-              'currentStock', 'updatedAt'
+              'currentStock', 'isActive', 'updatedAt'
             ])
           );
         allow delete: if isOwner(shopId) && isValidId(productId) && shopExists(shopId) && existing().ownerUid == shopId;

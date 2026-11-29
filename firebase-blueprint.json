@@ -341,7 +341,7 @@
         "purchasePrice", "salePrice", "wholesalePrice",
         "currentStock", "minStockLevel", "maxStockLevel",
         "unit", "supplierId", "supplierName", "expiryDate", "profitMarginPct",
-        "isActive", "createdAt", "updatedAt"
+        "createdAt", "updatedAt"
       ]
     },
     "ProductTemplate": {

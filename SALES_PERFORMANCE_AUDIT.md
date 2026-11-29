@@ -2,7 +2,7 @@
 
 **Audit Scope:** Owner/Admin POS checkout flow (`SalesPage.tsx` -> `createSale()` -> Firestore Transaction + Rules -> `ShopDataContext.tsx` / `GoogleSheetsSyncContext.tsx` / Background Services)  
 **Target Environment:** Real mobile phone over cellular/shop Wi-Fi using Firebase Web SDK (`persistentLocalCache` + `experimentalAutoDetectLongPolling: true`)  
-**Status:** Audit & Optimization Plan **only** — no business logic, FIFO costing, stock rules, or security rules have been modified.
+**Status:** **Implemented & Verified (`P1–P5` + `window.__cmPerf.getSalesSaveBreakdown()`)** — zero changes to business logic, FIFO costing, stock rules, or `firestore.rules`.
 
 ---
 
@@ -203,7 +203,7 @@ Expose `getSalesSaveBreakdown()` on `window.__cmPerf` so tapping **Save Sale** o
 7. `sales_save:ui_response_raf` (time from `createSale` resolve -> `setRows([])` -> next `requestAnimationFrame` paint)
 8. `firebase_tx:post_sale_staff_catalog_sync` / `storefront_catalog_sync` (`docsWritten` in background batches)
 
-*(We intentionally have NOT patched `createSale()` or `SalesPage.tsx` with these hooks yet pending plan approval.)*
+*(Implemented in `src/utils/perfMonitor.ts`, `src/services/shopService.ts`, `src/services/staffService.ts`, `src/services/websiteOrderService.ts`, and `src/pages/SalesPage.tsx`.)*
 
 ---
 
@@ -221,4 +221,82 @@ Expose `getSalesSaveBreakdown()` on `window.__cmPerf` so tapping **Save Sale** o
 
 ---
 
-**Next Step:** Review this audit and approve which priorities (`P1–P5`, plus optional dev-only `perfMonitor.ts` timing instrumentation) you would like implemented first.
+## 6. Implementation & Verification Summary (Ready for GitHub)
+
+All five priorities (**P1–P5**) and the **dev-only `window.__cmPerf.getSalesSaveBreakdown()` diagnostics** have been implemented and verified across the full test suite, TypeScript typecheck, and Vite production build.
+
+### A. Implemented Changes by Area
+
+#### Diagnostics (`src/utils/perfMonitor.ts`)
+- Extended `PerfMetricEntry` and `getPerfSummary()` with structured count tracking (`queries`, `docsRead`, `docsWritten`, `txAttempts` — `totalQueries`, `totalReads`, `avgReads`, `maxReads`, `totalWrites`, `avgWrites`, `maxWrites`, `maxTxAttempts`).
+- Added and exposed `getSalesSaveBreakdown()` on `window.__cmPerf` aggregating the latest sale save across:
+  - `sales_save:client_validate_prep`
+  - `firebase_tx:create_sale_seller_lookup`
+  - `firebase_tx:create_sale_pre_batch_query`
+  - `firebase_tx:create_sale_tx_reads`
+  - `firebase_tx:create_sale_tx_commit`
+  - `firebase_tx:create_sale_total`
+  - `sales_save:ui_response_raf` (`requestAnimationFrame` paint delay after `createSale` resolves)
+  - `firebase_tx:post_sale_staff_catalog_sync` and `firebase_tx:post_sale_storefront_catalog_sync`
+  - Plus consolidated `totals` (`blockingDurationMs`, `uiResponseRafMs`, `totalQueries`, `totalDocsRead`, `totalDocsWritten`, `postSaleCatalogWrites`, `txAttempts`, `fastPathUsed`, `fallbackTriggered`).
+
+#### P1 — Minimal FIFO Batch Prefix & In-Transaction Safety Fallback (`src/services/shopService.ts`, `src/pages/SalesPage.tsx`)
+- Exported `selectMinimalFifoBatchPrefix(batches, requestedBaseByProduct)` using the exact FIFO comparator (`purchaseDate ASC`, `createdAt` `tsMillis ASC`) and returning `{ prefixBatchIds, allActiveBatchIds, hasMoreActiveBatchesByProduct, expectedBatchedCoverByProduct }`.
+- Updated `SalesPage.tsx` to maintain an `activeBatchesByProductId` lookup map (`useMemo`), compute minimal `prefixBatchIds`, and pass `{ activeBatchIds: prefixBatchIds, expectedStockByProduct, hasMoreActiveBatchesByProduct, recordedBy }` to `createSale()`.
+- Updated `createSale()` in `src/services/shopService.ts`:
+  - **Fast Path:** When `expectedStockByProduct` is provided for every sold SKU, skips the blocking pre-transaction `fetchCandidateActiveBatchIds()` query on Attempt 1 and locks only `involvedPids + prefixBatchIds` inside `runTransaction`.
+  - **Backward Compatibility:** Direct callers omitting `expectedStockByProduct` retain the pre-transaction `fetchCandidateActiveBatchIds()` path.
+  - **In-Transaction Safety Fallback:** Inside `runTransaction` before staging ledger writes, checks both `roundStockQty(txProd.currentStock) !== roundStockQty(expectedStock)` and `txBatchAvail < reqBase && (clientHadMore || unknownMore)`. On any concurrent mismatch (e.g., concurrent purchase, back-dated restock, or concurrent sale depleting the prefix), throws internal `FifoPrefixFallbackError`, executes `fetchCandidateActiveBatchIdsWithStats(uid, involvedPids, options?.activeBatchIds)` outside `runTransaction`, and re-runs `runTransaction` cleanly with full batch locks.
+
+#### P2 — Zero-Allocation Catalog Mirror Diffing & Debounced Scoped Sync (`src/services/staffService.ts`, `src/services/websiteOrderService.ts`, `src/contexts/ShopDataContext.tsx`)
+- Replaced `JSON.stringify` packaging-unit signature strings with field-level comparison helpers (`areStaffPackagingUnitsEqual`, `areStorefrontPackagingUnitsEqual`, `haveSameRawPackaging`, `isProductSameForStaffSync`, `isProductSameForStorefrontSync`, `isStaffCatalogEntryInSync`, `isStorefrontCatalogEntryInSync`).
+- Added optional `{ onlyProductIds?: Set<string> }` incremental scoping to `syncStaffCatalogDocuments()` and `syncStorefrontCatalogDocuments()`, plus `perfMonitor` metrics (`post_sale_staff_catalog_sync`, `post_sale_storefront_catalog_sync`).
+- Updated `ShopDataContext.tsx` to short-circuit `staffCatalog` sync when `(staffMembers.length === 0 || allowedUids.length === 0) && staffCatalog.length === 0`, skip mirror writes when field diffs show 0 changes, pass `onlyProductIds: changedProductIds` when only existing products updated, and debounce both mirror syncs by `650ms` off the checkout commit frame.
+
+#### P3 — Single-Mount Responsive History, Windowed DOM Pagination & Incremental Memos (`src/components/CompactSaleItemsList.tsx`, `src/pages/SalesPage.tsx`)
+- Exported `useIsDesktopViewport(mediaQuery)` in `CompactSaleItemsList.tsx` and used `useIsDesktopViewport('(min-width: 768px)')` in `SalesPage.tsx` so only **one** sales history DOM tree (Mobile compact expandable list **or** Desktop table) mounts at a time.
+- Windowed displayed rows via `SALES_HISTORY_PAGE_SIZE = 30` (`visibleHistorySales`, resetting on filter changes) with `"Show X more"` and `"Show all (N)"` controls. Filtering, `salesTotals` (`Daily`, `Monthly`, `Yearly`), edit, cancel, and `handleExportCustomerContactsCsv` continue operating on 100% of `sales` / `filteredSales`.
+- Added incremental ref-backed caches for `searchableItems`, `allowedUnitsByProductId`, and `historyProductOptions` so stock-only updates reuse `_searchIdx`, template/category mappings, and packaging arrays (`{ ...cached.item, currentStock: p.currentStock }`).
+
+#### P4 — Deferred Non-Critical Post-Sale Work (`src/contexts/ShopDataContext.tsx`, `src/pages/WebsiteOrdersPage.tsx`, `src/services/upsellCooccurrenceService.ts`)
+- **P4a (Targeted Website Order Item Listeners):** `ShopDataContext.tsx` now maintains live `/websiteOrders/{orderId}/items` listeners **only** for orders with `status === 'Pending Confirmation'` (retaining cached items for live views until header removal). `WebsiteOrdersPage.tsx` loads items on-demand via `fetchWebsiteOrderItems(activeShopId, order.id, order.items)` when expanding non-pending historical orders.
+- **P4b (Idle Catalog Cache & Stock-Only Intelligence Skip):** `saveCachedOwnerCatalog` debounce in `ShopDataContext.tsx` increased from `350ms` to `2000ms` scheduled inside `requestIdleCallback(..., { timeout: 1500 })`; `scheduleCatalogIntelligenceBuild` + `mapProductsToSearchable` now skip full rebuilds when only `currentStock` changed (`isProductSameForIntelligence`).
+- **P4c (Co-occurrence Skip When Handled Incrementally):** Added synchronous `recentlyIncrementalSaleIds` tracking and `isSaleHandledIncrementally(shopId, saleId)` export in `upsellCooccurrenceService.ts` so `ShopDataContext.tsx` skips the `80ms` full-history `syncCooccurrenceWithBackend` / `syncFeedbackWithBackend` cycle immediately after `enqueueSaleCooccurrenceUpdate` handles a new completed sale incrementally (while still running full rebuilds on edits/cancellations).
+
+#### P5 — Non-Blocking Snapshot Transitions (`src/contexts/ShopDataContext.tsx`)
+- Added `transitionOnUpdates: true` to `listenList` in `ShopDataContext.tsx` so post-initial-load `onSnapshot` deliveries for `sales`, `saleItems`, `stockMovements`, `inventoryBatches`, and `auditLogs` commit inside `React.startTransition(...)`, while `products` stays synchronous for accurate POS stock/cart validation.
+
+---
+
+### B. Measured Before vs. After Metrics (`getSalesSaveBreakdown()`, `B = 4` Active Batches/SKU)
+
+Measured via `src/services/salesPerformanceOptimization.test.ts` (`[P1_BENCHMARK_BEFORE_VS_AFTER]`):
+
+| Sale Size (`L = P`, `M = P`) | Legacy `queries` / `docsRead` / `docsWritten` | Optimized P1 `queries` / `docsRead` / `docsWritten` | Read Reduction | Cost / Profit & FIFO Allocations |
+|---|---|---|---|---|
+| **1-item sale** | `1` / `10` / `6` | `0` / `2` / `6` | **-80.0%** (`0` pre-queries) | Cost `285`, Profit `258` (**bit-identical**) |
+| **10-item sale** | `1` / `91` / `42` | `0` / `20` / `42` | **-78.0%** (`0` pre-queries) | Cost `2,850`, Profit `2,715` (**bit-identical**) |
+| **50-item sale** | `2` / `451` / `202` | `0` / `100` / `202` | **-77.8%** (`0` pre-queries) | Cost `14,250`, Profit `16,575` (**bit-identical**) |
+
+*(Legacy baseline includes `1` seller-lookup read when `recordedBy` is omitted + `P × B` pre-query batch reads + `P + (P × B)` transaction reads; optimized P1 uses `selectMinimalFifoBatchPrefix` + `expectedStockByProduct` + `hasMoreActiveBatchesByProduct` + `recordedBy`.)*
+
+---
+
+### C. Verification & Non-Negotiable Guarantees
+
+- **Build & Typecheck:**
+  - `npm run build` / `compile_applet`: passed.
+  - `npm run lint` (`tsc --noEmit`): passed with 0 errors.
+- **Automated Tests (`npx vitest run`): 20/20 test files passed (94/94 tests):**
+  - `src/services/salesPerformanceOptimization.test.ts` (7 tests): verified 1/10/50-item Before/After counts via `getSalesSaveBreakdown()`, **concurrent back-dated restock fallback** (`txAttempts: 2`, consumes back-dated cheaper batch), **concurrent prefix-depleting sale fallback** (`txAttempts: 2`, splits FIFO across remaining batches), unbatched fast path, P2 scoped mirror writes & 0-write no-op sync, and P4c `isSaleHandledIncrementally`.
+  - `src/components/salesPagePaginationUi.test.tsx` (2 tests): verified mobile single-tree mount (`<table>` absent) & desktop single-tree mount (`<table>` present), 30-row initial pagination window + `"Show 15 more"` / `"Show all (45)"`, uncut `Daily`/`Monthly`/`Yearly` totals across all 45 sales, and full-dataset WhatsApp CSV export (all 20 matching contacts beyond row 30).
+- **Guarantees Confirmed:**
+  - FIFO ordering (`purchaseDate ASC, createdAt ASC`), COGS, stock deductions, profit calculations, payment/audit history, and offline queues are unchanged.
+  - Concurrent purchases, back-dated restocks, and concurrent prefix-depleting sales safely trigger full-batch transaction fallback.
+  - `staffCatalog` and `storefrontCatalog` shapes, permissions, and `'Pending Confirmation'` website order item listeners are preserved.
+  - `firestore.rules`, authentication flows, and existing collection schemas were **not** modified.
+
+### D. Changed & Added Files
+- **Modified:** `src/utils/perfMonitor.ts`, `src/services/shopService.ts`, `src/services/staffService.ts`, `src/services/websiteOrderService.ts`, `src/services/upsellCooccurrenceService.ts`, `src/components/CompactSaleItemsList.tsx`, `src/pages/SalesPage.tsx`, `src/pages/WebsiteOrdersPage.tsx`, `src/contexts/ShopDataContext.tsx`, `SALES_PERFORMANCE_AUDIT.md`
+- **Added:** `src/services/salesPerformanceOptimization.test.ts`, `src/components/salesPagePaginationUi.test.tsx`
+

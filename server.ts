@@ -588,7 +588,8 @@ async function getPrimaryOwnerUidCached(): Promise<string | null> {
 async function authorizeOwnerUser(
   user: VerifiedFirebaseUser,
   token: string,
-  options?: { requireExistingAdminOrSetup?: boolean; mode?: 'setup' | 'signin' }
+  options?: { requireExistingAdminOrSetup?: boolean; mode?: 'setup' | 'signin' },
+  getDoc: (docPath: string, idToken?: string) => Promise<Record<string, unknown> | null> = firestoreGetDoc
 ): Promise<
   | { ok: true; shopId: string; isPrimaryOwner: boolean }
   | { ok: false; status: number; error: string }
@@ -610,7 +611,7 @@ async function authorizeOwnerUser(
     };
   }
 
-  const staffMap = await firestoreGetDoc(`staffAuthMap/${user.uid}`, token);
+  const staffMap = await getDoc(`staffAuthMap/${user.uid}`, token);
   if (staffMap) {
     return {
       ok: false,
@@ -619,9 +620,17 @@ async function authorizeOwnerUser(
     };
   }
 
-  const primaryOwnerUid = await getPrimaryOwnerUidCached();
-  if (primaryOwnerUid) {
-    if (primaryOwnerUid === user.uid) {
+  const primaryOwnerUid =
+    getDoc === firestoreGetDoc
+      ? await getPrimaryOwnerUidCached()
+      : (() => {
+          return getDoc('appState/ownerSetup', token).then((ownerSetup) =>
+            ownerSetup && ownerSetup.ownerUid ? String(ownerSetup.ownerUid) : null
+          );
+        })();
+  const resolvedPrimaryOwnerUid = await primaryOwnerUid;
+  if (resolvedPrimaryOwnerUid) {
+    if (resolvedPrimaryOwnerUid === user.uid) {
       if (options?.mode === 'setup') {
         return {
           ok: false,
@@ -629,20 +638,20 @@ async function authorizeOwnerUser(
           error: 'Initial Admin setup is already completed. Please sign in with your Owner email/username and password.',
         };
       }
-      return { ok: true, shopId: primaryOwnerUid, isPrimaryOwner: true };
+      return { ok: true, shopId: resolvedPrimaryOwnerUid, isPrimaryOwner: true };
     }
 
     // Check if this user is an active added Admin created by the shop Owner/Admin
-    const adminMap = await firestoreGetDoc(`adminAuthMap/${user.uid}`, token);
+    const adminMap = await getDoc(`adminAuthMap/${user.uid}`, token);
     if (
       adminMap &&
       adminMap.isActive === true &&
-      String(adminMap.shopId || '') === primaryOwnerUid &&
+      String(adminMap.shopId || '') === resolvedPrimaryOwnerUid &&
       typeof adminMap.adminMemberId === 'string' &&
       adminMap.adminMemberId
     ) {
-      const adminMember = await firestoreGetDoc(
-        `shops/${primaryOwnerUid}/adminMembers/${adminMap.adminMemberId}`,
+      const adminMember = await getDoc(
+        `shops/${resolvedPrimaryOwnerUid}/adminMembers/${adminMap.adminMemberId}`,
         token
       );
       if (
@@ -658,7 +667,7 @@ async function authorizeOwnerUser(
             error: 'Initial Admin setup is already completed. Please sign in on the Sign In screen.',
           };
         }
-        return { ok: true, shopId: primaryOwnerUid, isPrimaryOwner: false };
+        return { ok: true, shopId: resolvedPrimaryOwnerUid, isPrimaryOwner: false };
       }
       return {
         ok: false,
@@ -676,7 +685,7 @@ async function authorizeOwnerUser(
   }
 
   if (options?.requireExistingAdminOrSetup) {
-    const existingAdmin = await firestoreGetDoc(`admins/${user.uid}`, token);
+    const existingAdmin = await getDoc(`admins/${user.uid}`, token);
     if (!existingAdmin || existingAdmin.role !== 'owner') {
       return {
         ok: false,
@@ -1599,15 +1608,43 @@ export function createCaremartApp(overrides: Partial<ServerDependencies> = {}) {
     if (
       !payload ||
       typeof payload !== 'object' ||
-      (payload.type !== 'sale' && payload.type !== 'purchase' && payload.type !== 'expense')
+      (payload.type !== 'sale' &&
+        payload.type !== 'purchase' &&
+        payload.type !== 'expense' &&
+        payload.type !== 'low_inventory') ||
+      typeof payload.dedupeId !== 'string' ||
+      !payload.dedupeId.trim()
     ) {
       res.status(400).json({ error: 'Invalid Discord notification payload.' });
       return;
     }
 
+    if (payload.type === 'low_inventory') {
+      const items = (payload as { items?: unknown }).items;
+      const validItems =
+        Array.isArray(items) &&
+        items.length > 0 &&
+        items.length <= 200 &&
+        items.every(
+          (item) =>
+            Boolean(item) &&
+            typeof item === 'object' &&
+            typeof (item as { productName?: unknown }).productName === 'string' &&
+            ((item as { productName: string }).productName || '').trim().length > 0 &&
+            typeof (item as { currentStock?: unknown }).currentStock === 'number' &&
+            Number.isFinite((item as { currentStock: number }).currentStock) &&
+            typeof (item as { minStockLevel?: unknown }).minStockLevel === 'number' &&
+            Number.isFinite((item as { minStockLevel: number }).minStockLevel)
+        );
+      if (!validItems) {
+        res.status(400).json({ error: 'Invalid low-inventory notification payload.' });
+        return;
+      }
+    }
+
     let user: VerifiedFirebaseUser;
     try {
-      user = await verifyFirebaseIdToken(token);
+      user = await verifyIdTokenDep(token);
     } catch (err) {
       const message = err instanceof Error ? err.message : 'Invalid or expired authentication token.';
       console.warn(`[Discord] Auth verification failed (${payload.type}:${payload.dedupeId || 'unknown'}): ${message}`);
@@ -1618,14 +1655,19 @@ export function createCaremartApp(overrides: Partial<ServerDependencies> = {}) {
     try {
       let resolvedShopId = '';
 
-      const ownerCheck = await authorizeOwnerUser(user, token, {
-        requireExistingAdminOrSetup: true,
-      });
+      const ownerCheck = await authorizeOwnerUser(
+        user,
+        token,
+        {
+          requireExistingAdminOrSetup: true,
+        },
+        deps.firestoreGetDoc
+      );
 
       if (ownerCheck.ok) {
         resolvedShopId = ownerCheck.shopId;
       } else if (payload.type === 'sale' && user.provider === 'password') {
-        const authMap = await firestoreGetDoc(`staffAuthMap/${user.uid}`, token);
+        const authMap = await deps.firestoreGetDoc(`staffAuthMap/${user.uid}`, token);
         const shopId = String(authMap?.shopId || '');
         const staffId = String(authMap?.staffId || '');
         if (!authMap || authMap.isActive !== true || !shopId || !staffId) {
@@ -1633,7 +1675,7 @@ export function createCaremartApp(overrides: Partial<ServerDependencies> = {}) {
           res.status(403).json({ error: 'Staff account is inactive or unauthorized.' });
           return;
         }
-        const staff = await firestoreGetDoc(`shops/${shopId}/staff/${staffId}`, token);
+        const staff = await deps.firestoreGetDoc(`shops/${shopId}/staff/${staffId}`, token);
         const permissions = (staff?.permissions || {}) as { canAddSales?: boolean };
         if (
           !staff ||

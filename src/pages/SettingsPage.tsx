@@ -902,7 +902,7 @@ export function SettingsPage() {
                 Discord Notifications
               </h2>
               <p className="text-[11px] sm:text-xs text-[var(--cm-text-muted)]">
-                Automatic background alerts for Sales, Purchases, and Expenses.
+                Automatic background alerts for Sales, Purchases, Expenses, and Low Inventory.
               </p>
             </div>
           </div>

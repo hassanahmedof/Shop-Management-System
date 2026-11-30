@@ -42,6 +42,10 @@ import {
   isSaleHandledIncrementally,
   syncCooccurrenceWithBackend,
 } from '../services/upsellCooccurrenceService';
+import {
+  flushPendingLowInventoryNotifications,
+  scheduleLowInventoryEvaluation,
+} from '../services/lowInventoryNotificationService';
 import { syncFeedbackWithBackend } from '../services/upsellFeedbackService';
 import type {
   AdminMember,
@@ -1419,6 +1423,19 @@ function isStorefrontCatalogEntryInSync(
       mapStaffCatalogToSearchable(staffCatalog.filter((c) => c.isActive))
     );
   }, [shopId, sessionRole, liveListenersSettled, products, categories, productTemplates, staffCatalog]);
+
+  // Background non-blocking low-inventory Discord monitor (Owner only, zero extra Firestore reads)
+  useEffect(() => {
+    if (sessionRole !== 'owner' || !shopId || !liveListenersSettled) return;
+    scheduleLowInventoryEvaluation(shopId, products, suppliers);
+  }, [sessionRole, shopId, liveListenersSettled, products, suppliers]);
+
+  useEffect(() => {
+    if (sessionRole !== 'owner' || !shopId) return;
+    return () => {
+      flushPendingLowInventoryNotifications(shopId);
+    };
+  }, [sessionRole, shopId]);
 
   // Independent per-collection memoization preserves referential identity across pages
   // (e.g. recording a sale updates `sales`/`products` without re-sorting categories/brands/templates)

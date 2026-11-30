@@ -48,7 +48,34 @@ export interface DiscordExpenseNotificationPayload {
   notes?: string;
 }
 
+export interface DiscordLowInventoryItem {
+  productId: string;
+  productName: string;
+  brandName?: string;
+  sku?: string;
+  currentStock: number;
+  minStockLevel: number;
+  maxStockLevel?: number;
+  unit: string;
+  suggestedOrderQty?: number;
+  supplierId?: string;
+  supplierName: string;
+  supplierPhone?: string;
+  supplierEmail?: string;
+  supplierAddress?: string;
+  replenishmentMessage: string;
+}
+
+export interface DiscordLowInventoryNotificationPayload {
+  type: 'low_inventory';
+  dedupeId: string;
+  triggeredAt: string;
+  totalAffectedCount?: number;
+  items: DiscordLowInventoryItem[];
+}
+
 export type DiscordTransactionNotificationPayload =
   | DiscordSaleNotificationPayload
   | DiscordPurchaseNotificationPayload
-  | DiscordExpenseNotificationPayload;
+  | DiscordExpenseNotificationPayload
+  | DiscordLowInventoryNotificationPayload;

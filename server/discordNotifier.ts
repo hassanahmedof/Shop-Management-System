@@ -3,6 +3,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import type {
   DiscordExpenseNotificationPayload,
+  DiscordLowInventoryItem,
+  DiscordLowInventoryNotificationPayload,
   DiscordNotificationItem,
   DiscordPurchaseNotificationPayload,
   DiscordSaleNotificationPayload,
@@ -618,9 +620,220 @@ export function buildExpenseEmbed(payload: DiscordExpenseNotificationPayload) {
   };
 }
 
-async function postEmbedToDiscordWebhook(
+function sanitizeInlineCodeText(val: string | undefined | null, maxLen = 220): string {
+  return cleanText(val, maxLen).replace(/`+/g, "'").replace(/\n+/g, ' ');
+}
+
+function formatIsoTimestampKarachi(rawIso?: string): string {
+  const dt = rawIso ? new Date(rawIso) : new Date();
+  if (Number.isNaN(dt.getTime())) return '—';
+  try {
+    const parts = new Intl.DateTimeFormat('en-GB', {
+      timeZone: 'Asia/Karachi',
+      day: '2-digit',
+      month: '2-digit',
+      year: 'numeric',
+      hour: '2-digit',
+      minute: '2-digit',
+      hour12: false,
+    }).formatToParts(dt);
+    const get = (type: string) => parts.find((p) => p.type === type)?.value || '00';
+    return `${get('day')}-${get('month')}-${get('year')} ${get('hour')}:${get('minute')}`;
+  } catch {
+    return dt.toISOString();
+  }
+}
+
+function countEmbedCharacters(embed: {
+  title?: string;
+  description?: string;
+  footer?: { text?: string };
+  fields?: Array<{ name: string; value: string }>;
+}): number {
+  let total = (embed.title || '').length + (embed.description || '').length + (embed.footer?.text || '').length;
+  if (Array.isArray(embed.fields)) {
+    for (const f of embed.fields) {
+      total += (f.name || '').length + (f.value || '').length;
+    }
+  }
+  return total;
+}
+
+function formatLowInventoryItemBlock(item: DiscordLowInventoryItem, index: number): string {
+  const name = cleanText(item.productName || 'Product', 80) || 'Product';
+  const brand = cleanText(item.brandName, 50);
+  const sku = cleanText(item.sku, 50);
+  const unit = cleanText(item.unit || 'Unit', 20) || 'Unit';
+  const currentStock = Number.isFinite(item.currentStock) ? item.currentStock : 0;
+  const minStockLevel = Number.isFinite(item.minStockLevel) ? item.minStockLevel : 0;
+
+  const metaParts: string[] = [];
+  if (brand) metaParts.push(`Brand: ${brand}`);
+  if (sku) metaParts.push(`SKU: ${sku}`);
+  const metaText = metaParts.length > 0 ? ` (${metaParts.join(' · ')})` : '';
+
+  const statusTag = currentStock <= 0 ? 'OUT OF STOCK' : 'LOW STOCK';
+  const lines: string[] = [
+    `**${index + 1}. ${name}**${metaText}`,
+    `• Stock: **${formatQty(currentStock)} ${unit}** (Min: ${formatQty(minStockLevel)} ${unit}) — **${statusTag}**`,
+  ];
+
+  if (
+    typeof item.suggestedOrderQty === 'number' &&
+    Number.isFinite(item.suggestedOrderQty) &&
+    item.suggestedOrderQty > 0
+  ) {
+    const targetSuffix =
+      typeof item.maxStockLevel === 'number' &&
+      Number.isFinite(item.maxStockLevel) &&
+      item.maxStockLevel > minStockLevel
+        ? ` (Target: ${formatQty(item.maxStockLevel)} ${unit})`
+        : '';
+    lines.push(`• Suggested Order: **${formatQty(item.suggestedOrderQty)} ${unit}**${targetSuffix}`);
+  }
+
+  const supplierName = cleanText(item.supplierName, 70) || 'Unassigned Supplier';
+  const contactParts: string[] = [];
+  const phone = cleanText(item.supplierPhone, 30);
+  const email = cleanText(item.supplierEmail, 60);
+  const address = cleanText(item.supplierAddress, 70);
+  if (phone) contactParts.push(`Phone: ${phone}`);
+  if (email) contactParts.push(`Email: ${email}`);
+  if (address) contactParts.push(`Address: ${address}`);
+  const contactSuffix = contactParts.length > 0 ? ` · ${contactParts.join(' · ')}` : ' · No contact saved';
+  lines.push(`• Supplier: **${supplierName}**${contactSuffix}`);
+
+  const copyMsg = sanitizeInlineCodeText(item.replenishmentMessage, 230);
+  if (copyMsg) {
+    lines.push(`• Message: \`${copyMsg}\``);
+  }
+
+  return lines.join('\n');
+}
+
+export function buildLowInventoryEmbeds(
+  payload: DiscordLowInventoryNotificationPayload
+): Array<Record<string, unknown>> {
+  const safeItems = Array.isArray(payload.items) ? payload.items : [];
+  const totalAffected = Math.max(
+    safeItems.length,
+    typeof payload.totalAffectedCount === 'number' && Number.isFinite(payload.totalAffectedCount)
+      ? Math.floor(payload.totalAffectedCount)
+      : safeItems.length
+  );
+  const outOfStockCount = safeItems.filter((i) => Number(i.currentStock) <= 0).length;
+  const hasCriticalZero = outOfStockCount > 0;
+  const color = hasCriticalZero ? 0xef4444 : 0xf59e0b;
+  const timestamp = payload.triggeredAt || new Date().toISOString();
+  const formattedTime = formatIsoTimestampKarachi(timestamp);
+
+  const summaryFields: Array<{ name: string; value: string; inline?: boolean }> = [
+    { name: 'Affected Products', value: `**${totalAffected}**`, inline: true },
+    { name: 'Out of Stock', value: `**${outOfStockCount}**`, inline: true },
+    { name: 'Checked At', value: formattedTime, inline: true },
+  ];
+
+  const firstTitle =
+    safeItems.length === 1
+      ? cleanText(`Low Inventory Alert • ${safeItems[0].productName}`, 250)
+      : cleanText(`Low Inventory Alert • ${totalAffected} Products Need Restock`, 250);
+  const footerText = 'CareMart Shop Manager • Low Inventory Alert';
+
+  const MAX_EMBEDS = 10;
+  const MAX_DESC_PER_EMBED = 3400;
+  const MAX_TOTAL_CHARS = 5400; // Safe margin below Discord's 6000-character embed limit
+
+  const blocks = safeItems.map((item, idx) => formatLowInventoryItemBlock(item, idx));
+
+  const embeds: Array<{
+    title: string;
+    description: string;
+    color: number;
+    fields?: Array<{ name: string; value: string; inline?: boolean }>;
+    footer?: { text: string };
+    timestamp?: string;
+  }> = [];
+
+  let totalCharsUsed = 0;
+  let itemCursor = 0;
+
+  while (itemCursor < blocks.length && embeds.length < MAX_EMBEDS) {
+    const isFirst = embeds.length === 0;
+    const title = isFirst
+      ? firstTitle
+      : cleanText(`Low Inventory Alert (Continued ${embeds.length + 1})`, 250);
+    const fields = isFirst ? summaryFields : undefined;
+    const footer = isFirst ? { text: footerText } : undefined;
+    const fixedOverhead = countEmbedCharacters({ title, description: '', fields, footer });
+
+    if (totalCharsUsed + fixedOverhead + 120 > MAX_TOTAL_CHARS) {
+      break;
+    }
+
+    const remainingGlobalBudget = MAX_TOTAL_CHARS - totalCharsUsed - fixedOverhead - 110;
+    const maxDescHere = Math.min(MAX_DESC_PER_EMBED, remainingGlobalBudget);
+    if (maxDescHere <= 0) break;
+
+    let desc = '';
+    while (itemCursor < blocks.length) {
+      const block = blocks[itemCursor];
+      const separator = desc ? '\n\n' : '';
+      const candidate = `${desc}${separator}${block}`;
+      if (candidate.length > maxDescHere) {
+        if (!desc) {
+          // Single block exceeded maxDescHere; truncate cleanly so we always make progress
+          desc = cleanText(block, maxDescHere);
+          itemCursor += 1;
+        }
+        break;
+      }
+      desc = candidate;
+      itemCursor += 1;
+    }
+
+    if (!desc) break;
+
+    const embed = {
+      title,
+      description: desc,
+      color,
+      ...(fields ? { fields } : {}),
+      ...(footer ? { footer } : {}),
+      ...(isFirst ? { timestamp } : {}),
+    };
+    embeds.push(embed);
+    totalCharsUsed += countEmbedCharacters(embed);
+  }
+
+  const omittedCount = Math.max(0, totalAffected - itemCursor);
+  if (omittedCount > 0 && embeds.length > 0) {
+    const lastEmbed = embeds[embeds.length - 1];
+    const overflowNotice = `\n\n*...and ${omittedCount} more low-stock product${omittedCount === 1 ? '' : 's'}. Review Inventory in CareMart for the full list.*`;
+    if (
+      lastEmbed.description.length + overflowNotice.length <= 4096 &&
+      totalCharsUsed + overflowNotice.length <= 5900
+    ) {
+      lastEmbed.description = `${lastEmbed.description}${overflowNotice}`;
+    }
+  }
+
+  if (embeds.length === 0) {
+    embeds.push({
+      title: firstTitle,
+      description: 'Low stock detected, but no product details were supplied.',
+      color,
+      fields: summaryFields,
+      footer: { text: footerText },
+      timestamp,
+    });
+  }
+
+  return embeds;
+}
+
+async function postEmbedsToDiscordWebhook(
   webhookUrl: string,
-  embed: Record<string, unknown>,
+  embeds: Array<Record<string, unknown>>,
   logContext: string
 ): Promise<DiscordNotifyResult> {
   try {
@@ -629,7 +842,7 @@ async function postEmbedToDiscordWebhook(
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
         username: 'CareMart Shop Manager',
-        embeds: [embed],
+        embeds: embeds.slice(0, 10),
         allowed_mentions: { parse: [] },
       }),
       signal: AbortSignal.timeout(DISCORD_REQUEST_TIMEOUT_MS),
@@ -704,7 +917,7 @@ export async function sendDiscordTestNotification(
   const embed = {
     title: 'CareMart Discord Test Alert',
     description:
-      'Discord webhook delivery is verified and active for automatic Sales, Purchases, and Expenses notifications.',
+      'Discord webhook delivery is verified and active for automatic Sales, Purchases, Expenses, and Low Inventory notifications.',
     color: 0x10b981,
     fields: [
       { name: 'Status', value: 'Connected', inline: true },
@@ -720,7 +933,7 @@ export async function sendDiscordTestNotification(
     timestamp: new Date().toISOString(),
   };
 
-  return postEmbedToDiscordWebhook(parsed.url, embed, `test:${shopId}`);
+  return postEmbedsToDiscordWebhook(parsed.url, [embed], `test:${shopId}`);
 }
 
 export async function sendDiscordTransactionNotification(
@@ -756,6 +969,20 @@ export async function sendDiscordTransactionNotification(
     };
   }
 
+  if (
+    payload.type === 'low_inventory' &&
+    (!Array.isArray(payload.items) || payload.items.length === 0)
+  ) {
+    return {
+      sent: false,
+      skipped: false,
+      retryable: false,
+      code: 'INVALID_PAYLOAD',
+      reason: 'Missing low-inventory items.',
+      error: 'Missing low-inventory items.',
+    };
+  }
+
   const now = Date.now();
   pruneDedupeCache(now);
   const dedupeKey = `${shopId}:${payload.type}:${dedupeRaw}`;
@@ -769,17 +996,23 @@ export async function sendDiscordTransactionNotification(
   }
   inFlightKeys.add(dedupeKey);
 
-  let embed: Record<string, unknown>;
+  let embeds: Array<Record<string, unknown>>;
   if (payload.type === 'sale') {
-    embed = buildSaleEmbed(payload);
+    embeds = [buildSaleEmbed(payload)];
   } else if (payload.type === 'purchase') {
-    embed = buildPurchaseEmbed(payload);
+    embeds = [buildPurchaseEmbed(payload)];
+  } else if (payload.type === 'low_inventory') {
+    embeds = buildLowInventoryEmbeds(payload);
   } else {
-    embed = buildExpenseEmbed(payload);
+    embeds = [buildExpenseEmbed(payload)];
   }
 
   try {
-    const result = await postEmbedToDiscordWebhook(parsed.url, embed, `${payload.type}:${dedupeRaw}`);
+    const result = await postEmbedsToDiscordWebhook(
+      parsed.url,
+      embeds,
+      `${payload.type}:${dedupeRaw}`
+    );
     if (result.sent) {
       notifiedKeys.set(dedupeKey, Date.now() + DEDUPE_TTL_MS);
     }

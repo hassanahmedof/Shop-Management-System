@@ -2866,7 +2866,7 @@ export const DEFAULT_PRODUCT_TEMPLATES: DefaultProductTemplateDef[] = [
   {
     id: 'tpl_tapal_danedar_430g',
     name: 'Tapal Danedar Black Tea Pouch (430g)',
-    categoryId: 'cat_cold_drinks',
+    categoryId: 'cat_tea_coffee',
     brandId: 'brand_tapal',
     variant: '430g Family Pouch',
     originType: 'local',
@@ -2878,7 +2878,7 @@ export const DEFAULT_PRODUCT_TEMPLATES: DefaultProductTemplateDef[] = [
   {
     id: 'tpl_lipton_yellow_450g',
     name: 'Lipton Yellow Label Tea Pouch (450g)',
-    categoryId: 'cat_cold_drinks',
+    categoryId: 'cat_tea_coffee',
     brandId: 'brand_lipton',
     variant: '450g Pouch',
     originType: 'local',
@@ -3014,7 +3014,7 @@ export const DEFAULT_PRODUCT_TEMPLATES: DefaultProductTemplateDef[] = [
   {
     id: 'tpl_olpers_milk_1l',
     name: "Olper's Full Cream Milk (1 Litre)",
-    categoryId: 'cat_water_juices',
+    categoryId: 'cat_dairy_milk',
     brandId: 'brand_olpers',
     variant: '1L UHT Pack · Carton of 12',
     originType: 'local',
@@ -3029,7 +3029,7 @@ export const DEFAULT_PRODUCT_TEMPLATES: DefaultProductTemplateDef[] = [
   {
     id: 'tpl_milkpak_250ml',
     name: 'Nestlé Milkpak UHT Milk (250ml)',
-    categoryId: 'cat_water_juices',
+    categoryId: 'cat_dairy_milk',
     brandId: 'brand_milkpak',
     variant: '250ml Tea Pack · Carton of 27',
     originType: 'local',
@@ -3051,7 +3051,7 @@ export const DEFAULT_PRODUCT_TEMPLATES: DefaultProductTemplateDef[] = [
   {
     id: 'tpl_milo_180ml',
     name: 'Nestlé Milo Active-Go Chocolate Milk (180ml)',
-    categoryId: 'cat_water_juices',
+    categoryId: 'cat_dairy_milk',
     brandId: 'brand_milo',
     variant: '180ml Ready-to-Drink · Carton of 24',
     originType: 'local',
@@ -3250,12 +3250,12 @@ export const DEFAULT_PRODUCT_TEMPLATES: DefaultProductTemplateDef[] = [
   },
 
   // =========================================================================
-  // 11. OTHER PRODUCTS & GROCERY STAPLES (cat_other)
+  // 11. GROCERY STAPLES, OILS, CONDIMENTS & BATTERIES
   // =========================================================================
   {
     id: 'tpl_national_salt_800g',
     name: 'National Iodized Refined Salt (800g)',
-    categoryId: 'cat_other',
+    categoryId: 'cat_spices_condiments',
     brandId: 'brand_national',
     variant: '800g Pouch · Bale of 20',
     originType: 'local',
@@ -3277,7 +3277,7 @@ export const DEFAULT_PRODUCT_TEMPLATES: DefaultProductTemplateDef[] = [
   {
     id: 'tpl_shan_biryani_masala_50g',
     name: 'Shan Bombay Biryani Recipe Mix (50g)',
-    categoryId: 'cat_other',
+    categoryId: 'cat_spices_condiments',
     brandId: 'brand_shan',
     variant: '50g Box · Outer of 12',
     originType: 'local',
@@ -3292,7 +3292,7 @@ export const DEFAULT_PRODUCT_TEMPLATES: DefaultProductTemplateDef[] = [
   {
     id: 'tpl_knorr_noodles_4pack',
     name: 'Knorr Chatpatta Instant Noodles (4-Pack Family)',
-    categoryId: 'cat_other',
+    categoryId: 'cat_grocery_staples',
     brandId: 'brand_knorr',
     variant: 'Chatpatta · 4-Pack Bundle',
     originType: 'local',
@@ -3306,7 +3306,7 @@ export const DEFAULT_PRODUCT_TEMPLATES: DefaultProductTemplateDef[] = [
   {
     id: 'tpl_dalda_oil_1l',
     name: 'Dalda Cooking Oil Pouch (1 Litre)',
-    categoryId: 'cat_other',
+    categoryId: 'cat_cooking_oil_ghee',
     brandId: 'brand_dalda',
     variant: '1L Stand-Up Pouch · Carton of 12',
     originType: 'local',
@@ -3321,7 +3321,7 @@ export const DEFAULT_PRODUCT_TEMPLATES: DefaultProductTemplateDef[] = [
   {
     id: 'tpl_rafhan_custard_300g',
     name: 'Rafhan Vanilla Custard Powder (300g)',
-    categoryId: 'cat_other',
+    categoryId: 'cat_grocery_staples',
     brandId: 'brand_rafhan',
     variant: '300g Box',
     originType: 'local',
@@ -3333,7 +3333,7 @@ export const DEFAULT_PRODUCT_TEMPLATES: DefaultProductTemplateDef[] = [
   {
     id: 'tpl_mitchells_ketchup_800g',
     name: "Mitchell's Tomato Ketchup Stand-Up Pouch (800g)",
-    categoryId: 'cat_other',
+    categoryId: 'cat_spices_condiments',
     brandId: 'brand_mitchells',
     variant: '800g Pouch',
     originType: 'local',
@@ -3345,7 +3345,7 @@ export const DEFAULT_PRODUCT_TEMPLATES: DefaultProductTemplateDef[] = [
   {
     id: 'tpl_energizer_aa_2pack',
     name: 'Energizer Max AA Alkaline Batteries (2-Pack)',
-    categoryId: 'cat_other',
+    categoryId: 'cat_batteries',
     brandId: 'brand_energizer',
     variant: 'AA Size · Blister of 2',
     originType: 'imported',
@@ -3355,7 +3355,7 @@ export const DEFAULT_PRODUCT_TEMPLATES: DefaultProductTemplateDef[] = [
   {
     id: 'tpl_duracell_aaa_2pack',
     name: 'Duracell CopperTop AAA Batteries (2-Pack)',
-    categoryId: 'cat_other',
+    categoryId: 'cat_batteries',
     brandId: 'brand_duracell',
     variant: 'AAA Size · Blister of 2',
     originType: 'imported',
@@ -5597,6 +5597,91 @@ export const DEFAULT_PRODUCT_TEMPLATES: DefaultProductTemplateDef[] = [
     searchKeywords: ['butterfly', 'xl', 'sanitary', '16'],
   },
   {
+    id: 'tpl_nofea_maxi_thick_long_9',
+    name: 'Nofea Regular Maxi Thick Long Sanitary Pads (9s)',
+    categoryId: 'cat_hygiene',
+    brandId: 'brand_nofea',
+    variant: 'Regular Maxi Thick Long · 9 Pads',
+    originType: 'local',
+    baseUnit: 'Packet',
+    defaultSaleUnit: 'Packet',
+    bottleSize: '9 Pcs',
+    suggestedSalePrice: 220,
+    priceSource: `${PK_REF} (~Rs. 210–230)`,
+    priceUpdatedAt: PK_REF_YEAR,
+    trackExpiry: true,
+    storageLocation: 'Hygiene Aisle',
+    searchKeywords: ['nofea', 'sanitary', 'pads', 'maxi thick', 'long', '9'],
+  },
+  {
+    id: 'tpl_nofea_maxi_thick_xl_8',
+    name: 'Nofea Regular Maxi Thick Extra Long Sanitary Pads (8s)',
+    categoryId: 'cat_hygiene',
+    brandId: 'brand_nofea',
+    variant: 'Regular Maxi Thick Extra Long · 8 Pads',
+    originType: 'local',
+    baseUnit: 'Packet',
+    defaultSaleUnit: 'Packet',
+    bottleSize: '8 Pcs',
+    suggestedSalePrice: 230,
+    priceSource: `${PK_REF} (~Rs. 220–240)`,
+    priceUpdatedAt: PK_REF_YEAR,
+    trackExpiry: true,
+    storageLocation: 'Hygiene Aisle',
+    searchKeywords: ['nofea', 'sanitary', 'pads', 'maxi thick', 'extra long', '8'],
+  },
+  {
+    id: 'tpl_nofea_ultra_thin_xl_7',
+    name: 'Nofea Regular Ultra Thin Extra Long Sanitary Pads (7s)',
+    categoryId: 'cat_hygiene',
+    brandId: 'brand_nofea',
+    variant: 'Regular Ultra Thin Extra Long · 7 Pads',
+    originType: 'local',
+    baseUnit: 'Packet',
+    defaultSaleUnit: 'Packet',
+    bottleSize: '7 Pcs',
+    suggestedSalePrice: 250,
+    priceSource: `${PK_REF} (~Rs. 240–265)`,
+    priceUpdatedAt: PK_REF_YEAR,
+    trackExpiry: true,
+    storageLocation: 'Hygiene Aisle',
+    searchKeywords: ['nofea', 'sanitary', 'pads', 'ultra thin', 'extra long', '7'],
+  },
+  {
+    id: 'tpl_nofea_maxi_thick_16',
+    name: 'Nofea Maxi Thick Sanitary Pads Value Pack (16s)',
+    categoryId: 'cat_hygiene',
+    brandId: 'brand_nofea',
+    variant: 'Maxi Thick Value Pack · 16 Pads',
+    originType: 'local',
+    baseUnit: 'Packet',
+    defaultSaleUnit: 'Packet',
+    bottleSize: '16 Pcs',
+    suggestedSalePrice: 390,
+    priceSource: `${PK_REF} (~Rs. 375–410)`,
+    priceUpdatedAt: PK_REF_YEAR,
+    trackExpiry: true,
+    storageLocation: 'Hygiene Aisle',
+    searchKeywords: ['nofea', 'sanitary', 'pads', 'maxi thick', '16'],
+  },
+  {
+    id: 'tpl_nofea_maxi_thick_26',
+    name: 'Nofea Maxi Thick Sanitary Pads Economy Pack (26s)',
+    categoryId: 'cat_hygiene',
+    brandId: 'brand_nofea',
+    variant: 'Maxi Thick Economy Pack · 26 Pads',
+    originType: 'local',
+    baseUnit: 'Packet',
+    defaultSaleUnit: 'Packet',
+    bottleSize: '26 Pcs',
+    suggestedSalePrice: 590,
+    priceSource: `${PK_REF} (~Rs. 560–620)`,
+    priceUpdatedAt: PK_REF_YEAR,
+    trackExpiry: true,
+    storageLocation: 'Hygiene Aisle',
+    searchKeywords: ['nofea', 'sanitary', 'pads', 'maxi thick', '26'],
+  },
+  {
     id: 'tpl_whisper_ultra_12',
     name: 'Whisper Ultra Clean Sanitary Pads XL (12s)',
     categoryId: 'cat_hygiene',
@@ -5916,7 +6001,7 @@ export const DEFAULT_PRODUCT_TEMPLATES: DefaultProductTemplateDef[] = [
   {
     id: 'tpl_tapal_danedar_170g',
     name: 'Tapal Danedar Black Tea Pouch (170g)',
-    categoryId: 'cat_cold_drinks',
+    categoryId: 'cat_tea_coffee',
     brandId: 'brand_tapal',
     variant: '170g Economy Pouch',
     originType: 'local',
@@ -5929,7 +6014,7 @@ export const DEFAULT_PRODUCT_TEMPLATES: DefaultProductTemplateDef[] = [
   {
     id: 'tpl_tapal_danedar_900g',
     name: 'Tapal Danedar Black Tea Family Pack (900g)',
-    categoryId: 'cat_cold_drinks',
+    categoryId: 'cat_tea_coffee',
     brandId: 'brand_tapal',
     variant: '900g Family Pouch',
     originType: 'local',
@@ -5942,7 +6027,7 @@ export const DEFAULT_PRODUCT_TEMPLATES: DefaultProductTemplateDef[] = [
   {
     id: 'tpl_tapal_danedar_bags_100',
     name: 'Tapal Danedar Enveloped Tea Bags (100 Pcs)',
-    categoryId: 'cat_cold_drinks',
+    categoryId: 'cat_tea_coffee',
     brandId: 'brand_tapal',
     variant: '100 Tea Bags Box',
     originType: 'local',
@@ -5955,7 +6040,7 @@ export const DEFAULT_PRODUCT_TEMPLATES: DefaultProductTemplateDef[] = [
   {
     id: 'tpl_tapal_familymix_430g',
     name: 'Tapal Family Mixture Tea Pouch (430g)',
-    categoryId: 'cat_cold_drinks',
+    categoryId: 'cat_tea_coffee',
     brandId: 'brand_tapal',
     variant: '430g Pouch',
     originType: 'local',
@@ -5968,7 +6053,7 @@ export const DEFAULT_PRODUCT_TEMPLATES: DefaultProductTemplateDef[] = [
   {
     id: 'tpl_tapal_greentea_30',
     name: 'Tapal Jasmine / Lemon Green Tea Bags (30 Pcs)',
-    categoryId: 'cat_cold_drinks',
+    categoryId: 'cat_tea_coffee',
     brandId: 'brand_tapal',
     variant: 'Jasmine / Lemon · 30 Bags',
     originType: 'local',
@@ -5981,7 +6066,7 @@ export const DEFAULT_PRODUCT_TEMPLATES: DefaultProductTemplateDef[] = [
   {
     id: 'tpl_lipton_yellow_170g',
     name: 'Lipton Yellow Label Tea Pouch (170g)',
-    categoryId: 'cat_cold_drinks',
+    categoryId: 'cat_tea_coffee',
     brandId: 'brand_lipton',
     variant: '170g Pouch',
     originType: 'local',
@@ -5994,7 +6079,7 @@ export const DEFAULT_PRODUCT_TEMPLATES: DefaultProductTemplateDef[] = [
   {
     id: 'tpl_lipton_yellow_900g',
     name: 'Lipton Yellow Label Family Pack (900g)',
-    categoryId: 'cat_cold_drinks',
+    categoryId: 'cat_tea_coffee',
     brandId: 'brand_lipton',
     variant: '900g Family Pouch',
     originType: 'local',
@@ -6007,7 +6092,7 @@ export const DEFAULT_PRODUCT_TEMPLATES: DefaultProductTemplateDef[] = [
   {
     id: 'tpl_lipton_bags_100',
     name: 'Lipton Yellow Label Tea Bags (100 Pcs Box)',
-    categoryId: 'cat_cold_drinks',
+    categoryId: 'cat_tea_coffee',
     brandId: 'brand_lipton',
     variant: '100 Enveloped Tea Bags',
     originType: 'local',
@@ -6020,7 +6105,7 @@ export const DEFAULT_PRODUCT_TEMPLATES: DefaultProductTemplateDef[] = [
   {
     id: 'tpl_lipton_greentea_25',
     name: 'Lipton Clear Green Tea Pure / Mint Bags (25 Pcs)',
-    categoryId: 'cat_cold_drinks',
+    categoryId: 'cat_tea_coffee',
     brandId: 'brand_lipton',
     variant: 'Mint / Pure Light · 25 Bags',
     originType: 'local',
@@ -6033,7 +6118,7 @@ export const DEFAULT_PRODUCT_TEMPLATES: DefaultProductTemplateDef[] = [
   {
     id: 'tpl_brookebond_supreme_190g',
     name: 'Brooke Bond Supreme Danedar Tea (190g)',
-    categoryId: 'cat_cold_drinks',
+    categoryId: 'cat_tea_coffee',
     brandId: 'brand_brookebond',
     variant: '190g Pouch',
     originType: 'local',
@@ -6046,7 +6131,7 @@ export const DEFAULT_PRODUCT_TEMPLATES: DefaultProductTemplateDef[] = [
   {
     id: 'tpl_brookebond_supreme_430g',
     name: 'Brooke Bond Supreme Danedar Tea (430g)',
-    categoryId: 'cat_cold_drinks',
+    categoryId: 'cat_tea_coffee',
     brandId: 'brand_brookebond',
     variant: '430g Family Pouch',
     originType: 'local',
@@ -6059,7 +6144,7 @@ export const DEFAULT_PRODUCT_TEMPLATES: DefaultProductTemplateDef[] = [
   {
     id: 'tpl_brookebond_supreme_900g',
     name: 'Brooke Bond Supreme Danedar Tea (900g)',
-    categoryId: 'cat_cold_drinks',
+    categoryId: 'cat_tea_coffee',
     brandId: 'brand_brookebond',
     variant: '900g Jumbo Pouch',
     originType: 'local',
@@ -6072,7 +6157,7 @@ export const DEFAULT_PRODUCT_TEMPLATES: DefaultProductTemplateDef[] = [
   {
     id: 'tpl_brookebond_redlabel_430g',
     name: 'Brooke Bond Red Label Tea Pouch (430g)',
-    categoryId: 'cat_cold_drinks',
+    categoryId: 'cat_tea_coffee',
     brandId: 'brand_brookebond',
     variant: 'Red Label · 430g Pouch',
     originType: 'local',
@@ -6085,7 +6170,7 @@ export const DEFAULT_PRODUCT_TEMPLATES: DefaultProductTemplateDef[] = [
   {
     id: 'tpl_brookebond_taaza_170g',
     name: 'Brooke Bond Taaza Black Tea Pouch (170g)',
-    categoryId: 'cat_cold_drinks',
+    categoryId: 'cat_tea_coffee',
     brandId: 'brand_brookebond',
     variant: 'Taaza · 170g Pouch',
     originType: 'local',
@@ -6098,7 +6183,7 @@ export const DEFAULT_PRODUCT_TEMPLATES: DefaultProductTemplateDef[] = [
   {
     id: 'tpl_vitaltea_170g',
     name: 'Vital Tea Danedar Black Tea Pouch (170g)',
-    categoryId: 'cat_cold_drinks',
+    categoryId: 'cat_tea_coffee',
     brandId: 'brand_vitaltea',
     variant: '170g Pouch',
     originType: 'local',
@@ -6111,7 +6196,7 @@ export const DEFAULT_PRODUCT_TEMPLATES: DefaultProductTemplateDef[] = [
   {
     id: 'tpl_vitaltea_430g',
     name: 'Vital Tea Loose Leaf Pouch (430g)',
-    categoryId: 'cat_cold_drinks',
+    categoryId: 'cat_tea_coffee',
     brandId: 'brand_vitaltea',
     variant: '430g Pouch / 425g Jar',
     originType: 'local',
@@ -6124,7 +6209,7 @@ export const DEFAULT_PRODUCT_TEMPLATES: DefaultProductTemplateDef[] = [
   {
     id: 'tpl_vitaltea_900g',
     name: 'Vital Tea Family Pack Pouch (900g)',
-    categoryId: 'cat_cold_drinks',
+    categoryId: 'cat_tea_coffee',
     brandId: 'brand_vitaltea',
     variant: '900g Family Pouch',
     originType: 'local',
@@ -6137,7 +6222,7 @@ export const DEFAULT_PRODUCT_TEMPLATES: DefaultProductTemplateDef[] = [
   {
     id: 'tpl_vitaltea_bags_100',
     name: 'Vital Tea Gold Enveloped Tea Bags (100 Pcs)',
-    categoryId: 'cat_cold_drinks',
+    categoryId: 'cat_tea_coffee',
     brandId: 'brand_vitaltea',
     variant: '100 Tea Bags Box',
     originType: 'local',
@@ -6150,7 +6235,7 @@ export const DEFAULT_PRODUCT_TEMPLATES: DefaultProductTemplateDef[] = [
   {
     id: 'tpl_everyday_powder_400g',
     name: 'Nestlé Everyday Dairy Tea Whitener (400g)',
-    categoryId: 'cat_cold_drinks',
+    categoryId: 'cat_tea_coffee',
     brandId: 'brand_everyday',
     variant: '400g Refill Pouch',
     originType: 'local',
@@ -6163,7 +6248,7 @@ export const DEFAULT_PRODUCT_TEMPLATES: DefaultProductTemplateDef[] = [
   {
     id: 'tpl_everyday_powder_900g',
     name: 'Nestlé Everyday Dairy Tea Whitener (900g)',
-    categoryId: 'cat_cold_drinks',
+    categoryId: 'cat_tea_coffee',
     brandId: 'brand_everyday',
     variant: '900g Family Pouch',
     originType: 'local',
@@ -6176,7 +6261,7 @@ export const DEFAULT_PRODUCT_TEMPLATES: DefaultProductTemplateDef[] = [
   {
     id: 'tpl_everyday_karak_10s',
     name: 'Nestlé Everyday 3-in-1 Karak Chai Sachets (10-Pack)',
-    categoryId: 'cat_cold_drinks',
+    categoryId: 'cat_tea_coffee',
     brandId: 'brand_everyday',
     variant: 'Karak Chai · Box of 10 Sachets',
     originType: 'local',
@@ -6191,7 +6276,7 @@ export const DEFAULT_PRODUCT_TEMPLATES: DefaultProductTemplateDef[] = [
   {
     id: 'tpl_nescafe_classic_100g',
     name: 'Nescafé Classic Instant Coffee Jar (100g)',
-    categoryId: 'cat_cold_drinks',
+    categoryId: 'cat_tea_coffee',
     brandId: 'brand_nescafe',
     variant: '100g Glass Jar',
     originType: 'imported',
@@ -6204,7 +6289,7 @@ export const DEFAULT_PRODUCT_TEMPLATES: DefaultProductTemplateDef[] = [
   {
     id: 'tpl_nescafe_classic_200g',
     name: 'Nescafé Classic Instant Coffee Jar (200g)',
-    categoryId: 'cat_cold_drinks',
+    categoryId: 'cat_tea_coffee',
     brandId: 'brand_nescafe',
     variant: '200g Family Jar',
     originType: 'imported',
@@ -6217,7 +6302,7 @@ export const DEFAULT_PRODUCT_TEMPLATES: DefaultProductTemplateDef[] = [
   {
     id: 'tpl_nescafe_3in1_box',
     name: 'Nescafé 3-in-1 Original Coffee Sticks (10s / Box)',
-    categoryId: 'cat_cold_drinks',
+    categoryId: 'cat_tea_coffee',
     brandId: 'brand_nescafe',
     variant: 'Original / Creamy · 10 Sachets',
     originType: 'imported',
@@ -6233,7 +6318,7 @@ export const DEFAULT_PRODUCT_TEMPLATES: DefaultProductTemplateDef[] = [
   {
     id: 'tpl_nescafe_gold_100g',
     name: 'Nescafé Gold Rich & Smooth Coffee Jar (100g)',
-    categoryId: 'cat_cold_drinks',
+    categoryId: 'cat_tea_coffee',
     brandId: 'brand_nescafe',
     variant: 'Gold Jar · 100g',
     originType: 'imported',
@@ -6463,7 +6548,7 @@ export const DEFAULT_PRODUCT_TEMPLATES: DefaultProductTemplateDef[] = [
   {
     id: 'tpl_olpers_milk_250ml',
     name: "Olper's Full Cream UHT Milk (250ml)",
-    categoryId: 'cat_water_juices',
+    categoryId: 'cat_dairy_milk',
     brandId: 'brand_olpers',
     variant: '250ml Pack · Carton of 27',
     originType: 'local',
@@ -6480,7 +6565,7 @@ export const DEFAULT_PRODUCT_TEMPLATES: DefaultProductTemplateDef[] = [
   {
     id: 'tpl_olpers_cream_200ml',
     name: "Olper's Dairy Cream Tetra (200ml)",
-    categoryId: 'cat_water_juices',
+    categoryId: 'cat_dairy_milk',
     brandId: 'brand_olpers',
     variant: '200ml All-Purpose Cream',
     originType: 'local',
@@ -6493,7 +6578,7 @@ export const DEFAULT_PRODUCT_TEMPLATES: DefaultProductTemplateDef[] = [
   {
     id: 'tpl_olpers_flavoured_180ml',
     name: "Olper's Flavoured Milk (Chocolate / Strawberry / Badam)",
-    categoryId: 'cat_water_juices',
+    categoryId: 'cat_dairy_milk',
     brandId: 'brand_olpers',
     variant: '180ml Kids Pack · Tray of 24',
     originType: 'local',
@@ -6509,7 +6594,7 @@ export const DEFAULT_PRODUCT_TEMPLATES: DefaultProductTemplateDef[] = [
   {
     id: 'tpl_milkpak_1l',
     name: 'Nestlé Milkpak Full Cream UHT Milk (1 Litre)',
-    categoryId: 'cat_water_juices',
+    categoryId: 'cat_dairy_milk',
     brandId: 'brand_milkpak',
     variant: '1L Pack · Carton of 12',
     originType: 'local',
@@ -6525,7 +6610,7 @@ export const DEFAULT_PRODUCT_TEMPLATES: DefaultProductTemplateDef[] = [
   {
     id: 'tpl_milkpak_cream_200',
     name: 'Nestlé Milkpak Dairy Cream (200ml)',
-    categoryId: 'cat_water_juices',
+    categoryId: 'cat_dairy_milk',
     brandId: 'brand_milkpak',
     variant: '200ml Cooking & Dessert Cream',
     originType: 'local',
@@ -6538,7 +6623,7 @@ export const DEFAULT_PRODUCT_TEMPLATES: DefaultProductTemplateDef[] = [
   {
     id: 'tpl_tarang_1l',
     name: 'Tarang Liquid Tea Whitener (1 Litre)',
-    categoryId: 'cat_water_juices',
+    categoryId: 'cat_dairy_milk',
     brandId: 'brand_tarang',
     variant: '1L Pack · Carton of 12',
     originType: 'local',
@@ -6554,7 +6639,7 @@ export const DEFAULT_PRODUCT_TEMPLATES: DefaultProductTemplateDef[] = [
   {
     id: 'tpl_prema_milk_1l',
     name: 'Prema Farm Fresh Pasteurized Milk (1 Litre)',
-    categoryId: 'cat_water_juices',
+    categoryId: 'cat_dairy_milk',
     brandId: 'brand_prema',
     variant: '1L Fresh Bottle',
     originType: 'local',
@@ -6772,11 +6857,11 @@ export const DEFAULT_PRODUCT_TEMPLATES: DefaultProductTemplateDef[] = [
     searchKeywords: ['maggi', 'nestle', 'noodles', '78g'],
   },
 
-  // --- 13K. OTHER PRODUCTS & GROCERY STAPLES EXPANSION (cat_other) ---
+  // --- 13K. GROCERY STAPLES, OILS, DAIRY, CONDIMENTS & FROZEN EXPANSION ---
   {
     id: 'tpl_shan_karahi_50g',
     name: 'Shan Chicken Karahi / Nihari Recipe Masala (50g)',
-    categoryId: 'cat_other',
+    categoryId: 'cat_spices_condiments',
     brandId: 'brand_shan',
     variant: '50g Box · Dozen Outer',
     originType: 'local',
@@ -6792,7 +6877,7 @@ export const DEFAULT_PRODUCT_TEMPLATES: DefaultProductTemplateDef[] = [
   {
     id: 'tpl_national_pickle_300g',
     name: 'National Mixed Mango & Lemon Pickle Jar (300g)',
-    categoryId: 'cat_other',
+    categoryId: 'cat_spices_condiments',
     brandId: 'brand_national',
     variant: '300g Glass Jar',
     originType: 'local',
@@ -6805,7 +6890,7 @@ export const DEFAULT_PRODUCT_TEMPLATES: DefaultProductTemplateDef[] = [
   {
     id: 'tpl_laziza_kheer_155g',
     name: 'Laziza Kheer / Shahi Firni Dessert Mix (155g)',
-    categoryId: 'cat_other',
+    categoryId: 'cat_grocery_staples',
     brandId: 'brand_laziza',
     variant: '155g Box',
     originType: 'local',
@@ -6818,7 +6903,7 @@ export const DEFAULT_PRODUCT_TEMPLATES: DefaultProductTemplateDef[] = [
   {
     id: 'tpl_dalda_banaspati_1kg',
     name: 'Dalda Banaspati Ghee Pouch (1kg)',
-    categoryId: 'cat_other',
+    categoryId: 'cat_cooking_oil_ghee',
     brandId: 'brand_dalda',
     variant: '1kg Pouch · Carton of 12',
     originType: 'local',
@@ -6834,7 +6919,7 @@ export const DEFAULT_PRODUCT_TEMPLATES: DefaultProductTemplateDef[] = [
   {
     id: 'tpl_habib_oil_1l',
     name: 'Habib Super Soyabean Cooking Oil Pouch (1 Litre)',
-    categoryId: 'cat_other',
+    categoryId: 'cat_cooking_oil_ghee',
     brandId: 'brand_habib',
     variant: '1L Pouch · Pack of 5 / Carton of 12',
     originType: 'local',
@@ -6847,7 +6932,7 @@ export const DEFAULT_PRODUCT_TEMPLATES: DefaultProductTemplateDef[] = [
   {
     id: 'tpl_mezan_oil_4_5l',
     name: 'Mezan Canola Cooking Oil Bottle (4.5 Litre)',
-    categoryId: 'cat_other',
+    categoryId: 'cat_cooking_oil_ghee',
     brandId: 'brand_mezan',
     variant: '4.5L Jerry Can / Bottle',
     originType: 'local',
@@ -6860,7 +6945,7 @@ export const DEFAULT_PRODUCT_TEMPLATES: DefaultProductTemplateDef[] = [
   {
     id: 'tpl_sufi_oil_1l',
     name: 'Sufi Cooking Oil / Banaspati Pouch (1 Litre)',
-    categoryId: 'cat_other',
+    categoryId: 'cat_cooking_oil_ghee',
     brandId: 'brand_sufi',
     variant: '1L Pouch',
     originType: 'local',
@@ -6873,7 +6958,7 @@ export const DEFAULT_PRODUCT_TEMPLATES: DefaultProductTemplateDef[] = [
   {
     id: 'tpl_nurpur_butter_200g',
     name: 'Nurpur Salted / Unsalted Pure Butter (200g)',
-    categoryId: 'cat_other',
+    categoryId: 'cat_dairy_milk',
     brandId: 'brand_nurpur',
     variant: '200g Block / Tub',
     originType: 'local',
@@ -6886,7 +6971,7 @@ export const DEFAULT_PRODUCT_TEMPLATES: DefaultProductTemplateDef[] = [
   {
     id: 'tpl_blueband_margarine_500g',
     name: 'Blue Band Margarine Spread Tub (500g)',
-    categoryId: 'cat_other',
+    categoryId: 'cat_dairy_milk',
     brandId: 'brand_blueband',
     variant: '500g Family Tub',
     originType: 'local',
@@ -6899,7 +6984,7 @@ export const DEFAULT_PRODUCT_TEMPLATES: DefaultProductTemplateDef[] = [
   {
     id: 'tpl_youngs_chicken_spread_500',
     name: "Young's Chicken Spread Black Pepper / Plain (500ml)",
-    categoryId: 'cat_other',
+    categoryId: 'cat_grocery_staples',
     brandId: 'brand_youngs',
     variant: '500ml Spout Pouch',
     originType: 'local',
@@ -6912,7 +6997,7 @@ export const DEFAULT_PRODUCT_TEMPLATES: DefaultProductTemplateDef[] = [
   {
     id: 'tpl_kns_nuggets_500g',
     name: "K&N's Halal Chicken Nuggets / Tender Pops (500g)",
-    categoryId: 'cat_other',
+    categoryId: 'cat_frozen_foods',
     brandId: 'brand_kns',
     variant: '500g Frozen Pack',
     originType: 'local',
@@ -6925,7 +7010,7 @@ export const DEFAULT_PRODUCT_TEMPLATES: DefaultProductTemplateDef[] = [
   {
     id: 'tpl_guard_basmati_5kg',
     name: 'Guard Supreme Super Basmati Rice (5kg)',
-    categoryId: 'cat_other',
+    categoryId: 'cat_grocery_staples',
     brandId: 'brand_guard',
     variant: '5kg Family Bag',
     originType: 'local',
@@ -6938,7 +7023,7 @@ export const DEFAULT_PRODUCT_TEMPLATES: DefaultProductTemplateDef[] = [
   {
     id: 'tpl_falak_basmati_5kg',
     name: 'Falak Extreme Super Kernel Basmati Rice (5kg)',
-    categoryId: 'cat_other',
+    categoryId: 'cat_grocery_staples',
     brandId: 'brand_falak',
     variant: '5kg Bag',
     originType: 'local',
@@ -6951,7 +7036,7 @@ export const DEFAULT_PRODUCT_TEMPLATES: DefaultProductTemplateDef[] = [
   {
     id: 'tpl_tops_ketchup_500g',
     name: 'Tops Tomato Ketchup / Chilli Garlic Sauce (500g)',
-    categoryId: 'cat_other',
+    categoryId: 'cat_spices_condiments',
     brandId: 'brand_tops',
     variant: '500g Pouch / Bottle',
     originType: 'local',
@@ -7225,7 +7310,7 @@ export const DEFAULT_PRODUCT_TEMPLATES: DefaultProductTemplateDef[] = [
   {
     id: 'tpl_shangrila_tomato_ketchup_400g',
     name: 'Shangrila Tomato Ketchup (400g)',
-    categoryId: 'cat_other',
+    categoryId: 'cat_spices_condiments',
     brandId: 'brand_shangrila',
     variant: '400g Smart Pouch / Bottle',
     originType: 'local',
@@ -7238,7 +7323,7 @@ export const DEFAULT_PRODUCT_TEMPLATES: DefaultProductTemplateDef[] = [
   {
     id: 'tpl_shangrila_tomato_ketchup_800g',
     name: 'Shangrila Tomato Ketchup (800g)',
-    categoryId: 'cat_other',
+    categoryId: 'cat_spices_condiments',
     brandId: 'brand_shangrila',
     variant: '800g Family Pouch / Bottle',
     originType: 'local',
@@ -7251,7 +7336,7 @@ export const DEFAULT_PRODUCT_TEMPLATES: DefaultProductTemplateDef[] = [
   {
     id: 'tpl_shangrila_habanero_ketchup_400g',
     name: 'Shangrila Habanero Hot & Spicy Ketchup (400g)',
-    categoryId: 'cat_other',
+    categoryId: 'cat_spices_condiments',
     brandId: 'brand_shangrila',
     variant: 'Habanero · 400g Pouch / Bottle',
     originType: 'local',
@@ -7264,7 +7349,7 @@ export const DEFAULT_PRODUCT_TEMPLATES: DefaultProductTemplateDef[] = [
   {
     id: 'tpl_shangrila_jalapeno_ketchup_400g',
     name: 'Shangrila Jalapeno Tomato Ketchup (400g)',
-    categoryId: 'cat_other',
+    categoryId: 'cat_spices_condiments',
     brandId: 'brand_shangrila',
     variant: 'Jalapeno · 400g Smart Pouch',
     originType: 'local',
@@ -7277,7 +7362,7 @@ export const DEFAULT_PRODUCT_TEMPLATES: DefaultProductTemplateDef[] = [
   {
     id: 'tpl_shangrila_garlic_chilli_400g',
     name: 'Shangrila Garlic Chilli Sauce (400g)',
-    categoryId: 'cat_other',
+    categoryId: 'cat_spices_condiments',
     brandId: 'brand_shangrila',
     variant: '400g Smart Pouch / Bottle',
     originType: 'local',
@@ -7290,7 +7375,7 @@ export const DEFAULT_PRODUCT_TEMPLATES: DefaultProductTemplateDef[] = [
   {
     id: 'tpl_shangrila_garlic_chilli_800g',
     name: 'Shangrila Garlic Chilli Sauce (800g)',
-    categoryId: 'cat_other',
+    categoryId: 'cat_spices_condiments',
     brandId: 'brand_shangrila',
     variant: '800g Family Pack',
     originType: 'local',
@@ -7303,7 +7388,7 @@ export const DEFAULT_PRODUCT_TEMPLATES: DefaultProductTemplateDef[] = [
   {
     id: 'tpl_shangrila_imli_ginger_400g',
     name: 'Shangrila Imli Ginger Sauce / Saunth (400g)',
-    categoryId: 'cat_other',
+    categoryId: 'cat_spices_condiments',
     brandId: 'brand_shangrila',
     variant: '400g Smart Pack',
     originType: 'local',
@@ -7316,7 +7401,7 @@ export const DEFAULT_PRODUCT_TEMPLATES: DefaultProductTemplateDef[] = [
   {
     id: 'tpl_shangrila_bbq_sauce_400g',
     name: 'Shangrila Smoky BBQ Sauce (400g)',
-    categoryId: 'cat_other',
+    categoryId: 'cat_spices_condiments',
     brandId: 'brand_shangrila',
     variant: '400g Smart Pack / 360g Bottle',
     originType: 'local',
@@ -7329,7 +7414,7 @@ export const DEFAULT_PRODUCT_TEMPLATES: DefaultProductTemplateDef[] = [
   {
     id: 'tpl_shangrila_green_chilli_400g',
     name: 'Shangrila Green Chilli Sauce (400g)',
-    categoryId: 'cat_other',
+    categoryId: 'cat_spices_condiments',
     brandId: 'brand_shangrila',
     variant: '400g Smart Pack',
     originType: 'local',
@@ -7342,7 +7427,7 @@ export const DEFAULT_PRODUCT_TEMPLATES: DefaultProductTemplateDef[] = [
   {
     id: 'tpl_shangrila_pizza_sauce_400g',
     name: 'Shangrila Pizza Sauce (400g)',
-    categoryId: 'cat_other',
+    categoryId: 'cat_spices_condiments',
     brandId: 'brand_shangrila',
     variant: '400g Smart Pack',
     originType: 'local',
@@ -7355,7 +7440,7 @@ export const DEFAULT_PRODUCT_TEMPLATES: DefaultProductTemplateDef[] = [
   {
     id: 'tpl_shangrila_achari_mango_400g',
     name: 'Shangrila Achari Mango Sauce (400g)',
-    categoryId: 'cat_other',
+    categoryId: 'cat_spices_condiments',
     brandId: 'brand_shangrila',
     variant: '400g Smart Pack',
     originType: 'local',
@@ -7368,7 +7453,7 @@ export const DEFAULT_PRODUCT_TEMPLATES: DefaultProductTemplateDef[] = [
   {
     id: 'tpl_shangrila_soy_sauce_300ml',
     name: 'Shangrila Soy Sauce (300ml)',
-    categoryId: 'cat_other',
+    categoryId: 'cat_spices_condiments',
     brandId: 'brand_shangrila',
     variant: '300ml Bottle',
     originType: 'local',
@@ -7381,7 +7466,7 @@ export const DEFAULT_PRODUCT_TEMPLATES: DefaultProductTemplateDef[] = [
   {
     id: 'tpl_shangrila_soy_sauce_800ml',
     name: 'Shangrila Soy Sauce (800ml)',
-    categoryId: 'cat_other',
+    categoryId: 'cat_spices_condiments',
     brandId: 'brand_shangrila',
     variant: '800ml Family Bottle',
     originType: 'local',
@@ -7394,7 +7479,7 @@ export const DEFAULT_PRODUCT_TEMPLATES: DefaultProductTemplateDef[] = [
   {
     id: 'tpl_shangrila_dark_soy_sauce_500ml',
     name: 'Shangrila Dark Soy Sauce (500ml)',
-    categoryId: 'cat_other',
+    categoryId: 'cat_spices_condiments',
     brandId: 'brand_shangrila',
     variant: '500ml Bottle',
     originType: 'local',
@@ -7407,7 +7492,7 @@ export const DEFAULT_PRODUCT_TEMPLATES: DefaultProductTemplateDef[] = [
   {
     id: 'tpl_shangrila_chilli_sauce_300ml',
     name: 'Shangrila Chilli Sauce (300ml)',
-    categoryId: 'cat_other',
+    categoryId: 'cat_spices_condiments',
     brandId: 'brand_shangrila',
     variant: '300ml Bottle',
     originType: 'local',
@@ -7420,7 +7505,7 @@ export const DEFAULT_PRODUCT_TEMPLATES: DefaultProductTemplateDef[] = [
   {
     id: 'tpl_shangrila_chilli_sauce_800ml',
     name: 'Shangrila Chilli Sauce (800ml)',
-    categoryId: 'cat_other',
+    categoryId: 'cat_spices_condiments',
     brandId: 'brand_shangrila',
     variant: '800ml Family Bottle',
     originType: 'local',
@@ -7433,7 +7518,7 @@ export const DEFAULT_PRODUCT_TEMPLATES: DefaultProductTemplateDef[] = [
   {
     id: 'tpl_shangrila_umami_sauce_275ml',
     name: 'Shangrila Umami Seasoning Sauce (275ml)',
-    categoryId: 'cat_other',
+    categoryId: 'cat_spices_condiments',
     brandId: 'brand_shangrila',
     variant: '275ml Bottle',
     originType: 'local',
@@ -7446,7 +7531,7 @@ export const DEFAULT_PRODUCT_TEMPLATES: DefaultProductTemplateDef[] = [
   {
     id: 'tpl_shangrila_worcestershire_300ml',
     name: 'Shangrila Worcestershire Sauce (300ml)',
-    categoryId: 'cat_other',
+    categoryId: 'cat_spices_condiments',
     brandId: 'brand_shangrila',
     variant: '300ml Bottle',
     originType: 'local',
@@ -7459,7 +7544,7 @@ export const DEFAULT_PRODUCT_TEMPLATES: DefaultProductTemplateDef[] = [
   {
     id: 'tpl_shangrila_worcestershire_800ml',
     name: 'Shangrila Worcestershire Sauce (800ml)',
-    categoryId: 'cat_other',
+    categoryId: 'cat_spices_condiments',
     brandId: 'brand_shangrila',
     variant: '800ml Family Bottle',
     originType: 'local',
@@ -7472,7 +7557,7 @@ export const DEFAULT_PRODUCT_TEMPLATES: DefaultProductTemplateDef[] = [
   {
     id: 'tpl_shangrila_trio_pack_300ml',
     name: 'Shangrila Chinese Trio Pack (3 x 300ml)',
-    categoryId: 'cat_other',
+    categoryId: 'cat_spices_condiments',
     brandId: 'brand_shangrila',
     variant: 'Soy + Chilli + Vinegar · 3 x 300ml',
     originType: 'local',
@@ -7488,7 +7573,7 @@ export const DEFAULT_PRODUCT_TEMPLATES: DefaultProductTemplateDef[] = [
   {
     id: 'tpl_shangrila_mustard_227g',
     name: 'Shangrila Classic Yellow Mustard Sauce (227g)',
-    categoryId: 'cat_other',
+    categoryId: 'cat_spices_condiments',
     brandId: 'brand_shangrila',
     variant: '227g Squeeze Bottle',
     originType: 'local',
@@ -7501,7 +7586,7 @@ export const DEFAULT_PRODUCT_TEMPLATES: DefaultProductTemplateDef[] = [
   {
     id: 'tpl_shangrila_honey_mustard_227g',
     name: 'Shangrila Honey Mustard Sauce (227g)',
-    categoryId: 'cat_other',
+    categoryId: 'cat_spices_condiments',
     brandId: 'brand_shangrila',
     variant: '227g Squeeze Bottle',
     originType: 'local',
@@ -7514,7 +7599,7 @@ export const DEFAULT_PRODUCT_TEMPLATES: DefaultProductTemplateDef[] = [
   {
     id: 'tpl_shangrila_sriracha_510g',
     name: 'Shangrila Hot Sriracha Sauce (510g)',
-    categoryId: 'cat_other',
+    categoryId: 'cat_spices_condiments',
     brandId: 'brand_shangrila',
     variant: '510g Squeeze Bottle',
     originType: 'local',
@@ -7527,7 +7612,7 @@ export const DEFAULT_PRODUCT_TEMPLATES: DefaultProductTemplateDef[] = [
   {
     id: 'tpl_shangrila_peri_peri_hot_295g',
     name: 'Shangrila Peri Peri Hot Sauce (295g)',
-    categoryId: 'cat_other',
+    categoryId: 'cat_spices_condiments',
     brandId: 'brand_shangrila',
     variant: 'Hot · 295g Bottle',
     originType: 'local',
@@ -7540,7 +7625,7 @@ export const DEFAULT_PRODUCT_TEMPLATES: DefaultProductTemplateDef[] = [
   {
     id: 'tpl_shangrila_peri_peri_mild_295g',
     name: 'Shangrila Peri Peri Mild Sauce (295g)',
-    categoryId: 'cat_other',
+    categoryId: 'cat_spices_condiments',
     brandId: 'brand_shangrila',
     variant: 'Mild · 295g Bottle',
     originType: 'local',
@@ -7553,7 +7638,7 @@ export const DEFAULT_PRODUCT_TEMPLATES: DefaultProductTemplateDef[] = [
   {
     id: 'tpl_shangrila_korean_hot_285g',
     name: 'Shangrila Korean Hot Chicken Sauce (285g)',
-    categoryId: 'cat_other',
+    categoryId: 'cat_spices_condiments',
     brandId: 'brand_shangrila',
     variant: '285g Bottle',
     originType: 'local',
@@ -7566,7 +7651,7 @@ export const DEFAULT_PRODUCT_TEMPLATES: DefaultProductTemplateDef[] = [
   {
     id: 'tpl_shangrila_buffalo_285g',
     name: 'Shangrila Hot & Buttery Buffalo Sauce (285g)',
-    categoryId: 'cat_other',
+    categoryId: 'cat_spices_condiments',
     brandId: 'brand_shangrila',
     variant: '285g Bottle',
     originType: 'local',
@@ -7579,7 +7664,7 @@ export const DEFAULT_PRODUCT_TEMPLATES: DefaultProductTemplateDef[] = [
   {
     id: 'tpl_shangrila_chipotle_285g',
     name: 'Shangrila Smokey & Spicy Chipotle Sauce (285g)',
-    categoryId: 'cat_other',
+    categoryId: 'cat_spices_condiments',
     brandId: 'brand_shangrila',
     variant: '285g Bottle',
     originType: 'local',
@@ -7592,7 +7677,7 @@ export const DEFAULT_PRODUCT_TEMPLATES: DefaultProductTemplateDef[] = [
   {
     id: 'tpl_shangrila_synthetic_vinegar_300ml',
     name: 'Shangrila Synthetic Vinegar (300ml)',
-    categoryId: 'cat_other',
+    categoryId: 'cat_spices_condiments',
     brandId: 'brand_shangrila',
     variant: '300ml Bottle',
     originType: 'local',
@@ -7605,7 +7690,7 @@ export const DEFAULT_PRODUCT_TEMPLATES: DefaultProductTemplateDef[] = [
   {
     id: 'tpl_shangrila_synthetic_vinegar_800ml',
     name: 'Shangrila Synthetic Vinegar (800ml)',
-    categoryId: 'cat_other',
+    categoryId: 'cat_spices_condiments',
     brandId: 'brand_shangrila',
     variant: '800ml Family Bottle',
     originType: 'local',
@@ -7618,7 +7703,7 @@ export const DEFAULT_PRODUCT_TEMPLATES: DefaultProductTemplateDef[] = [
   {
     id: 'tpl_shangrila_natural_vinegar_485ml',
     name: 'Shangrila Natural Vinegar (485ml)',
-    categoryId: 'cat_other',
+    categoryId: 'cat_spices_condiments',
     brandId: 'brand_shangrila',
     variant: '485ml Bottle',
     originType: 'local',
@@ -7631,7 +7716,7 @@ export const DEFAULT_PRODUCT_TEMPLATES: DefaultProductTemplateDef[] = [
   {
     id: 'tpl_shangrila_apple_cider_vinegar_485ml',
     name: 'Shangrila Apple Cider Vinegar (485ml)',
-    categoryId: 'cat_other',
+    categoryId: 'cat_spices_condiments',
     brandId: 'brand_shangrila',
     variant: '485ml Bottle',
     originType: 'local',
@@ -7644,7 +7729,7 @@ export const DEFAULT_PRODUCT_TEMPLATES: DefaultProductTemplateDef[] = [
   {
     id: 'tpl_shangrila_lemon_juice_300ml',
     name: 'Shangrila Lemon Juice (300ml)',
-    categoryId: 'cat_other',
+    categoryId: 'cat_spices_condiments',
     brandId: 'brand_shangrila',
     variant: '300ml Bottle',
     originType: 'local',
@@ -7657,7 +7742,7 @@ export const DEFAULT_PRODUCT_TEMPLATES: DefaultProductTemplateDef[] = [
   {
     id: 'tpl_shangrila_mixed_pickle_400g',
     name: 'Shangrila Mixed Pickle in Oil (400g)',
-    categoryId: 'cat_other',
+    categoryId: 'cat_spices_condiments',
     brandId: 'brand_shangrila',
     variant: '400g Glass Jar',
     originType: 'local',
@@ -7670,7 +7755,7 @@ export const DEFAULT_PRODUCT_TEMPLATES: DefaultProductTemplateDef[] = [
   {
     id: 'tpl_shangrila_mango_pickle_400g',
     name: 'Shangrila Mango Pickle in Oil (400g)',
-    categoryId: 'cat_other',
+    categoryId: 'cat_spices_condiments',
     brandId: 'brand_shangrila',
     variant: '400g Glass Jar',
     originType: 'local',
@@ -7683,7 +7768,7 @@ export const DEFAULT_PRODUCT_TEMPLATES: DefaultProductTemplateDef[] = [
   {
     id: 'tpl_shangrila_hyderabadi_pickle_400g',
     name: 'Shangrila Hyderabadi Pickle in Oil (400g)',
-    categoryId: 'cat_other',
+    categoryId: 'cat_spices_condiments',
     brandId: 'brand_shangrila',
     variant: '400g Glass Jar',
     originType: 'local',
@@ -7696,7 +7781,7 @@ export const DEFAULT_PRODUCT_TEMPLATES: DefaultProductTemplateDef[] = [
   {
     id: 'tpl_shangrila_mixed_pickle_chunks_390g',
     name: 'Shangrila Mixed Pickle Chunks (390g)',
-    categoryId: 'cat_other',
+    categoryId: 'cat_spices_condiments',
     brandId: 'brand_shangrila',
     variant: '390g Glass Jar',
     originType: 'local',
@@ -7711,7 +7796,7 @@ export const DEFAULT_PRODUCT_TEMPLATES: DefaultProductTemplateDef[] = [
   {
     id: 'tpl_shan_biryani_standard_50g',
     name: 'Shan Biryani Recipe Mix (50g)',
-    categoryId: 'cat_other',
+    categoryId: 'cat_spices_condiments',
     brandId: 'brand_shan',
     variant: '50g Box · Outer of 12',
     originType: 'local',
@@ -7727,7 +7812,7 @@ export const DEFAULT_PRODUCT_TEMPLATES: DefaultProductTemplateDef[] = [
   {
     id: 'tpl_shan_sindhi_biryani_60g',
     name: 'Shan Sindhi Biryani Recipe Mix (60g)',
-    categoryId: 'cat_other',
+    categoryId: 'cat_spices_condiments',
     brandId: 'brand_shan',
     variant: '60g Box · Outer of 12',
     originType: 'local',
@@ -7743,7 +7828,7 @@ export const DEFAULT_PRODUCT_TEMPLATES: DefaultProductTemplateDef[] = [
   {
     id: 'tpl_shan_pulao_biryani_50g',
     name: 'Shan Pulao Biryani Recipe Mix (50g)',
-    categoryId: 'cat_other',
+    categoryId: 'cat_spices_condiments',
     brandId: 'brand_shan',
     variant: '50g Box · Outer of 12',
     originType: 'local',
@@ -7759,7 +7844,7 @@ export const DEFAULT_PRODUCT_TEMPLATES: DefaultProductTemplateDef[] = [
   {
     id: 'tpl_shan_nihari_60g',
     name: 'Shan Nihari Recipe Mix (60g)',
-    categoryId: 'cat_other',
+    categoryId: 'cat_spices_condiments',
     brandId: 'brand_shan',
     variant: '60g Box · Outer of 12',
     originType: 'local',
@@ -7775,7 +7860,7 @@ export const DEFAULT_PRODUCT_TEMPLATES: DefaultProductTemplateDef[] = [
   {
     id: 'tpl_shan_haleem_300g',
     name: 'Shan Shahi Haleem Easy Cook Mix (300g)',
-    categoryId: 'cat_other',
+    categoryId: 'cat_spices_condiments',
     brandId: 'brand_shan',
     variant: '300g Box',
     originType: 'local',
@@ -7788,7 +7873,7 @@ export const DEFAULT_PRODUCT_TEMPLATES: DefaultProductTemplateDef[] = [
   {
     id: 'tpl_shan_qorma_50g',
     name: 'Shan Special Qorma Recipe Mix (50g)',
-    categoryId: 'cat_other',
+    categoryId: 'cat_spices_condiments',
     brandId: 'brand_shan',
     variant: '50g Box · Outer of 12',
     originType: 'local',
@@ -7804,7 +7889,7 @@ export const DEFAULT_PRODUCT_TEMPLATES: DefaultProductTemplateDef[] = [
   {
     id: 'tpl_shan_achar_gosht_50g',
     name: 'Shan Achar Gosht Recipe Mix (50g)',
-    categoryId: 'cat_other',
+    categoryId: 'cat_spices_condiments',
     brandId: 'brand_shan',
     variant: '50g Box · Outer of 12',
     originType: 'local',
@@ -7820,7 +7905,7 @@ export const DEFAULT_PRODUCT_TEMPLATES: DefaultProductTemplateDef[] = [
   {
     id: 'tpl_shan_paya_50g',
     name: 'Shan Paya Recipe Mix (50g)',
-    categoryId: 'cat_other',
+    categoryId: 'cat_spices_condiments',
     brandId: 'brand_shan',
     variant: '50g Box · Outer of 12',
     originType: 'local',
@@ -7836,7 +7921,7 @@ export const DEFAULT_PRODUCT_TEMPLATES: DefaultProductTemplateDef[] = [
   {
     id: 'tpl_shan_chicken_tikka_50g',
     name: 'Shan Chicken Tikka Recipe Mix (50g)',
-    categoryId: 'cat_other',
+    categoryId: 'cat_spices_condiments',
     brandId: 'brand_shan',
     variant: '50g Box · Outer of 12',
     originType: 'local',
@@ -7852,7 +7937,7 @@ export const DEFAULT_PRODUCT_TEMPLATES: DefaultProductTemplateDef[] = [
   {
     id: 'tpl_shan_tandoori_masala_50g',
     name: 'Shan Tandoori Chicken BBQ Mix (50g)',
-    categoryId: 'cat_other',
+    categoryId: 'cat_spices_condiments',
     brandId: 'brand_shan',
     variant: '50g Box · Outer of 12',
     originType: 'local',
@@ -7868,7 +7953,7 @@ export const DEFAULT_PRODUCT_TEMPLATES: DefaultProductTemplateDef[] = [
   {
     id: 'tpl_shan_chicken_handi_50g',
     name: 'Shan Chicken Handi Recipe Mix (50g)',
-    categoryId: 'cat_other',
+    categoryId: 'cat_spices_condiments',
     brandId: 'brand_shan',
     variant: '50g Box · Outer of 12',
     originType: 'local',
@@ -7884,7 +7969,7 @@ export const DEFAULT_PRODUCT_TEMPLATES: DefaultProductTemplateDef[] = [
   {
     id: 'tpl_shan_chicken_jalfrezi_50g',
     name: 'Shan Chicken Jalfrezi Recipe Mix (50g)',
-    categoryId: 'cat_other',
+    categoryId: 'cat_spices_condiments',
     brandId: 'brand_shan',
     variant: '50g Box · Outer of 12',
     originType: 'local',
@@ -7900,7 +7985,7 @@ export const DEFAULT_PRODUCT_TEMPLATES: DefaultProductTemplateDef[] = [
   {
     id: 'tpl_shan_white_karahi_50g',
     name: 'Shan White Karahi Recipe Mix (50g)',
-    categoryId: 'cat_other',
+    categoryId: 'cat_spices_condiments',
     brandId: 'brand_shan',
     variant: '50g Box · Outer of 12',
     originType: 'local',
@@ -7916,7 +8001,7 @@ export const DEFAULT_PRODUCT_TEMPLATES: DefaultProductTemplateDef[] = [
   {
     id: 'tpl_shan_fried_fish_50g',
     name: 'Shan Fried Fish Masala (50g)',
-    categoryId: 'cat_other',
+    categoryId: 'cat_spices_condiments',
     brandId: 'brand_shan',
     variant: '50g Box · Outer of 12',
     originType: 'local',
@@ -7932,7 +8017,7 @@ export const DEFAULT_PRODUCT_TEMPLATES: DefaultProductTemplateDef[] = [
   {
     id: 'tpl_shan_chicken_broast_50g',
     name: 'Shan Chicken Broast Mix (50g)',
-    categoryId: 'cat_other',
+    categoryId: 'cat_spices_condiments',
     brandId: 'brand_shan',
     variant: '50g Box · Outer of 12',
     originType: 'local',
@@ -7948,7 +8033,7 @@ export const DEFAULT_PRODUCT_TEMPLATES: DefaultProductTemplateDef[] = [
   {
     id: 'tpl_shan_chapli_kabab_100g',
     name: 'Shan Chapli Kabab Recipe Mix (100g)',
-    categoryId: 'cat_other',
+    categoryId: 'cat_spices_condiments',
     brandId: 'brand_shan',
     variant: '100g Box',
     originType: 'local',
@@ -7961,7 +8046,7 @@ export const DEFAULT_PRODUCT_TEMPLATES: DefaultProductTemplateDef[] = [
   {
     id: 'tpl_shan_seekh_kabab_50g',
     name: 'Shan Seekh Kabab Recipe Mix (50g)',
-    categoryId: 'cat_other',
+    categoryId: 'cat_spices_condiments',
     brandId: 'brand_shan',
     variant: '50g Box · Outer of 12',
     originType: 'local',
@@ -7977,7 +8062,7 @@ export const DEFAULT_PRODUCT_TEMPLATES: DefaultProductTemplateDef[] = [
   {
     id: 'tpl_shan_crispy_pakora_200g',
     name: 'Shan Crispy Pakora Mix (200g)',
-    categoryId: 'cat_other',
+    categoryId: 'cat_spices_condiments',
     brandId: 'brand_shan',
     variant: '200g Box',
     originType: 'local',
@@ -7990,7 +8075,7 @@ export const DEFAULT_PRODUCT_TEMPLATES: DefaultProductTemplateDef[] = [
   {
     id: 'tpl_shan_chaat_masala_100g',
     name: 'Shan Chaat Masala (100g)',
-    categoryId: 'cat_other',
+    categoryId: 'cat_spices_condiments',
     brandId: 'brand_shan',
     variant: '100g Box',
     originType: 'local',
@@ -8003,7 +8088,7 @@ export const DEFAULT_PRODUCT_TEMPLATES: DefaultProductTemplateDef[] = [
   {
     id: 'tpl_shan_garam_masala_50g',
     name: 'Shan Zafrani Garam Masala Powder (50g)',
-    categoryId: 'cat_other',
+    categoryId: 'cat_spices_condiments',
     brandId: 'brand_shan',
     variant: '50g Box',
     originType: 'local',
@@ -8016,7 +8101,7 @@ export const DEFAULT_PRODUCT_TEMPLATES: DefaultProductTemplateDef[] = [
   {
     id: 'tpl_shan_turmeric_powder_200g',
     name: 'Shan Khalis Haldi / Turmeric Powder (200g)',
-    categoryId: 'cat_other',
+    categoryId: 'cat_spices_condiments',
     brandId: 'brand_shan',
     variant: '200g Pouch',
     originType: 'local',
@@ -8029,7 +8114,7 @@ export const DEFAULT_PRODUCT_TEMPLATES: DefaultProductTemplateDef[] = [
   {
     id: 'tpl_shan_red_chilli_200g',
     name: 'Shan Lal Mirch / Red Chilli Powder (200g)',
-    categoryId: 'cat_other',
+    categoryId: 'cat_spices_condiments',
     brandId: 'brand_shan',
     variant: '200g Pouch',
     originType: 'local',
@@ -8042,7 +8127,7 @@ export const DEFAULT_PRODUCT_TEMPLATES: DefaultProductTemplateDef[] = [
   {
     id: 'tpl_shan_coriander_powder_200g',
     name: 'Shan Dhania / Coriander Powder (200g)',
-    categoryId: 'cat_other',
+    categoryId: 'cat_spices_condiments',
     brandId: 'brand_shan',
     variant: '200g Pouch',
     originType: 'local',
@@ -8055,7 +8140,7 @@ export const DEFAULT_PRODUCT_TEMPLATES: DefaultProductTemplateDef[] = [
   {
     id: 'tpl_shan_ginger_garlic_paste_310g',
     name: 'Shan Ginger Garlic Paste (310g)',
-    categoryId: 'cat_other',
+    categoryId: 'cat_spices_condiments',
     brandId: 'brand_shan',
     variant: '310g Glass Jar',
     originType: 'local',
@@ -8068,7 +8153,7 @@ export const DEFAULT_PRODUCT_TEMPLATES: DefaultProductTemplateDef[] = [
   {
     id: 'tpl_shan_ginger_garlic_paste_700g',
     name: 'Shan Ginger Garlic Paste (700g)',
-    categoryId: 'cat_other',
+    categoryId: 'cat_spices_condiments',
     brandId: 'brand_shan',
     variant: '700g Family Jar',
     originType: 'local',
@@ -8081,7 +8166,7 @@ export const DEFAULT_PRODUCT_TEMPLATES: DefaultProductTemplateDef[] = [
   {
     id: 'tpl_shan_ginger_paste_310g',
     name: 'Shan Ginger Paste (310g)',
-    categoryId: 'cat_other',
+    categoryId: 'cat_spices_condiments',
     brandId: 'brand_shan',
     variant: '310g Glass Jar',
     originType: 'local',
@@ -8094,7 +8179,7 @@ export const DEFAULT_PRODUCT_TEMPLATES: DefaultProductTemplateDef[] = [
   {
     id: 'tpl_shan_garlic_paste_310g',
     name: 'Shan Garlic Paste (310g)',
-    categoryId: 'cat_other',
+    categoryId: 'cat_spices_condiments',
     brandId: 'brand_shan',
     variant: '310g Glass Jar',
     originType: 'local',
@@ -8174,7 +8259,7 @@ export const DEFAULT_PRODUCT_TEMPLATES: DefaultProductTemplateDef[] = [
   {
     id: 'tpl_national_biryani_45g',
     name: 'National Biryani Recipe Mix (45g)',
-    categoryId: 'cat_other',
+    categoryId: 'cat_spices_condiments',
     brandId: 'brand_national',
     variant: '45g Box · Outer of 12',
     originType: 'local',
@@ -8190,7 +8275,7 @@ export const DEFAULT_PRODUCT_TEMPLATES: DefaultProductTemplateDef[] = [
   {
     id: 'tpl_national_bombay_biryani_45g',
     name: 'National Bombay Biryani Recipe Mix (45g)',
-    categoryId: 'cat_other',
+    categoryId: 'cat_spices_condiments',
     brandId: 'brand_national',
     variant: '45g Box · Outer of 12',
     originType: 'local',
@@ -8206,7 +8291,7 @@ export const DEFAULT_PRODUCT_TEMPLATES: DefaultProductTemplateDef[] = [
   {
     id: 'tpl_national_karahi_45g',
     name: 'National Karahi Gosht Recipe Mix (45g)',
-    categoryId: 'cat_other',
+    categoryId: 'cat_spices_condiments',
     brandId: 'brand_national',
     variant: '45g Box · Outer of 12',
     originType: 'local',
@@ -8222,7 +8307,7 @@ export const DEFAULT_PRODUCT_TEMPLATES: DefaultProductTemplateDef[] = [
   {
     id: 'tpl_national_qorma_45g',
     name: 'National Qorma Recipe Mix (45g)',
-    categoryId: 'cat_other',
+    categoryId: 'cat_spices_condiments',
     brandId: 'brand_national',
     variant: '45g Box · Outer of 12',
     originType: 'local',
@@ -8238,7 +8323,7 @@ export const DEFAULT_PRODUCT_TEMPLATES: DefaultProductTemplateDef[] = [
   {
     id: 'tpl_national_nihari_80g',
     name: 'National Nihari Recipe Mix (80g)',
-    categoryId: 'cat_other',
+    categoryId: 'cat_spices_condiments',
     brandId: 'brand_national',
     variant: '80g Box',
     originType: 'local',
@@ -8251,7 +8336,7 @@ export const DEFAULT_PRODUCT_TEMPLATES: DefaultProductTemplateDef[] = [
   {
     id: 'tpl_national_haleem_300g',
     name: 'National Easy Cook Haleem Mix (300g)',
-    categoryId: 'cat_other',
+    categoryId: 'cat_spices_condiments',
     brandId: 'brand_national',
     variant: '300g Box',
     originType: 'local',
@@ -8264,7 +8349,7 @@ export const DEFAULT_PRODUCT_TEMPLATES: DefaultProductTemplateDef[] = [
   {
     id: 'tpl_national_tikka_50g',
     name: 'National Chicken Tikka Recipe Mix (50g)',
-    categoryId: 'cat_other',
+    categoryId: 'cat_spices_condiments',
     brandId: 'brand_national',
     variant: '50g Box',
     originType: 'local',
@@ -8277,7 +8362,7 @@ export const DEFAULT_PRODUCT_TEMPLATES: DefaultProductTemplateDef[] = [
   {
     id: 'tpl_national_achar_gosht_45g',
     name: 'National Achar Gosht Recipe Mix (45g)',
-    categoryId: 'cat_other',
+    categoryId: 'cat_spices_condiments',
     brandId: 'brand_national',
     variant: '45g Box',
     originType: 'local',
@@ -8290,7 +8375,7 @@ export const DEFAULT_PRODUCT_TEMPLATES: DefaultProductTemplateDef[] = [
   {
     id: 'tpl_national_fried_fish_50g',
     name: 'National Fried Fish Recipe Mix (50g)',
-    categoryId: 'cat_other',
+    categoryId: 'cat_spices_condiments',
     brandId: 'brand_national',
     variant: '50g Box',
     originType: 'local',
@@ -8303,7 +8388,7 @@ export const DEFAULT_PRODUCT_TEMPLATES: DefaultProductTemplateDef[] = [
   {
     id: 'tpl_national_daal_masala_50g',
     name: 'National Daal Masala Recipe Mix (50g)',
-    categoryId: 'cat_other',
+    categoryId: 'cat_spices_condiments',
     brandId: 'brand_national',
     variant: '50g Box',
     originType: 'local',
@@ -8316,7 +8401,7 @@ export const DEFAULT_PRODUCT_TEMPLATES: DefaultProductTemplateDef[] = [
   {
     id: 'tpl_national_sabzi_masala_50g',
     name: 'National Sabzi Masala Recipe Mix (50g)',
-    categoryId: 'cat_other',
+    categoryId: 'cat_spices_condiments',
     brandId: 'brand_national',
     variant: '50g Box',
     originType: 'local',
@@ -8329,7 +8414,7 @@ export const DEFAULT_PRODUCT_TEMPLATES: DefaultProductTemplateDef[] = [
   {
     id: 'tpl_national_pink_salt_800g',
     name: 'National Iodized Pink Himalayan Salt (800g)',
-    categoryId: 'cat_other',
+    categoryId: 'cat_spices_condiments',
     brandId: 'brand_national',
     variant: '800g Pouch',
     originType: 'local',
@@ -8342,7 +8427,7 @@ export const DEFAULT_PRODUCT_TEMPLATES: DefaultProductTemplateDef[] = [
   {
     id: 'tpl_national_chaat_masala_100g',
     name: 'National Chaat Masala (100g)',
-    categoryId: 'cat_other',
+    categoryId: 'cat_spices_condiments',
     brandId: 'brand_national',
     variant: '100g Box',
     originType: 'local',
@@ -8355,7 +8440,7 @@ export const DEFAULT_PRODUCT_TEMPLATES: DefaultProductTemplateDef[] = [
   {
     id: 'tpl_national_red_chilli_200g',
     name: 'National Red Chilli / Lal Mirch Powder (200g)',
-    categoryId: 'cat_other',
+    categoryId: 'cat_spices_condiments',
     brandId: 'brand_national',
     variant: '200g Pouch',
     originType: 'local',
@@ -8368,7 +8453,7 @@ export const DEFAULT_PRODUCT_TEMPLATES: DefaultProductTemplateDef[] = [
   {
     id: 'tpl_national_turmeric_200g',
     name: 'National Turmeric / Haldi Powder (200g)',
-    categoryId: 'cat_other',
+    categoryId: 'cat_spices_condiments',
     brandId: 'brand_national',
     variant: '200g Pouch',
     originType: 'local',
@@ -8381,7 +8466,7 @@ export const DEFAULT_PRODUCT_TEMPLATES: DefaultProductTemplateDef[] = [
   {
     id: 'tpl_national_tomato_ketchup_400g',
     name: 'National Tomato Ketchup (400g)',
-    categoryId: 'cat_other',
+    categoryId: 'cat_spices_condiments',
     brandId: 'brand_national',
     variant: '400g Pouch / Bottle',
     originType: 'local',
@@ -8394,7 +8479,7 @@ export const DEFAULT_PRODUCT_TEMPLATES: DefaultProductTemplateDef[] = [
   {
     id: 'tpl_national_tomato_ketchup_800g',
     name: 'National Tomato Ketchup (800g)',
-    categoryId: 'cat_other',
+    categoryId: 'cat_spices_condiments',
     brandId: 'brand_national',
     variant: '800g Stand-Up Pouch',
     originType: 'local',
@@ -8407,7 +8492,7 @@ export const DEFAULT_PRODUCT_TEMPLATES: DefaultProductTemplateDef[] = [
   {
     id: 'tpl_national_chili_garlic_400g',
     name: 'National Chili Garlic Sauce (400g)',
-    categoryId: 'cat_other',
+    categoryId: 'cat_spices_condiments',
     brandId: 'brand_national',
     variant: '400g Pouch / Bottle',
     originType: 'local',
@@ -8420,7 +8505,7 @@ export const DEFAULT_PRODUCT_TEMPLATES: DefaultProductTemplateDef[] = [
   {
     id: 'tpl_national_chili_garlic_800g',
     name: 'National Chili Garlic Sauce (800g)',
-    categoryId: 'cat_other',
+    categoryId: 'cat_spices_condiments',
     brandId: 'brand_national',
     variant: '800g Stand-Up Pouch',
     originType: 'local',
@@ -8433,7 +8518,7 @@ export const DEFAULT_PRODUCT_TEMPLATES: DefaultProductTemplateDef[] = [
   {
     id: 'tpl_national_soy_sauce_300ml',
     name: 'National Soy Sauce (300ml)',
-    categoryId: 'cat_other',
+    categoryId: 'cat_spices_condiments',
     brandId: 'brand_national',
     variant: '300ml Bottle',
     originType: 'local',
@@ -8446,7 +8531,7 @@ export const DEFAULT_PRODUCT_TEMPLATES: DefaultProductTemplateDef[] = [
   {
     id: 'tpl_national_chilli_sauce_300ml',
     name: 'National Chilli Sauce (300ml)',
-    categoryId: 'cat_other',
+    categoryId: 'cat_spices_condiments',
     brandId: 'brand_national',
     variant: '300ml Bottle',
     originType: 'local',
@@ -8459,7 +8544,7 @@ export const DEFAULT_PRODUCT_TEMPLATES: DefaultProductTemplateDef[] = [
   {
     id: 'tpl_national_classic_mayo_200g',
     name: 'National Classic Mayonnaise (200g)',
-    categoryId: 'cat_other',
+    categoryId: 'cat_spices_condiments',
     brandId: 'brand_national',
     variant: '200g Pouch / Jar',
     originType: 'local',
@@ -8472,7 +8557,7 @@ export const DEFAULT_PRODUCT_TEMPLATES: DefaultProductTemplateDef[] = [
   {
     id: 'tpl_national_garlic_mayo_200g',
     name: 'National Garlic Mayo (200g)',
-    categoryId: 'cat_other',
+    categoryId: 'cat_spices_condiments',
     brandId: 'brand_national',
     variant: '200g Pouch / Squeeze Bottle',
     originType: 'local',
@@ -8485,7 +8570,7 @@ export const DEFAULT_PRODUCT_TEMPLATES: DefaultProductTemplateDef[] = [
   {
     id: 'tpl_national_drizzl_burger_225g',
     name: "National Drizz'l American Classic Burger Sauce (225g)",
-    categoryId: 'cat_other',
+    categoryId: 'cat_spices_condiments',
     brandId: 'brand_national',
     variant: '225g Squeeze Bottle',
     originType: 'local',
@@ -8498,7 +8583,7 @@ export const DEFAULT_PRODUCT_TEMPLATES: DefaultProductTemplateDef[] = [
   {
     id: 'tpl_national_drizzl_peri_peri_280g',
     name: "National Drizz'l Peri Peri Sauce (280g)",
-    categoryId: 'cat_other',
+    categoryId: 'cat_spices_condiments',
     brandId: 'brand_national',
     variant: '280g Squeeze Bottle',
     originType: 'local',
@@ -8511,7 +8596,7 @@ export const DEFAULT_PRODUCT_TEMPLATES: DefaultProductTemplateDef[] = [
   {
     id: 'tpl_national_drizzl_sriracha_325g',
     name: "National Drizz'l Sriracha Sauce (325g)",
-    categoryId: 'cat_other',
+    categoryId: 'cat_spices_condiments',
     brandId: 'brand_national',
     variant: '325g Squeeze Bottle',
     originType: 'local',
@@ -8524,7 +8609,7 @@ export const DEFAULT_PRODUCT_TEMPLATES: DefaultProductTemplateDef[] = [
   {
     id: 'tpl_national_mango_pickle_400g',
     name: 'National Mango Pickle in Oil (400g)',
-    categoryId: 'cat_other',
+    categoryId: 'cat_spices_condiments',
     brandId: 'brand_national',
     variant: '400g Glass Jar',
     originType: 'local',
@@ -8537,7 +8622,7 @@ export const DEFAULT_PRODUCT_TEMPLATES: DefaultProductTemplateDef[] = [
   {
     id: 'tpl_national_hyderabadi_pickle_400g',
     name: 'National Hyderabadi Pickle in Oil (400g)',
-    categoryId: 'cat_other',
+    categoryId: 'cat_spices_condiments',
     brandId: 'brand_national',
     variant: '400g Glass Jar',
     originType: 'local',
@@ -8550,7 +8635,7 @@ export const DEFAULT_PRODUCT_TEMPLATES: DefaultProductTemplateDef[] = [
   {
     id: 'tpl_national_crushed_pickle_400g',
     name: 'National Crushed Mixed Pickle (400g)',
-    categoryId: 'cat_other',
+    categoryId: 'cat_spices_condiments',
     brandId: 'brand_national',
     variant: '400g Glass Jar',
     originType: 'local',
@@ -8563,7 +8648,7 @@ export const DEFAULT_PRODUCT_TEMPLATES: DefaultProductTemplateDef[] = [
   {
     id: 'tpl_national_tamarind_chutney_300g',
     name: 'National Imli / Tamarind Chutney Sauce (300g)',
-    categoryId: 'cat_other',
+    categoryId: 'cat_spices_condiments',
     brandId: 'brand_national',
     variant: '300g Bottle',
     originType: 'local',
@@ -8576,7 +8661,7 @@ export const DEFAULT_PRODUCT_TEMPLATES: DefaultProductTemplateDef[] = [
   {
     id: 'tpl_national_green_chutney_300g',
     name: 'National Green Mint Chutney Sauce (300g)',
-    categoryId: 'cat_other',
+    categoryId: 'cat_spices_condiments',
     brandId: 'brand_national',
     variant: '300g Bottle',
     originType: 'local',
@@ -8589,7 +8674,7 @@ export const DEFAULT_PRODUCT_TEMPLATES: DefaultProductTemplateDef[] = [
   {
     id: 'tpl_national_kheer_mix_155g',
     name: 'National Badami / Shahi Kheer Mix (155g)',
-    categoryId: 'cat_other',
+    categoryId: 'cat_grocery_staples',
     brandId: 'brand_national',
     variant: '155g Box',
     originType: 'local',
@@ -8602,7 +8687,7 @@ export const DEFAULT_PRODUCT_TEMPLATES: DefaultProductTemplateDef[] = [
   {
     id: 'tpl_national_custard_vanilla_275g',
     name: 'National Vanilla Custard Powder (275g)',
-    categoryId: 'cat_other',
+    categoryId: 'cat_grocery_staples',
     brandId: 'brand_national',
     variant: 'Vanilla · 275g Box',
     originType: 'local',
@@ -8615,7 +8700,7 @@ export const DEFAULT_PRODUCT_TEMPLATES: DefaultProductTemplateDef[] = [
   {
     id: 'tpl_national_custard_mango_275g',
     name: 'National Mango Custard Powder (275g)',
-    categoryId: 'cat_other',
+    categoryId: 'cat_grocery_staples',
     brandId: 'brand_national',
     variant: 'Mango · 275g Box',
     originType: 'local',
@@ -8628,7 +8713,7 @@ export const DEFAULT_PRODUCT_TEMPLATES: DefaultProductTemplateDef[] = [
   {
     id: 'tpl_national_custard_strawberry_275g',
     name: 'National Strawberry Custard Powder (275g)',
-    categoryId: 'cat_other',
+    categoryId: 'cat_grocery_staples',
     brandId: 'brand_national',
     variant: 'Strawberry · 275g Box',
     originType: 'local',
@@ -8641,7 +8726,7 @@ export const DEFAULT_PRODUCT_TEMPLATES: DefaultProductTemplateDef[] = [
   {
     id: 'tpl_national_custard_banana_275g',
     name: 'National Banana Custard Powder (275g)',
-    categoryId: 'cat_other',
+    categoryId: 'cat_grocery_staples',
     brandId: 'brand_national',
     variant: 'Banana · 275g Box',
     originType: 'local',
@@ -8654,7 +8739,7 @@ export const DEFAULT_PRODUCT_TEMPLATES: DefaultProductTemplateDef[] = [
   {
     id: 'tpl_national_jelly_strawberry_80g',
     name: 'National Crystal Jelly Strawberry (80g)',
-    categoryId: 'cat_other',
+    categoryId: 'cat_grocery_staples',
     brandId: 'brand_national',
     variant: 'Strawberry · 80g Box',
     originType: 'local',
@@ -8667,7 +8752,7 @@ export const DEFAULT_PRODUCT_TEMPLATES: DefaultProductTemplateDef[] = [
   {
     id: 'tpl_national_jelly_mango_80g',
     name: 'National Crystal Jelly Mango (80g)',
-    categoryId: 'cat_other',
+    categoryId: 'cat_grocery_staples',
     brandId: 'brand_national',
     variant: 'Mango · 80g Box',
     originType: 'local',
@@ -8680,7 +8765,7 @@ export const DEFAULT_PRODUCT_TEMPLATES: DefaultProductTemplateDef[] = [
   {
     id: 'tpl_national_vermicelli_150g',
     name: 'National Roasted Vermicelli / Seviyan (150g)',
-    categoryId: 'cat_other',
+    categoryId: 'cat_grocery_staples',
     brandId: 'brand_national',
     variant: '150g Packet',
     originType: 'local',
@@ -8693,7 +8778,7 @@ export const DEFAULT_PRODUCT_TEMPLATES: DefaultProductTemplateDef[] = [
   {
     id: 'tpl_national_jam_mixed_fruit_450g',
     name: 'National Mixed Fruit Jam (450g)',
-    categoryId: 'cat_other',
+    categoryId: 'cat_grocery_staples',
     brandId: 'brand_national',
     variant: '450g Glass Jar',
     originType: 'local',
@@ -8706,7 +8791,7 @@ export const DEFAULT_PRODUCT_TEMPLATES: DefaultProductTemplateDef[] = [
   {
     id: 'tpl_national_chunky_mango_jam_450g',
     name: 'National Chunky Mango Jam (450g)',
-    categoryId: 'cat_other',
+    categoryId: 'cat_grocery_staples',
     brandId: 'brand_national',
     variant: 'Chunky · 450g Glass Jar',
     originType: 'local',
@@ -8719,7 +8804,7 @@ export const DEFAULT_PRODUCT_TEMPLATES: DefaultProductTemplateDef[] = [
   {
     id: 'tpl_national_chunky_strawberry_jam_450g',
     name: 'National Chunky Strawberry Jam (450g)',
-    categoryId: 'cat_other',
+    categoryId: 'cat_grocery_staples',
     brandId: 'brand_national',
     variant: 'Chunky · 450g Glass Jar',
     originType: 'local',
@@ -8732,7 +8817,7 @@ export const DEFAULT_PRODUCT_TEMPLATES: DefaultProductTemplateDef[] = [
   {
     id: 'tpl_national_chunky_apple_jam_450g',
     name: 'National Chunky Apple Jam (450g)',
-    categoryId: 'cat_other',
+    categoryId: 'cat_grocery_staples',
     brandId: 'brand_national',
     variant: 'Chunky · 450g Glass Jar',
     originType: 'local',

@@ -75,6 +75,47 @@ export const DEFAULT_PRODUCT_CATEGORIES: Array<{
     description: 'Biscuits, chips, chocolates, candies, and packaged snacks',
   },
   {
+    id: 'cat_tea_coffee',
+    name: 'Tea, Coffee & Whiteners',
+    description:
+      'Black tea, green tea, tea bags, instant coffee, and liquid or powdered tea whiteners',
+  },
+  {
+    id: 'cat_dairy_milk',
+    name: 'Dairy & Milk',
+    description:
+      'UHT milk, fresh milk, dairy cream, butter, margarine, cheese, and flavored milk',
+  },
+  {
+    id: 'cat_cooking_oil_ghee',
+    name: 'Cooking Oil & Ghee',
+    description:
+      'Cooking oils, canola oil, soybean oil, banaspati ghee, and kitchen frying fats',
+  },
+  {
+    id: 'cat_spices_condiments',
+    name: 'Spices, Sauces & Condiments',
+    description:
+      'Recipe masalas, single spices, salt, ketchup, sauces, vinegars, pickles, chutneys, and ginger garlic pastes',
+  },
+  {
+    id: 'cat_grocery_staples',
+    name: 'Pantry Staples, Rice & Spreads',
+    description:
+      'Basmati rice, pasta, vermicelli, instant noodles, jams, honey, spreads, custards, and dessert mixes',
+  },
+  {
+    id: 'cat_frozen_foods',
+    name: 'Frozen Foods',
+    description:
+      'Frozen chicken nuggets, tenders, patties, parathas, and ready-to-cook frozen items',
+  },
+  {
+    id: 'cat_batteries',
+    name: 'Batteries & Electronics',
+    description: 'AA, AAA, and button-cell alkaline batteries and small counter electronics',
+  },
+  {
     id: 'cat_other',
     name: 'Other Products',
     description: 'General retail, seasonal items, and miscellaneous store goods',

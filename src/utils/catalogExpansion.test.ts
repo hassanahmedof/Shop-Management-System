@@ -6,7 +6,11 @@ import {
   getBrandSearchAliases,
   normalizeBrandKey,
 } from './brands';
-import { DEFAULT_PRODUCT_CATEGORIES } from './packaging';
+import {
+  DEFAULT_PRODUCT_CATEGORIES,
+  normalizeCategoryKey,
+  sortCategoriesForDisplay,
+} from './packaging';
 import {
   createTemplateSearchIndex,
   normalizeTemplateKey,
@@ -39,6 +43,33 @@ describe('CareMart catalog integrity & 6-brand expansion', () => {
   const liveBrands: Brand[] = DEFAULT_PRODUCT_BRANDS.map(toLiveBrand);
   const liveCategories: Category[] = DEFAULT_PRODUCT_CATEGORIES.map(toLiveCategory);
 
+  it('keeps zero duplicate category IDs or normalized names and keeps cat_other as fallback', () => {
+    const idSet = new Set<string>();
+    const keySet = new Set<string>();
+
+    for (const cat of DEFAULT_PRODUCT_CATEGORIES) {
+      expect(idSet.has(cat.id), `Duplicate category id: ${cat.id}`).toBe(false);
+      idSet.add(cat.id);
+
+      const key = normalizeCategoryKey(cat.name);
+      expect(key.length).toBeGreaterThan(0);
+      expect(keySet.has(key), `Duplicate category key: ${key}`).toBe(false);
+      keySet.add(key);
+    }
+
+    expect(DEFAULT_PRODUCT_CATEGORIES[DEFAULT_PRODUCT_CATEGORIES.length - 1].id).toBe('cat_other');
+    expect(idSet.has('cat_tea_coffee')).toBe(true);
+    expect(idSet.has('cat_dairy_milk')).toBe(true);
+    expect(idSet.has('cat_cooking_oil_ghee')).toBe(true);
+    expect(idSet.has('cat_spices_condiments')).toBe(true);
+    expect(idSet.has('cat_grocery_staples')).toBe(true);
+    expect(idSet.has('cat_frozen_foods')).toBe(true);
+    expect(idSet.has('cat_batteries')).toBe(true);
+
+    const sorted = sortCategoriesForDisplay([...liveCategories].reverse());
+    expect(sorted.map((c) => c.id)).toEqual(DEFAULT_PRODUCT_CATEGORIES.map((c) => c.id));
+  });
+
   it('keeps zero duplicate brand IDs and zero normalized brand key collisions', () => {
     const idSet = new Set<string>();
     const keySet = new Set<string>();
@@ -56,7 +87,7 @@ describe('CareMart catalog integrity & 6-brand expansion', () => {
     }
   });
 
-  it('includes all 6 target brands with accurate category associations', () => {
+  it('includes all 6 target brands and Nofea with accurate category associations', () => {
     const byId = new Map(DEFAULT_PRODUCT_BRANDS.map((b) => [b.id, b]));
 
     expect(byId.get('brand_leo')?.categoryIds).toEqual(
@@ -68,15 +99,115 @@ describe('CareMart catalog integrity & 6-brand expansion', () => {
     expect(byId.get('brand_mothercare')?.categoryIds).toEqual(
       expect.arrayContaining(['cat_baby_care', 'cat_wipes'])
     );
-    expect(byId.get('brand_shangrila')?.categoryIds).toEqual(
-      expect.arrayContaining(['cat_other'])
-    );
+    expect(byId.get('brand_shangrila')?.categoryIds).toEqual(['cat_spices_condiments']);
     expect(byId.get('brand_shan')?.categoryIds).toEqual(
-      expect.arrayContaining(['cat_other', 'cat_snacks'])
+      expect.arrayContaining(['cat_spices_condiments', 'cat_snacks'])
     );
     expect(byId.get('brand_national')?.categoryIds).toEqual(
-      expect.arrayContaining(['cat_other', 'cat_snacks'])
+      expect.arrayContaining(['cat_spices_condiments', 'cat_grocery_staples', 'cat_snacks'])
     );
+    expect(byId.get('brand_nofea')?.categoryIds).toEqual(['cat_hygiene']);
+    expect(byId.get('brand_nofea')?.name).toBe('Nofea');
+  });
+
+  it('removes miscategorized brands from cat_other and places them into proper categories', () => {
+    const byId = new Map(DEFAULT_PRODUCT_BRANDS.map((b) => [b.id, b]));
+
+    const brandsInOther = DEFAULT_PRODUCT_BRANDS.filter((b) => b.categoryIds.includes('cat_other'));
+    expect(brandsInOther).toHaveLength(0);
+
+    // Tea, Coffee & Whiteners
+    for (const id of [
+      'brand_tapal',
+      'brand_lipton',
+      'brand_brookebond',
+      'brand_vitaltea',
+      'brand_kashmirtea',
+      'brand_everyday',
+      'brand_nescafe',
+      'brand_tarang',
+      'brand_mezan',
+      'brand_hemani',
+    ]) {
+      expect(byId.get(id)?.categoryIds).toContain('cat_tea_coffee');
+    }
+
+    // Dairy & Milk
+    for (const id of [
+      'brand_olpers',
+      'brand_milkpak',
+      'brand_nurpur',
+      'brand_haleeb',
+      'brand_dayfresh',
+      'brand_prema',
+      'brand_adams',
+      'brand_tarang',
+      'brand_nido',
+      'brand_milo',
+      'brand_blueband',
+    ]) {
+      expect(byId.get(id)?.categoryIds).toContain('cat_dairy_milk');
+    }
+
+    // Cooking Oil & Ghee
+    for (const id of [
+      'brand_dalda',
+      'brand_mezan',
+      'brand_habib',
+      'brand_kisan',
+      'brand_soyasupreme',
+      'brand_kashmiroil',
+      'brand_tullo',
+      'brand_sufi',
+    ]) {
+      expect(byId.get(id)?.categoryIds).toContain('cat_cooking_oil_ghee');
+    }
+    expect(byId.get('brand_sufi')?.categoryIds).toContain('cat_household_cleaning');
+
+    // Spices, Sauces & Condiments
+    for (const id of [
+      'brand_shan',
+      'brand_national',
+      'brand_shangrila',
+      'brand_mitchells',
+      'brand_tops',
+      'brand_shezan',
+      'brand_ahmedfoods',
+      'brand_laziza',
+    ]) {
+      expect(byId.get(id)?.categoryIds).toContain('cat_spices_condiments');
+    }
+
+    // Pantry Staples, Rice & Spreads
+    for (const id of [
+      'brand_guard',
+      'brand_falak',
+      'brand_rafhan',
+      'brand_youngs',
+      'brand_knorr',
+      'brand_kolson',
+      'brand_bakeparlor',
+      'brand_indomie',
+      'brand_maggi',
+      'brand_nutella',
+    ]) {
+      expect(byId.get(id)?.categoryIds).toContain('cat_grocery_staples');
+    }
+
+    // Frozen & Batteries
+    expect(byId.get('brand_kns')?.categoryIds).toEqual(['cat_frozen_foods']);
+    expect(byId.get('brand_energizer')?.categoryIds).toEqual(['cat_batteries']);
+    expect(byId.get('brand_duracell')?.categoryIds).toEqual(['cat_batteries']);
+
+    // Unrelated core brands remain strictly unchanged
+    expect(byId.get('brand_pampers')?.categoryIds).toEqual(['cat_diapers', 'cat_wipes']);
+    expect(byId.get('brand_always')?.categoryIds).toEqual(['cat_hygiene']);
+    expect(byId.get('brand_butterfly')?.categoryIds).toEqual(['cat_hygiene']);
+    expect(byId.get('brand_pepsi')?.categoryIds).toEqual(['cat_cold_drinks']);
+    expect(byId.get('brand_aquafina')?.categoryIds).toEqual(['cat_water_juices']);
+    expect(byId.get('brand_lays')?.categoryIds).toEqual(['cat_snacks']);
+    expect(byId.get('brand_durex')?.categoryIds).toEqual(['cat_sexual_wellness']);
+    expect(byId.get('brand_surfexcel')?.categoryIds).toEqual(['cat_household_cleaning']);
   });
 
   it('recognizes spelling and search aliases without creating duplicate brands', () => {
@@ -93,6 +224,7 @@ describe('CareMart catalog integrity & 6-brand expansion', () => {
     expect(findExactBrandMatch('LEO', liveBrands)?.id).toBe('brand_leo');
     expect(findExactBrandMatch('RoyalOzone', liveBrands)?.id).toBe('brand_royalozone');
     expect(findExactBrandMatch('Shangrila', liveBrands)?.id).toBe('brand_shangrila');
+    expect(findExactBrandMatch('Nofea', liveBrands)?.id).toBe('brand_nofea');
 
     expect(getBrandSearchAliases('Shan')).toContain('shaan');
   });
@@ -112,6 +244,7 @@ describe('CareMart catalog integrity & 6-brand expansion', () => {
       keySet.add(nKey);
 
       expect(catIdSet.has(tpl.categoryId), `Unknown categoryId ${tpl.categoryId} on ${tpl.id}`).toBe(true);
+      expect(tpl.categoryId, `Leftover cat_other on ${tpl.id}`).not.toBe('cat_other');
       const brandDef = brandMap.get(tpl.brandId);
       expect(brandDef, `Unknown brandId ${tpl.brandId} on ${tpl.id}`).toBeDefined();
       expect(
@@ -139,7 +272,7 @@ describe('CareMart catalog integrity & 6-brand expansion', () => {
     }
   });
 
-  it('preserves existing legacy template IDs and adds verified SKU coverage for all 6 brands', () => {
+  it('preserves existing legacy template IDs and adds verified SKU coverage for all 6 brands and Nofea', () => {
     const ids = new Set(DEFAULT_PRODUCT_TEMPLATES.map((t) => t.id));
     expect(ids.has('tpl_leo_diapers')).toBe(true);
     expect(ids.has('tpl_mothercare_bath_300')).toBe(true);
@@ -148,6 +281,17 @@ describe('CareMart catalog integrity & 6-brand expansion', () => {
     expect(ids.has('tpl_national_pickle_300g')).toBe(true);
     expect(ids.has('tpl_shan_biryani_masala_50g')).toBe(true);
     expect(ids.has('tpl_shan_karahi_50g')).toBe(true);
+
+    // Nofea feminine hygiene templates
+    const nofeaTemplates = DEFAULT_PRODUCT_TEMPLATES.filter((t) => t.brandId === 'brand_nofea');
+    expect(nofeaTemplates).toHaveLength(5);
+    expect(nofeaTemplates.every((t) => t.categoryId === 'cat_hygiene')).toBe(true);
+    expect(nofeaTemplates.every((t) => (t.suggestedSalePrice || 0) > 0)).toBe(true);
+    expect(ids.has('tpl_nofea_maxi_thick_long_9')).toBe(true);
+    expect(ids.has('tpl_nofea_maxi_thick_xl_8')).toBe(true);
+    expect(ids.has('tpl_nofea_ultra_thin_xl_7')).toBe(true);
+    expect(ids.has('tpl_nofea_maxi_thick_16')).toBe(true);
+    expect(ids.has('tpl_nofea_maxi_thick_26')).toBe(true);
 
     const countByBrand = (brandId: string) =>
       DEFAULT_PRODUCT_TEMPLATES.filter((t) => t.brandId === brandId).length;
@@ -160,7 +304,7 @@ describe('CareMart catalog integrity & 6-brand expansion', () => {
     expect(countByBrand('brand_royalozone')).toBeGreaterThanOrEqual(9);
   });
 
-  it('filters templates accurately by category and brand and resolves "Shaan" searches to Shan', () => {
+  it('filters templates accurately by category and brand and resolves "Shaan" and "Nofea" searches', () => {
     const liveTemplates: ProductTemplate[] = DEFAULT_PRODUCT_TEMPLATES.map((def) => {
       const resolved = resolveTemplateCategoryAndBrand(def, liveCategories, liveBrands);
       return {
@@ -182,6 +326,14 @@ describe('CareMart catalog integrity & 6-brand expansion', () => {
     expect(shaanMatches.some((t) => t.id === 'tpl_shan_biryani_masala_50g')).toBe(true);
     expect(shaanMatches.some((t) => t.id === 'tpl_shan_shoop_chatpata_65g')).toBe(true);
 
+    // Searching "nofea" within Hygiene & Sanitary finds all 5 sanitary pad SKUs
+    const nofeaMatches = queryTemplateIndex(index, {
+      categoryId: 'cat_hygiene',
+      brandId: 'brand_nofea',
+      query: 'nofea',
+    });
+    expect(nofeaMatches).toHaveLength(5);
+
     // Category + brand filtering isolates matching items cleanly
     const wipesLeo = queryTemplateIndex(index, { categoryId: 'cat_wipes', brandId: 'brand_leo' });
     expect(wipesLeo.length).toBeGreaterThanOrEqual(3);
@@ -193,17 +345,37 @@ describe('CareMart catalog integrity & 6-brand expansion', () => {
     });
     expect(diapersRoyalOzone).toHaveLength(6);
 
-    const shangrilaOther = queryTemplateIndex(index, {
-      categoryId: 'cat_other',
+    const shangrilaCondiments = queryTemplateIndex(index, {
+      categoryId: 'cat_spices_condiments',
       brandId: 'brand_shangrila',
     });
-    expect(shangrilaOther.some((t) => t.id === 'tpl_shangrila_worcestershire_300ml')).toBe(true);
-    expect(shangrilaOther.some((t) => t.id === 'tpl_shangrila_apple_cider_vinegar_485ml')).toBe(true);
+    expect(shangrilaCondiments.some((t) => t.id === 'tpl_shangrila_worcestershire_300ml')).toBe(true);
+    expect(shangrilaCondiments.some((t) => t.id === 'tpl_shangrila_apple_cider_vinegar_485ml')).toBe(true);
 
-    // Smart name hint recognizes "Shaan" and Mothercare variants
+    const tapalTea = queryTemplateIndex(index, {
+      categoryId: 'cat_tea_coffee',
+      brandId: 'brand_tapal',
+    });
+    expect(tapalTea.length).toBeGreaterThanOrEqual(6);
+
+    const olpersDairy = queryTemplateIndex(index, {
+      categoryId: 'cat_dairy_milk',
+      brandId: 'brand_olpers',
+    });
+    expect(olpersDairy).toHaveLength(4);
+
+    // Smart name hints resolve to reclassified categories and Nofea hygiene
     const shaanHint = suggestCategoryAndBrandFromName('Shaan Sindhi Biryani 60g', liveCategories, liveBrands);
     expect(shaanHint.brandId).toBe('brand_shan');
-    expect(shaanHint.categoryId).toBe('cat_other');
+    expect(shaanHint.categoryId).toBe('cat_spices_condiments');
+
+    const nofeaHint = suggestCategoryAndBrandFromName(
+      'Nofea Regular Maxi Thick Long (9 pads)',
+      liveCategories,
+      liveBrands
+    );
+    expect(nofeaHint.brandId).toBe('brand_nofea');
+    expect(nofeaHint.categoryId).toBe('cat_hygiene');
 
     const royalOzoneHint = suggestCategoryAndBrandFromName(
       'Royal Ozone Baby Diapers Large',

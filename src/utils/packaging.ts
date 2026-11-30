@@ -568,19 +568,24 @@ export interface SelectablePurchaseUnit {
   unitName: string;
   conversionQty: number;
   purchasePrice: number;
+  salePrice: number;
   isBase: boolean;
   isDefaultPurchase: boolean;
 }
 
 export function getAllowedPurchaseUnits(
-  product: Pick<Product, 'unit' | 'baseUnit' | 'purchasePrice' | 'packagingUnits'>
+  product: Pick<Product, 'unit' | 'baseUnit' | 'purchasePrice' | 'packagingUnits'> & {
+    salePrice?: number;
+  }
 ): SelectablePurchaseUnit[] {
   const baseUnit = getEffectiveBaseUnit(product);
   const baseLower = baseUnit.toLowerCase();
+  const baseSalePrice = Math.max(0, roundMoney(Number(product.salePrice) || 0));
   const baseOption: SelectablePurchaseUnit = {
     unitName: baseUnit,
     conversionQty: 1,
     purchasePrice: Math.max(0, roundMoney(Number(product.purchasePrice) || 0)),
+    salePrice: baseSalePrice,
     isBase: true,
     isDefaultPurchase: true,
   };
@@ -598,10 +603,12 @@ export function getAllowedPurchaseUnits(
       baseOption.isDefaultPurchase = false;
     }
 
+    const pkgSale = Math.max(0, roundMoney(Number(pkg.salePrice) || 0));
     options.push({
       unitName,
       conversionQty: conv,
       purchasePrice: Math.max(0, roundMoney(Number(pkg.purchasePrice) || 0)),
+      salePrice: pkgSale > 0 ? pkgSale : roundMoney(baseSalePrice * conv),
       isBase: false,
       isDefaultPurchase: Boolean(pkg.isDefaultPurchase),
     });

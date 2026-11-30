@@ -42,6 +42,8 @@ interface PurchaseRowDraft {
   conversionFactor: number;
   quantity: string;
   purchasePricePerUnit: string;
+  salePricePerUnit: string;
+  initialSalePricePerUnit: number;
   expiryDate: string;
 }
 
@@ -214,7 +216,10 @@ export function PurchasesPage() {
               productId,
               unitName: defUnit ? defUnit.unitName : '',
               conversionFactor: defUnit ? defUnit.conversionQty : 1,
-              purchasePricePerUnit: defUnit ? String(defUnit.purchasePrice) : '0',
+              purchasePricePerUnit:
+                defUnit && defUnit.purchasePrice > 0 ? String(defUnit.purchasePrice) : '',
+              salePricePerUnit: defUnit ? String(defUnit.salePrice) : '',
+              initialSalePricePerUnit: defUnit ? defUnit.salePrice : 0,
             }
           : r
       )
@@ -234,7 +239,9 @@ export function PurchasesPage() {
           ...r,
           unitName: picked.unitName,
           conversionFactor: picked.conversionQty,
-          purchasePricePerUnit: String(picked.purchasePrice),
+          purchasePricePerUnit: picked.purchasePrice > 0 ? String(picked.purchasePrice) : '',
+          salePricePerUnit: String(picked.salePrice),
+          initialSalePricePerUnit: picked.salePrice,
         };
       })
     );
@@ -257,6 +264,7 @@ export function PurchasesPage() {
         const updated = { ...existing, quantity: String(nextQty) };
         return [updated, ...prev.filter((r) => r.key !== existing.key)];
       });
+      setExpandedRowKey(existing.key);
       showToast({
         id: 'purchase-product-added',
         title: 'Product updated in purchase',
@@ -268,7 +276,6 @@ export function PurchasesPage() {
     }
 
     const newKey = `po-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
-    const hasMultipleUnits = getAllowedPurchaseUnits(prod).length > 1;
     setRows((prev) => [
       {
         key: newKey,
@@ -276,18 +283,18 @@ export function PurchasesPage() {
         unitName: defUnit.unitName,
         conversionFactor: defUnit.conversionQty,
         quantity: '1',
-        purchasePricePerUnit: String(defUnit.purchasePrice),
+        purchasePricePerUnit: defUnit.purchasePrice > 0 ? String(defUnit.purchasePrice) : '',
+        salePricePerUnit: String(defUnit.salePrice),
+        initialSalePricePerUnit: defUnit.salePrice,
         expiryDate: prod.expiryDate || '',
       },
       ...prev.filter((r) => Boolean(r.productId)),
     ]);
-    if (hasMultipleUnits) {
-      setExpandedRowKey(newKey);
-    }
+    setExpandedRowKey(newKey);
     showToast({
       id: 'purchase-product-added',
       title: 'Product added to purchase',
-      message: `${prod.name} (${defUnit.unitName} · ${formatPKR(defUnit.purchasePrice)})`,
+      message: `${prod.name} (${defUnit.unitName} · ${defUnit.purchasePrice > 0 ? formatPKR(defUnit.purchasePrice) : 'Enter cost'})`,
       tone: 'success',
       durationMs: 2000,
     });
@@ -312,12 +319,41 @@ export function PurchasesPage() {
 
     const items: PurchaseLineDraft[] = [];
     for (const r of activeRows) {
+      const prodName = productMap.get(r.productId)?.name || 'selected product';
       const qty = roundStockQty(Number(r.quantity));
-      const unitCost = Number(r.purchasePricePerUnit);
-      if (!Number.isFinite(qty) || qty <= 0 || !Number.isFinite(unitCost) || unitCost < 0) {
-        setError('Enter valid quantities and unit purchase prices.');
+      if (!Number.isFinite(qty) || qty <= 0) {
+        setExpandedRowKey(r.key);
+        setError(`Enter a valid quantity greater than 0 for "${prodName}".`);
         return;
       }
+
+      const rawCost = r.purchasePricePerUnit.trim();
+      const parsedCost = rawCost === '' ? NaN : Number(rawCost);
+      if (!Number.isFinite(parsedCost) || parsedCost <= 0) {
+        setExpandedRowKey(r.key);
+        setError(`Purchase cost is required and must be greater than 0 for "${prodName}".`);
+        return;
+      }
+      const unitCost = roundMoney(parsedCost);
+
+      const rawSell = r.salePricePerUnit.trim();
+      const parsedSell = rawSell === '' ? NaN : Number(rawSell);
+      if (!Number.isFinite(parsedSell) || parsedSell < 0) {
+        setExpandedRowKey(r.key);
+        setError(`Enter a valid sell price for "${prodName}".`);
+        return;
+      }
+      const unitSell = roundMoney(parsedSell);
+
+      if (unitSell < unitCost) {
+        setExpandedRowKey(r.key);
+        setError(
+          `Sell price (${formatPKR(unitSell)}) cannot be less than purchase cost (${formatPKR(unitCost)}) for "${prodName}".`
+        );
+        return;
+      }
+
+      const sellChanged = unitSell !== roundMoney(r.initialSalePricePerUnit);
       items.push({
         productId: r.productId,
         unitName: r.unitName || undefined,
@@ -325,6 +361,7 @@ export function PurchasesPage() {
         expiryDate: r.expiryDate || '',
         quantity: qty,
         purchasePricePerUnit: unitCost,
+        ...(sellChanged ? { salePricePerUnit: unitSell } : {}),
       });
     }
 
@@ -609,7 +646,7 @@ export function PurchasesPage() {
           </div>
         )}
 
-        <form onSubmit={handleSavePurchase} className="space-y-3.5">
+        <form noValidate onSubmit={handleSavePurchase} className="space-y-3.5">
           <div className="grid grid-cols-2 lg:grid-cols-4 gap-2.5 sm:gap-3">
             <div>
               <label className="block text-[11px] font-medium text-[var(--cm-text-secondary)] mb-1">
@@ -772,7 +809,9 @@ export function PurchasesPage() {
                       unitName: '',
                       conversionFactor: 1,
                       quantity: '1',
-                      purchasePricePerUnit: '0',
+                      purchasePricePerUnit: '',
+                      salePricePerUnit: '',
+                      initialSalePricePerUnit: 0,
                       expiryDate: '',
                     },
                     ...prev,
@@ -810,7 +849,7 @@ export function PurchasesPage() {
             <div className="border border-[var(--cm-border)] rounded-xl cm-surface">
               <div className="px-3 py-2 bg-[var(--cm-bg-subtle)] border-b border-[var(--cm-border)] rounded-t-[11px] flex items-center justify-between text-[11px] font-semibold text-[var(--cm-text-secondary)]">
                 <span>Purchased Items ({formatNumber(rows.length)})</span>
-                <span>Tap row to edit unit, cost or expiry</span>
+                <span>Tap row to edit unit, cost, sell price or expiry</span>
               </div>
               <div className="divide-y divide-[var(--cm-border)]">
                 {rows.map((row) => {
@@ -819,8 +858,32 @@ export function PurchasesPage() {
                   const baseUnit = getEffectiveBaseUnit(selectedProd);
                   const displayUnit = row.unitName || baseUnit;
                   const qty = Number(row.quantity) || 0;
-                  const cost = Number(row.purchasePricePerUnit) || 0;
-                  const lineTotal = roundMoney(qty * cost);
+                  const rawCostStr = row.purchasePricePerUnit.trim();
+                  const parsedCost = rawCostStr === '' ? NaN : Number(rawCostStr);
+                  const cost = Number.isFinite(parsedCost) ? parsedCost : 0;
+                  const costInvalid =
+                    Boolean(selectedProd) && (!Number.isFinite(parsedCost) || parsedCost <= 0);
+                  const rawSellStr = row.salePricePerUnit.trim();
+                  const parsedSell = rawSellStr === '' ? NaN : Number(rawSellStr);
+                  const sellInvalid =
+                    Boolean(selectedProd) && (!Number.isFinite(parsedSell) || parsedSell < 0);
+                  const sellBelowCost =
+                    Boolean(selectedProd) &&
+                    !costInvalid &&
+                    !sellInvalid &&
+                    roundMoney(parsedSell) < roundMoney(parsedCost);
+                  const sellChanged =
+                    Boolean(selectedProd) &&
+                    !sellInvalid &&
+                    roundMoney(parsedSell) !== roundMoney(row.initialSalePricePerUnit);
+                  const rowInlineError = costInvalid
+                    ? 'Purchase cost is required and must be greater than 0.'
+                    : sellInvalid
+                      ? 'Sell price is required.'
+                      : sellBelowCost
+                        ? `Sell price (${formatPKR(roundMoney(parsedSell))}) cannot be less than purchase cost (${formatPKR(roundMoney(parsedCost))}).`
+                        : null;
+                  const lineTotal = roundMoney(qty * Math.max(0, cost));
                   const baseDelta = roundStockQty(qty * (row.conversionFactor || 1));
                   const isExpanded = expandedRowKey === row.key || !row.productId;
                   const allowFractional = isFractionalUnit(displayUnit);
@@ -845,11 +908,22 @@ export function PurchasesPage() {
                               )}
                             </span>
                             <div className="min-w-0">
-                              <div className="text-xs sm:text-sm font-medium text-[var(--cm-text-primary)] truncate">
-                                {selectedProd ? selectedProd.name : 'Select product...'}
+                              <div className="text-xs sm:text-sm font-medium text-[var(--cm-text-primary)] truncate flex items-center gap-1.5">
+                                <span className="truncate">
+                                  {selectedProd ? selectedProd.name : 'Select product...'}
+                                </span>
+                                {rowInlineError && (
+                                  <span className="text-[10px] font-semibold text-[var(--cm-danger)] shrink-0">
+                                    Check pricing
+                                  </span>
+                                )}
                               </div>
                               <div className="text-[11px] text-[var(--cm-text-muted)] font-mono-num tabular-nums truncate">
-                                {formatNumber(qty)} {displayUnit} × {formatPKR(cost)}
+                                {formatNumber(qty)} {displayUnit} ×{' '}
+                                {cost > 0 ? formatPKR(cost) : 'Cost required'}
+                                {selectedProd && !sellInvalid
+                                  ? ` · Sell ${formatPKR(roundMoney(parsedSell))}`
+                                  : ''}
                                 {selectedProd && row.conversionFactor > 1
                                   ? ` (= +${formatNumber(baseDelta)} ${pluralizeUnit(baseUnit, baseDelta)})`
                                   : ''}
@@ -876,7 +950,7 @@ export function PurchasesPage() {
 
                       {isExpanded && (
                         <div className="px-3 py-2.5 cm-subtle border-t border-[var(--cm-border)] group-last:rounded-b-[11px] grid grid-cols-1 sm:grid-cols-12 gap-2.5 items-end touch-pan-y">
-                          <div className="sm:col-span-4">
+                          <div className="sm:col-span-3">
                             <label className="block text-[11px] font-medium text-[var(--cm-text-secondary)] mb-1">
                               Product
                             </label>
@@ -895,7 +969,7 @@ export function PurchasesPage() {
                             />
                           </div>
 
-                          <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 sm:col-span-8">
+                          <div className="grid grid-cols-2 sm:grid-cols-5 gap-2 sm:col-span-9">
                             <div>
                               <label className="block text-[11px] font-medium text-[var(--cm-text-secondary)] mb-1">
                                 Purchase Unit
@@ -922,10 +996,14 @@ export function PurchasesPage() {
                             </div>
 
                             <div>
-                              <label className="block text-[11px] font-medium text-[var(--cm-text-secondary)] mb-1">
+                              <label
+                                htmlFor={`purchase-qty-${row.key}`}
+                                className="block text-[11px] font-medium text-[var(--cm-text-secondary)] mb-1"
+                              >
                                 Qty ({displayUnit})
                               </label>
                               <input
+                                id={`purchase-qty-${row.key}`}
                                 type="number"
                                 min={allowFractional ? '0.001' : '1'}
                                 step={allowFractional ? '0.001' : '1'}
@@ -940,13 +1018,20 @@ export function PurchasesPage() {
                             </div>
 
                             <div>
-                              <label className="block text-[11px] font-medium text-[var(--cm-text-secondary)] mb-1">
-                                Cost / {displayUnit} (PKR)
+                              <label
+                                htmlFor={`purchase-cost-${row.key}`}
+                                className="block text-[11px] font-medium text-[var(--cm-text-secondary)] mb-1"
+                              >
+                                Cost / {displayUnit} (PKR) *
                               </label>
                               <input
+                                id={`purchase-cost-${row.key}`}
                                 type="number"
-                                min={0}
+                                required
+                                min="0.01"
                                 step="0.01"
+                                placeholder="Required"
+                                aria-invalid={costInvalid}
                                 value={row.purchasePricePerUnit}
                                 onChange={(e) =>
                                   setRows((prev) =>
@@ -955,15 +1040,54 @@ export function PurchasesPage() {
                                     )
                                   )
                                 }
-                                className="cm-input w-full min-h-[38px] px-2.5 py-1.5 text-sm border rounded-lg font-mono-num"
+                                className={`cm-input w-full min-h-[38px] px-2.5 py-1.5 text-sm border rounded-lg font-mono-num ${
+                                  costInvalid
+                                    ? 'border-[var(--cm-danger)] focus:ring-[var(--cm-danger)]'
+                                    : ''
+                                }`}
                               />
                             </div>
 
                             <div>
-                              <label className="block text-[11px] font-medium text-[var(--cm-text-secondary)] mb-1">
+                              <label
+                                htmlFor={`purchase-sell-${row.key}`}
+                                className="block text-[11px] font-medium text-[var(--cm-text-secondary)] mb-1"
+                              >
+                                Sell / {displayUnit} (PKR) *
+                              </label>
+                              <input
+                                id={`purchase-sell-${row.key}`}
+                                type="number"
+                                required
+                                min="0.01"
+                                step="0.01"
+                                placeholder="Sell price"
+                                aria-invalid={sellInvalid || sellBelowCost}
+                                value={row.salePricePerUnit}
+                                onChange={(e) =>
+                                  setRows((prev) =>
+                                    prev.map((r) =>
+                                      r.key === row.key ? { ...r, salePricePerUnit: e.target.value } : r
+                                    )
+                                  )
+                                }
+                                className={`cm-input w-full min-h-[38px] px-2.5 py-1.5 text-sm border rounded-lg font-mono-num ${
+                                  sellInvalid || sellBelowCost
+                                    ? 'border-[var(--cm-danger)] focus:ring-[var(--cm-danger)]'
+                                    : ''
+                                }`}
+                              />
+                            </div>
+
+                            <div>
+                              <label
+                                htmlFor={`purchase-expiry-${row.key}`}
+                                className="block text-[11px] font-medium text-[var(--cm-text-secondary)] mb-1"
+                              >
                                 Batch Expiry
                               </label>
                               <input
+                                id={`purchase-expiry-${row.key}`}
                                 type="date"
                                 value={row.expiryDate}
                                 onChange={(e) =>
@@ -976,6 +1100,15 @@ export function PurchasesPage() {
                             </div>
                           </div>
 
+                          {rowInlineError && (
+                            <div
+                              role="alert"
+                              className="sm:col-span-12 px-2.5 py-1.5 rounded-lg bg-[var(--cm-danger-soft)] border border-[var(--cm-danger-border)] text-[11px] font-medium text-[var(--cm-danger)]"
+                            >
+                              {rowInlineError}
+                            </div>
+                          )}
+
                           {selectedProd && qty > 0 && (
                             <div className="sm:col-span-12 flex flex-wrap items-center justify-between gap-2 pt-1.5 border-t border-[var(--cm-border)] text-[11px] font-mono-num tabular-nums text-[var(--cm-text-secondary)]">
                               <span>
@@ -986,6 +1119,11 @@ export function PurchasesPage() {
                                 {baseDelta > 0 && (
                                   <span className="ml-2 text-[var(--cm-text-muted)]">
                                     · Unit cost: {formatPKR(roundMoney(lineTotal / baseDelta))} / {baseUnit}
+                                  </span>
+                                )}
+                                {sellChanged && !sellBelowCost && (
+                                  <span className="ml-2 text-[var(--cm-accent-text)] font-semibold">
+                                    · Updates sell price to {formatPKR(roundMoney(parsedSell))} / {displayUnit}
                                   </span>
                                 )}
                               </span>

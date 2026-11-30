@@ -276,7 +276,7 @@ function isStaffCatalogEntryInSync(
     Boolean(cur.isReturnable) !== Boolean(p.isReturnable) ||
     (cur.returnableUnitName || '') !== clipField(p.returnableUnitName, 40) ||
     (cur.depositPerReturnable ?? 0) !== Math.max(0, roundMoney(p.depositPerReturnable || 0)) ||
-    cur.isActive !== Boolean(p.isActive)
+    cur.isActive !== (p.isActive !== false)
   ) {
     return false;
   }

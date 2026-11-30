@@ -215,7 +215,7 @@ export async function syncStaffCatalogDocuments(
       Boolean(cur.isReturnable) !== isReturnable ||
       (cur.returnableUnitName || '') !== returnableUnitName ||
       (cur.depositPerReturnable ?? 0) !== depositPerReturnable ||
-      cur.isActive !== Boolean(p.isActive) ||
+      cur.isActive !== (p.isActive !== false) ||
       curKey !== allowedKey;
 
     if (needsUpdate) {
@@ -238,7 +238,7 @@ export async function syncStaffCatalogDocuments(
           isReturnable,
           returnableUnitName,
           depositPerReturnable,
-          isActive: Boolean(p.isActive),
+          isActive: p.isActive !== false,
           allowedStaffUids,
           updatedAt: serverTimestamp(),
         });

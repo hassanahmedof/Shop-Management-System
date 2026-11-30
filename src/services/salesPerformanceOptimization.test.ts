@@ -908,6 +908,59 @@ describe('P1-P5 Sales Performance Optimizations & Safety Guarantees', () => {
       expect(store.counts.batchOps).toBe(0);
     });
 
+    it('syncStaffCatalogDocuments treats newly created products with isActive === undefined as active (isActive: true) and keeps isActive === false inactive', async () => {
+      const pUndefined = makeProduct(10, { currentStock: 15 });
+      delete (pUndefined as { isActive?: boolean }).isActive;
+      const pInactive = makeProduct(11, { currentStock: 8, isActive: false });
+      const staff: StaffMember[] = [
+        {
+          id: 'st_1',
+          ownerUid: SHOP_ID,
+          shopId: SHOP_ID,
+          shopCode: 'CM01',
+          authUid: 'staff_auth_1',
+          name: 'Cashier',
+          phone: '03000000000',
+          username: 'cashier',
+          usernameLower: 'cashier',
+          loginVersion: 1,
+          isActive: true,
+          permissions: {
+            canAddSales: true,
+            canViewOwnSales: true,
+            canViewStock: true,
+          },
+        } as StaffMember,
+      ];
+
+      store.resetCounts();
+      await syncStaffCatalogDocuments(SHOP_ID, [pUndefined, pInactive], staff, []);
+
+      expect(store.counts.batchCommits).toBe(1);
+      expect(store.counts.batchOps).toBe(2);
+
+      const syncedActive = store.docs.get(
+        `shops/${SHOP_ID}/staffCatalog/${pUndefined.id}`
+      ) as unknown as StaffCatalogItem;
+      const syncedInactive = store.docs.get(
+        `shops/${SHOP_ID}/staffCatalog/${pInactive.id}`
+      ) as unknown as StaffCatalogItem;
+
+      expect(syncedActive.isActive).toBe(true);
+      expect(syncedInactive.isActive).toBe(false);
+
+      // Subsequent sync when catalog already reflects true / false must emit 0 writes
+      store.resetCounts();
+      await syncStaffCatalogDocuments(
+        SHOP_ID,
+        [pUndefined, pInactive],
+        staff,
+        [syncedActive, syncedInactive]
+      );
+      expect(store.counts.batchCommits).toBe(0);
+      expect(store.counts.batchOps).toBe(0);
+    });
+
     it('syncStorefrontCatalogDocuments scopes writes to changed productIds and accounts for pending website reservations', async () => {
       const p1 = makeProduct(1, { currentStock: 20 });
       const p2 = makeProduct(2, { currentStock: 30 });

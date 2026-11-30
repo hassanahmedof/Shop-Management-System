@@ -4181,6 +4181,7 @@ export interface PurchaseLineDraft {
   expiryDate?: string;
   quantity: number;
   purchasePricePerUnit: number;
+  salePricePerUnit?: number;
 }
 
 export async function createPurchase(
@@ -4204,6 +4205,7 @@ export async function createPurchase(
     unitQuantity: number;
     baseQuantity: number;
     purchasePricePerUnit: number;
+    salePricePerUnit?: number;
     expiryDate: string;
   }
 
@@ -4213,9 +4215,21 @@ export async function createPurchase(
   for (const row of input.items) {
     const unitQty = roundStockQty(Number(row.quantity) || 0);
     const conv = roundStockQty(Number(row.conversionFactor) || 1);
+    const unitCost = roundMoney(Number(row.purchasePricePerUnit));
     if (unitQty <= 0) throw new Error('Quantity purchased must be greater than zero.');
     if (conv <= 0) throw new Error('Unit conversion factor must be greater than zero.');
-    if (row.purchasePricePerUnit < 0) throw new Error('Purchase price cannot be negative.');
+    if (!Number.isFinite(unitCost) || unitCost <= 0) {
+      throw new Error('Purchase price must be greater than zero.');
+    }
+
+    let nextUnitSell: number | undefined;
+    if (row.salePricePerUnit !== undefined) {
+      const parsedSell = roundMoney(Number(row.salePricePerUnit));
+      if (!Number.isFinite(parsedSell) || parsedSell < unitCost) {
+        throw new Error('Sell price cannot be less than purchase cost.');
+      }
+      nextUnitSell = parsedSell;
+    }
 
     const cleanUnit = clip(row.unitName || '', 40);
     const exp = clip(row.expiryDate || '', 20);
@@ -4226,7 +4240,10 @@ export async function createPurchase(
     if (cur) {
       cur.unitQuantity = roundStockQty(cur.unitQuantity + unitQty);
       cur.baseQuantity = roundStockQty(cur.unitQuantity * cur.conversionFactor);
-      cur.purchasePricePerUnit = roundMoney(row.purchasePricePerUnit);
+      cur.purchasePricePerUnit = unitCost;
+      if (nextUnitSell !== undefined) {
+        cur.salePricePerUnit = nextUnitSell;
+      }
     } else {
       merged.set(key, {
         productId: row.productId,
@@ -4234,7 +4251,8 @@ export async function createPurchase(
         conversionFactor: conv,
         unitQuantity: unitQty,
         baseQuantity: roundStockQty(unitQty * conv),
-        purchasePricePerUnit: roundMoney(row.purchasePricePerUnit),
+        purchasePricePerUnit: unitCost,
+        ...(nextUnitSell !== undefined ? { salePricePerUnit: nextUnitSell } : {}),
         expiryDate: exp,
       });
     }
@@ -4285,13 +4303,22 @@ export async function createPurchase(
 
       const runningProductState = new Map<
         string,
-        { currentStock: number; purchasePrice: number; salePrice: number }
+        {
+          currentStock: number;
+          purchasePrice: number;
+          salePrice: number;
+          packagingUnits?: Product['packagingUnits'];
+          salePriceUpdated?: boolean;
+        }
       >();
       for (const [pid, prod] of productMap.entries()) {
         runningProductState.set(pid, {
           currentStock: roundStockQty(Math.max(0, prod.currentStock)),
           purchasePrice: Math.max(0, roundMoney(prod.purchasePrice)),
           salePrice: Math.max(0, roundMoney(prod.salePrice)),
+          packagingUnits: Array.isArray(prod.packagingUnits)
+            ? prod.packagingUnits.map((pkg) => ({ ...pkg }))
+            : undefined,
         });
       }
 
@@ -4326,6 +4353,31 @@ export async function createPurchase(
             : unitCostInBase;
         state.currentStock = newStock;
         state.purchasePrice = weightedBaseCost;
+
+        if (line.salePricePerUnit !== undefined) {
+          const nextBaseSalePrice =
+            line.conversionFactor > 1
+              ? roundMoney(line.salePricePerUnit / line.conversionFactor)
+              : roundMoney(line.salePricePerUnit);
+          state.salePrice = Math.max(0, nextBaseSalePrice);
+          state.salePriceUpdated = true;
+          if (Array.isArray(state.packagingUnits) && state.packagingUnits.length > 0) {
+            const targetUnitLower = unitLabel.toLowerCase();
+            state.packagingUnits = state.packagingUnits.map((pkg) => {
+              const pkgNameLower = (pkg.unitName || '').trim().toLowerCase();
+              if (
+                pkgNameLower === targetUnitLower ||
+                (line.conversionFactor <= 1 && roundStockQty(pkg.conversionQty) === 1)
+              ) {
+                return {
+                  ...pkg,
+                  salePrice: roundMoney(line.salePricePerUnit!),
+                };
+              }
+              return pkg;
+            });
+          }
+        }
 
         const itemRef = doc(shopCol(uid, 'purchaseItems'));
         tx.set(itemRef, {
@@ -4396,12 +4448,19 @@ export async function createPurchase(
           -1000,
           Math.min(100, calcProfitMarginPct(state.purchasePrice, state.salePrice))
         );
-        tx.update(shopDoc(uid, 'products', pid), {
+        const prodUpdate: Record<string, unknown> = {
           currentStock: state.currentStock,
           purchasePrice: state.purchasePrice,
           profitMarginPct: newMargin,
           updatedAt: serverTimestamp(),
-        });
+        };
+        if (state.salePriceUpdated) {
+          prodUpdate.salePrice = state.salePrice;
+          if (state.packagingUnits !== undefined) {
+            prodUpdate.packagingUnits = state.packagingUnits;
+          }
+        }
+        tx.update(shopDoc(uid, 'products', pid), prodUpdate);
       }
 
       const amountPaid = Math.min(totalAmount, Math.max(0, roundMoney(input.amountPaid)));

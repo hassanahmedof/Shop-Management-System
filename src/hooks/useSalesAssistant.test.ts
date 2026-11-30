@@ -20,6 +20,8 @@ import {
 import { areSameProductOrVariant } from '../utils/salesAssistant';
 import { type SalesAssistantCartEntry, useSalesAssistant } from './useSalesAssistant';
 
+import type { StaffCatalogItem } from '../types/shop';
+
 const TEST_SHOP_ID = 'vitest_fixture_shop_01';
 
 const mockShowToast = vi.fn();
@@ -27,6 +29,7 @@ const mockDismissToast = vi.fn();
 const mockGetIdToken = vi.fn(async () => 'test-fixture-token');
 
 let mockProductsFixture: SearchableProductItem[] = [];
+let mockStaffCatalogFixture: StaffCatalogItem[] = [];
 
 vi.mock('../lib/firebase', () => ({
   db: {},
@@ -48,7 +51,7 @@ vi.mock('../contexts/AuthContext', () => ({
 vi.mock('../contexts/ShopDataContext', () => ({
   useShopData: () => ({
     products: mockProductsFixture,
-    staffCatalog: [],
+    staffCatalog: mockStaffCatalogFixture,
     categories: [],
     productTemplates: [],
   }),
@@ -360,6 +363,7 @@ describe('useSalesAssistant — Multi-Layer Hybrid Engine', () => {
 
     fixtureCatalog = buildFixtureCatalog();
     mockProductsFixture = [];
+    mockStaffCatalogFixture = [];
 
     vi.stubGlobal(
       'fetch',
@@ -962,5 +966,76 @@ describe('useSalesAssistant — Multi-Layer Hybrid Engine', () => {
     expect(capturedRebuilds[0].sales?.map((s) => s.saleId)).toEqual(['fs_7']);
     expect(getCooccurrenceStatsSnapshot(TEST_SHOP_ID).dirtyRebuild).toBe(false);
     expect(getCooccurrenceStatsSnapshot(TEST_SHOP_ID).totalCompletedSales).toBe(1);
+  });
+
+  it('includes synced staffCatalog products (derived from isActive === undefined) in upsell candidates while excluding isActive === false', () => {
+    mockProductsFixture = [];
+    mockStaffCatalogFixture = [
+      {
+        id: 'sc_pampers_34',
+        ownerUid: TEST_SHOP_ID,
+        productId: 'sc_pampers_34',
+        name: 'Pampers Active Baby 34s',
+        categoryName: 'Diapers & Pampers',
+        brandName: 'Pampers',
+        salePrice: 1850,
+        currentStock: 10,
+        unit: 'Pack',
+        baseUnit: 'Pack',
+        isActive: true,
+        allowedStaffUids: ['staff_1'],
+      },
+      {
+        // Product originally saved with isActive: undefined synced into staffCatalog with isActive: true
+        id: 'sc_new_wipes',
+        ownerUid: TEST_SHOP_ID,
+        productId: 'sc_new_wipes',
+        name: 'Pampers Fresh Wipes 72s',
+        categoryName: 'Baby Wipes',
+        brandName: 'Pampers',
+        salePrice: 450,
+        currentStock: 18,
+        unit: 'Pack',
+        baseUnit: 'Pack',
+        isActive: true,
+        allowedStaffUids: ['staff_1'],
+      },
+      {
+        // Explicitly inactive product stays excluded
+        id: 'sc_inactive_lotion',
+        ownerUid: TEST_SHOP_ID,
+        productId: 'sc_inactive_lotion',
+        name: 'Pampers Bedtime Lotion 200ml',
+        categoryName: 'Baby Care',
+        brandName: 'Pampers',
+        salePrice: 700,
+        currentStock: 15,
+        unit: 'Bottle',
+        baseUnit: 'Bottle',
+        isActive: false,
+        allowedStaffUids: ['staff_1'],
+      },
+    ];
+
+    const { result, rerender } = renderHook(
+      ({ cart }) => useSalesAssistant({ cart }),
+      {
+        initialProps: {
+          cart: [{ productId: 'sc_pampers_34', quantity: 1 }] as SalesAssistantCartEntry[],
+        },
+      }
+    );
+
+    expect(result.current.suggestion).not.toBeNull();
+    expect(result.current.suggestion?.product.id).toBe('sc_new_wipes');
+
+    // Even when the active wipes item is out of stock, the explicitly inactive lotion must remain excluded
+    mockStaffCatalogFixture = mockStaffCatalogFixture.map((item) =>
+      item.id === 'sc_new_wipes' ? { ...item, currentStock: 0 } : item
+    );
+    rerender({
+      cart: [{ productId: 'sc_pampers_34', quantity: 1 }],
+    });
+    expect(result.current.suggestion).toBeNull();
   });
 });

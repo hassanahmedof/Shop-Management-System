@@ -615,4 +615,130 @@ describe('financialTransactions safety regressions', () => {
     expect(state.docs.get(`shops/${UID}/products/p_missing`)?.isActive).toBe(true);
     expect(state.docs.get(`shops/${UID}/products/p_inactive`)?.isActive).toBe(false);
   });
+
+  it('validates purchase cost > 0, blocks sell price below cost, allows zero margin, and atomically updates product salePrice when changed', async () => {
+    state.docs.set(`shops/${UID}/suppliers/sup_1`, {
+      id: 'sup_1',
+      ownerUid: UID,
+      name: 'ABC Traders',
+      phone: '0300-1112233',
+      address: 'Lahore',
+      totalPurchased: 0,
+      totalPaid: 0,
+      outstandingBalance: 0,
+      notes: '',
+    });
+    state.docs.set(
+      `shops/${UID}/products/prod_1`,
+      makeProductDoc({
+        id: 'prod_1',
+        currentStock: 10,
+        purchasePrice: 100,
+        salePrice: 150,
+        profitMarginPct: 33.33,
+      }) as unknown as Record<string, unknown>
+    );
+
+    // 1. Reject zero or negative purchase price
+    await expect(
+      createPurchase(UID, {
+        purchaseDate: '2026-03-01',
+        supplierId: 'sup_1',
+        paymentMethod: 'Cash',
+        amountPaid: 0,
+        notes: '',
+        items: [{ productId: 'prod_1', unitName: 'Piece', conversionFactor: 1, quantity: 5, purchasePricePerUnit: 0 }],
+      })
+    ).rejects.toThrow('Purchase price must be greater than zero.');
+
+    // 2. Reject sell price < purchase cost
+    await expect(
+      createPurchase(UID, {
+        purchaseDate: '2026-03-01',
+        supplierId: 'sup_1',
+        paymentMethod: 'Cash',
+        amountPaid: 600,
+        notes: '',
+        items: [
+          {
+            productId: 'prod_1',
+            unitName: 'Piece',
+            conversionFactor: 1,
+            quantity: 5,
+            purchasePricePerUnit: 120,
+            salePricePerUnit: 110,
+          },
+        ],
+      })
+    ).rejects.toThrow('Sell price cannot be less than purchase cost.');
+
+    // 3. Zero margin (sell === cost) is allowed and updates salePrice & profitMarginPct
+    await createPurchase(UID, {
+      purchaseDate: '2026-03-01',
+      supplierId: 'sup_1',
+      paymentMethod: 'Cash',
+      amountPaid: 1000,
+      notes: '',
+      items: [
+        {
+          productId: 'prod_1',
+          unitName: 'Piece',
+          conversionFactor: 1,
+          quantity: 10,
+          purchasePricePerUnit: 100,
+          salePricePerUnit: 100,
+        },
+      ],
+    });
+    const afterZeroMargin = state.docs.get(`shops/${UID}/products/prod_1`) as unknown as Product;
+    expect(afterZeroMargin.salePrice).toBe(100);
+    expect(afterZeroMargin.profitMarginPct).toBe(0);
+    expect(afterZeroMargin.currentStock).toBe(20);
+
+    // 4. Higher sell price updates salePrice while keeping weighted-average cost math intact
+    await createPurchase(UID, {
+      purchaseDate: '2026-03-02',
+      supplierId: 'sup_1',
+      paymentMethod: 'Cash',
+      amountPaid: 1600,
+      notes: '',
+      items: [
+        {
+          productId: 'prod_1',
+          unitName: 'Piece',
+          conversionFactor: 1,
+          quantity: 10,
+          purchasePricePerUnit: 160,
+          salePricePerUnit: 200,
+        },
+      ],
+    });
+    const afterPriceBump = state.docs.get(`shops/${UID}/products/prod_1`) as unknown as Product;
+    // Weighted avg cost: (20*100 + 10*160) / 30 = 120
+    expect(afterPriceBump.purchasePrice).toBe(120);
+    expect(afterPriceBump.salePrice).toBe(200);
+    expect(afterPriceBump.profitMarginPct).toBe(40);
+    expect(afterPriceBump.currentStock).toBe(30);
+
+    // 5. Omitting salePricePerUnit preserves existing salePrice
+    await createPurchase(UID, {
+      purchaseDate: '2026-03-03',
+      supplierId: 'sup_1',
+      paymentMethod: 'Cash',
+      amountPaid: 1200,
+      notes: '',
+      items: [
+        {
+          productId: 'prod_1',
+          unitName: 'Piece',
+          conversionFactor: 1,
+          quantity: 10,
+          purchasePricePerUnit: 120,
+        },
+      ],
+    });
+    const afterUnchangedSell = state.docs.get(`shops/${UID}/products/prod_1`) as unknown as Product;
+    expect(afterUnchangedSell.salePrice).toBe(200);
+    expect(afterUnchangedSell.currentStock).toBe(40);
+  });
 });

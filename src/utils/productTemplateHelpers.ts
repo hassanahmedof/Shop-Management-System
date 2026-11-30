@@ -139,7 +139,7 @@ export function createTemplateSearchIndex(templates: ProductTemplate[]): Templat
   for (let i = 0; i < sorted.length; i += 1) {
     const entry = toIndexedTemplateEntry(sorted[i]);
     all.push(entry);
-    if (!entry.tpl.isActive) continue;
+    if (entry.tpl.isActive === false) continue;
 
     active.push(entry);
 

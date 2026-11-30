@@ -975,8 +975,15 @@ function isStorefrontCatalogEntryInSync(
     if (defaultCatsCheckedRef.current === shopId) return;
     defaultCatsCheckedRef.current = shopId;
     void ensureDefaultCategories(shopId, categories, products)
-      .then(() => ensureDefaultBrands(shopId, brands, categories))
-      .then(() => ensureDefaultProductTemplates(shopId, productTemplates, categories, brands))
+      .then((syncedCats) =>
+        ensureDefaultBrands(shopId, brands, syncedCats).then((syncedBrands) => ({
+          syncedCats,
+          syncedBrands,
+        }))
+      )
+      .then(({ syncedCats, syncedBrands }) =>
+        ensureDefaultProductTemplates(shopId, productTemplates, syncedCats, syncedBrands)
+      )
       .then(() => ensureProductsActiveStatus(shopId, products))
       .catch((err) => {
         console.warn('Category/brand/template/product backfill skipped:', err);

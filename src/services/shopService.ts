@@ -454,7 +454,7 @@ export async function ensureDefaultCategories(
   uid: string,
   existingCategories: Category[],
   existingProducts: Product[] = []
-): Promise<void> {
+): Promise<Category[]> {
   try {
     type BatchOp =
       | { type: 'set'; ref: ReturnType<typeof shopDoc>; data: Record<string, unknown> }
@@ -462,6 +462,9 @@ export async function ensureDefaultCategories(
       | { type: 'delete'; ref: ReturnType<typeof shopDoc> };
 
     const ops: BatchOp[] = [];
+    const nextCatById = new Map<string, Category>(
+      existingCategories.map((c) => [c.id, { ...c }])
+    );
     const existingIds = new Set(existingCategories.map((c) => c.id));
     const handledCatIds = new Set<string>();
     const deletedCatIds = new Set<string>();
@@ -490,14 +493,21 @@ export async function ensureDefaultCategories(
         targetId = keeper.id;
         handledCatIds.add(keeper.id);
         if (keeper.name !== rule.canonicalName || (keeper.description || '') !== rule.description) {
+          const nextName = clip(rule.canonicalName, 100);
+          const nextDesc = clip(rule.description, 300);
           ops.push({
             type: 'update',
             ref: shopDoc(uid, 'categories', keeper.id),
             data: {
-              name: clip(rule.canonicalName, 100),
-              description: clip(rule.description, 300),
+              name: nextName,
+              description: nextDesc,
               updatedAt: serverTimestamp(),
             },
+          });
+          nextCatById.set(keeper.id, {
+            ...keeper,
+            name: nextName,
+            description: nextDesc,
           });
         }
       } else {
@@ -506,16 +516,24 @@ export async function ensureDefaultCategories(
           : shopDoc(uid, 'categories', rule.canonicalId);
         targetId = freshRef.id;
         existingIds.add(targetId);
+        const nextName = clip(rule.canonicalName, 100);
+        const nextDesc = clip(rule.description, 300);
         ops.push({
           type: 'set',
           ref: freshRef,
           data: {
             ownerUid: uid,
-            name: clip(rule.canonicalName, 100),
-            description: clip(rule.description, 300),
+            name: nextName,
+            description: nextDesc,
             createdAt: serverTimestamp(),
             updatedAt: serverTimestamp(),
           },
+        });
+        nextCatById.set(targetId, {
+          id: targetId,
+          ownerUid: uid,
+          name: nextName,
+          description: nextDesc,
         });
       }
 
@@ -528,6 +546,7 @@ export async function ensureDefaultCategories(
         if (dup.id === targetId) continue;
         handledCatIds.add(dup.id);
         deletedCatIds.add(dup.id);
+        nextCatById.delete(dup.id);
         idRemap.set(dup.id, { id: targetId, name: rule.canonicalName });
         ops.push({
           type: 'delete',
@@ -536,7 +555,7 @@ export async function ensureDefaultCategories(
       }
     }
 
-    // 2. Ensure the remaining 8 standalone standard categories exist and are deduplicated
+    // 2. Ensure the remaining standalone standard categories exist and are deduplicated
     for (const def of DEFAULT_CATEGORIES) {
       if (mergeRuleCanonicalIds.has(def.id)) continue;
       const defKey = normalizeCategoryKey(def.name);
@@ -554,14 +573,21 @@ export async function ensureDefaultCategories(
         targetId = keeper.id;
         handledCatIds.add(keeper.id);
         if (keeper.name !== def.name) {
+          const nextName = clip(def.name, 100);
+          const nextDesc = clip(keeper.description || def.description, 300);
           ops.push({
             type: 'update',
             ref: shopDoc(uid, 'categories', keeper.id),
             data: {
-              name: clip(def.name, 100),
-              description: clip(keeper.description || def.description, 300),
+              name: nextName,
+              description: nextDesc,
               updatedAt: serverTimestamp(),
             },
+          });
+          nextCatById.set(keeper.id, {
+            ...keeper,
+            name: nextName,
+            description: nextDesc,
           });
         }
       } else {
@@ -570,16 +596,24 @@ export async function ensureDefaultCategories(
           : shopDoc(uid, 'categories', def.id);
         targetId = freshRef.id;
         existingIds.add(targetId);
+        const nextName = clip(def.name, 100);
+        const nextDesc = clip(def.description, 300);
         ops.push({
           type: 'set',
           ref: freshRef,
           data: {
             ownerUid: uid,
-            name: clip(def.name, 100),
-            description: clip(def.description, 300),
+            name: nextName,
+            description: nextDesc,
             createdAt: serverTimestamp(),
             updatedAt: serverTimestamp(),
           },
+        });
+        nextCatById.set(targetId, {
+          id: targetId,
+          ownerUid: uid,
+          name: nextName,
+          description: nextDesc,
         });
       }
 
@@ -590,6 +624,7 @@ export async function ensureDefaultCategories(
         if (dup.id === targetId) continue;
         handledCatIds.add(dup.id);
         deletedCatIds.add(dup.id);
+        nextCatById.delete(dup.id);
         idRemap.set(dup.id, { id: targetId, name: def.name });
         ops.push({
           type: 'delete',
@@ -609,6 +644,7 @@ export async function ensureDefaultCategories(
       importedCatIds.add(impCat.id);
       handledCatIds.add(impCat.id);
       deletedCatIds.add(impCat.id);
+      nextCatById.delete(impCat.id);
       ops.push({
         type: 'delete',
         ref: shopDoc(uid, 'categories', impCat.id),
@@ -626,6 +662,7 @@ export async function ensureDefaultCategories(
         customKeepers.set(key, c);
       } else {
         deletedCatIds.add(c.id);
+        nextCatById.delete(c.id);
         idRemap.set(c.id, { id: existingKeeper.id, name: existingKeeper.name });
         ops.push({
           type: 'delete',
@@ -702,21 +739,24 @@ export async function ensureDefaultCategories(
       }
     }
 
-    if (ops.length === 0) return;
-
-    const CHUNK_SIZE = 400;
-    for (let i = 0; i < ops.length; i += CHUNK_SIZE) {
-      const batch = writeBatch(db);
-      const chunk = ops.slice(i, i + CHUNK_SIZE);
-      for (const op of chunk) {
-        if (op.type === 'set') batch.set(op.ref, op.data);
-        else if (op.type === 'update') batch.update(op.ref, op.data);
-        else batch.delete(op.ref);
+    if (ops.length > 0) {
+      const CHUNK_SIZE = 400;
+      for (let i = 0; i < ops.length; i += CHUNK_SIZE) {
+        const batch = writeBatch(db);
+        const chunk = ops.slice(i, i + CHUNK_SIZE);
+        for (const op of chunk) {
+          if (op.type === 'set') batch.set(op.ref, op.data);
+          else if (op.type === 'update') batch.update(op.ref, op.data);
+          else batch.delete(op.ref);
+        }
+        await batch.commit();
       }
-      await batch.commit();
     }
+
+    return Array.from(nextCatById.values());
   } catch (err) {
     console.warn('Category cleanup & backfill skipped:', err);
+    return existingCategories;
   }
 }
 
@@ -836,13 +876,14 @@ function sanitizeBrandCategoryIds(categoryIds?: string[]): string[] {
   return cleaned;
 }
 
-interface BrandBackfillStats {
+export interface BrandBackfillStats {
   brandsAdded: number;
   brandsUpdated: number;
   addedByCategory: Record<string, number>;
+  syncedBrands?: Brand[];
 }
 
-async function runDefaultBrandsSync(
+export async function runDefaultBrandsSync(
   uid: string,
   existingBrands: Brand[] = [],
   existingCategories?: Category[],
@@ -854,55 +895,7 @@ async function runDefaultBrandsSync(
     addedByCategory: {},
   };
 
-  const storageKey = `cm_brands_v5_seeded_${uid}`;
-  const alreadySeededLocally =
-    !options?.forceCheck &&
-    typeof window !== 'undefined' &&
-    window.localStorage.getItem(storageKey) === '1';
-
-  const hasMissingLegacyMeta = (list: Brand[]) =>
-    list.some(
-      (b) =>
-        [
-          'brand_pampers',
-          'brand_huggies',
-          'brand_molfix',
-          'brand_bonapapa',
-          'brand_rosepetal',
-          'brand_johnsons',
-          'brand_lifebuoy',
-          'brand_dove',
-        ].includes(b.id) &&
-        (!Array.isArray(b.categoryIds) || b.categoryIds.length === 0 || b.isActive === undefined)
-    );
-
-  const hasExpandedV5Library = (list: Brand[]) => {
-    const idSet = new Set(list.map((b) => b.id));
-    return (
-      list.length >= 222 &&
-      idSet.has('brand_durex') &&
-      idSet.has('brand_cerave') &&
-      idSet.has('brand_morinaga') &&
-      idSet.has('brand_vitaltea') &&
-      idSet.has('brand_brookebond') &&
-      idSet.has('brand_indomie') &&
-      idSet.has('brand_guard') &&
-      idSet.has('brand_royalozone') &&
-      idSet.has('brand_shangrila')
-    );
-  };
-
-  const isBrandsDone = (list: Brand[]) =>
-    !hasMissingLegacyMeta(list) &&
-    ((alreadySeededLocally && list.length >= 120) || hasExpandedV5Library(list));
-
-  // Fast path: if caller already has live listener data and v5 brands are seeded, skip all Firestore reads
-  if (!options?.forceCheck && existingBrands.length > 0 && isBrandsDone(existingBrands)) {
-    if (typeof window !== 'undefined' && !alreadySeededLocally) {
-      window.localStorage.setItem(storageKey, '1');
-    }
-    return stats;
-  }
+  const storageKey = `cm_brands_v6_catalog_reorg_${uid}`;
 
   const currentBrands: Brand[] =
     existingBrands.length > 0
@@ -915,13 +908,6 @@ async function runDefaultBrandsSync(
             }))
         );
 
-  if (!options?.forceCheck && currentBrands.length > 0 && isBrandsDone(currentBrands)) {
-    if (typeof window !== 'undefined' && !alreadySeededLocally) {
-      window.localStorage.setItem(storageKey, '1');
-    }
-    return stats;
-  }
-
   const liveCategories: Category[] =
     existingCategories && existingCategories.length > 0
       ? existingCategories
@@ -933,6 +919,18 @@ async function runDefaultBrandsSync(
             }))
         );
 
+  const resolvedOtherIds = new Set<string>(['cat_other']);
+  const otherCatMatch = liveCategories.find(
+    (c) => c.id === 'cat_other' || normalizeCategoryKey(c.name) === 'other products'
+  );
+  if (otherCatMatch) resolvedOtherIds.add(otherCatMatch.id);
+
+  const resolvedWaterJuicesIds = new Set<string>(['cat_water_juices']);
+  const waterJuicesMatch = liveCategories.find(
+    (c) => c.id === 'cat_water_juices' || normalizeCategoryKey(c.name) === 'bottled water & juices'
+  );
+  if (waterJuicesMatch) resolvedWaterJuicesIds.add(waterJuicesMatch.id);
+
   const existingIds = new Set(currentBrands.map((b) => b.id));
   const existingById = new Map(currentBrands.map((b) => [b.id, b]));
   const existingByKey = new Map<string, Brand>();
@@ -943,6 +941,8 @@ async function runDefaultBrandsSync(
     }
   }
 
+  const nextBrandById = new Map<string, Brand>(currentBrands.map((b) => [b.id, { ...b }]));
+
   type BatchOp =
     | { type: 'set'; ref: ReturnType<typeof shopDoc>; data: Record<string, unknown> }
     | { type: 'update'; ref: ReturnType<typeof shopDoc>; data: Record<string, unknown> };
@@ -951,23 +951,48 @@ async function runDefaultBrandsSync(
 
   for (const def of DEFAULT_BRANDS) {
     const resolvedCatIds = resolveBrandCategoryIds(def.categoryIds, liveCategories);
+    const resolvedCatSet = new Set(resolvedCatIds);
     const matched = existingById.get(def.id) || existingByKey.get(normalizeBrandKey(def.name));
 
     if (matched) {
       const existingCats = Array.isArray(matched.categoryIds) ? matched.categoryIds : [];
-      const existingCatSet = new Set(existingCats);
-      const mergedCats = sanitizeBrandCategoryIds([...existingCats, ...resolvedCatIds]);
-      const addedCats = mergedCats.some((cid) => !existingCatSet.has(cid));
+      // Remove legacy cat_other dumping-ground tag when canonical categories no longer use cat_other,
+      // and migrate Dayfresh / Prema away from legacy cat_water_juices when replaced by Dairy & Milk.
+      const stripWaterJuices =
+        (def.id === 'brand_dayfresh' || def.id === 'brand_prema') &&
+        !resolvedCatIds.some((cid) => resolvedWaterJuicesIds.has(cid));
+      const stripOther =
+        resolvedCatIds.length > 0 && !resolvedCatIds.some((cid) => resolvedOtherIds.has(cid));
+
+      const cleanedExisting = existingCats.filter((cid) => {
+        if (stripOther && resolvedOtherIds.has(cid)) return false;
+        if (stripWaterJuices && resolvedWaterJuicesIds.has(cid) && !resolvedCatSet.has(cid)) {
+          return false;
+        }
+        return true;
+      });
+
+      const mergedCats = sanitizeBrandCategoryIds([...cleanedExisting, ...resolvedCatIds]);
+      const finalCats = mergedCats.length > 0 ? mergedCats : resolvedCatIds;
+      const catsChanged =
+        finalCats.length !== existingCats.length ||
+        finalCats.some((cid, idx) => existingCats[idx] !== cid);
       const needsActive = matched.isActive === undefined;
-      if (addedCats || existingCats.length === 0 || needsActive) {
+      if (catsChanged || existingCats.length === 0 || needsActive) {
+        const nextIsActive = matched.isActive !== false;
         ops.push({
           type: 'update',
           ref: shopDoc(uid, 'brands', matched.id),
           data: {
-            categoryIds: mergedCats.length > 0 ? mergedCats : resolvedCatIds,
-            isActive: matched.isActive !== false,
+            categoryIds: finalCats,
+            isActive: nextIsActive,
             updatedAt: serverTimestamp(),
           },
+        });
+        nextBrandById.set(matched.id, {
+          ...matched,
+          categoryIds: finalCats,
+          isActive: nextIsActive,
         });
         stats.brandsUpdated += 1;
       }
@@ -978,17 +1003,25 @@ async function runDefaultBrandsSync(
       ? doc(shopCol(uid, 'brands'))
       : shopDoc(uid, 'brands', def.id);
     existingIds.add(targetRef.id);
+    const clippedName = clip(def.name, 100);
     ops.push({
       type: 'set',
       ref: targetRef,
       data: {
         ownerUid: uid,
-        name: clip(def.name, 100),
+        name: clippedName,
         categoryIds: resolvedCatIds,
         isActive: true,
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
       },
+    });
+    nextBrandById.set(targetRef.id, {
+      id: targetRef.id,
+      ownerUid: uid,
+      name: clippedName,
+      categoryIds: resolvedCatIds,
+      isActive: true,
     });
     stats.brandsAdded += 1;
     for (const cid of resolvedCatIds) {
@@ -1012,6 +1045,7 @@ async function runDefaultBrandsSync(
   if (typeof window !== 'undefined') {
     window.localStorage.setItem(storageKey, '1');
   }
+  stats.syncedBrands = Array.from(nextBrandById.values());
   return stats;
 }
 
@@ -1019,11 +1053,13 @@ export async function ensureDefaultBrands(
   uid: string,
   existingBrands: Brand[] = [],
   existingCategories?: Category[]
-): Promise<void> {
+): Promise<Brand[]> {
   try {
-    await runDefaultBrandsSync(uid, existingBrands, existingCategories);
+    const res = await runDefaultBrandsSync(uid, existingBrands, existingCategories);
+    return res.syncedBrands || existingBrands;
   } catch (err) {
     console.warn('Default brand library backfill skipped:', err);
+    return existingBrands;
   }
 }
 
@@ -1986,61 +2022,32 @@ function buildProductTemplateWritePayload(
   return payload;
 }
 
-interface TemplateBackfillStats {
+export interface TemplateBackfillStats {
   templatesAdded: number;
+  templatesUpdated: number;
   templatesSkippedExisting: number;
   addedByCategory: Record<string, number>;
+  updatedByCategory: Record<string, number>;
   skippedByCategory: Record<string, number>;
 }
 
-async function runDefaultProductTemplatesSync(
+export async function runDefaultProductTemplatesSync(
   uid: string,
   existingTemplates?: ProductTemplate[],
   existingCategories?: Category[],
   existingBrands?: Brand[],
-  options?: { forceCheck?: boolean }
+  _options?: { forceCheck?: boolean }
 ): Promise<TemplateBackfillStats> {
   const stats: TemplateBackfillStats = {
     templatesAdded: 0,
+    templatesUpdated: 0,
     templatesSkippedExisting: 0,
     addedByCategory: {},
+    updatedByCategory: {},
     skippedByCategory: {},
   };
 
-  const storageKey = `cm_templates_v4_seeded_${uid}`;
-  const alreadySeededLocally =
-    !options?.forceCheck &&
-    typeof window !== 'undefined' &&
-    window.localStorage.getItem(storageKey) === '1';
-
-  const hasExpandedV4Templates = (list: ProductTemplate[]) => {
-    const idSet = new Set(list.map((t) => t.id));
-    return (
-      list.length >= 500 &&
-      idSet.has('tpl_cerelac_wheat_340g') &&
-      idSet.has('tpl_tapal_danedar_900g') &&
-      idSet.has('tpl_fruitavitals_chaunsa_1l') &&
-      idSet.has('tpl_shan_karahi_50g') &&
-      idSet.has('tpl_sw_durex_featherlite_12') &&
-      idSet.has('tpl_leo_wipes_56') &&
-      idSet.has('tpl_shangrila_tomato_ketchup_400g') &&
-      idSet.has('tpl_shan_shoop_chatpata_65g') &&
-      idSet.has('tpl_national_pink_salt_800g') &&
-      idSet.has('tpl_mothercare_go_rash_powder_150g') &&
-      idSet.has('tpl_royalozone_diapers_l_50')
-    );
-  };
-
-  const isTemplatesDone = (list: ProductTemplate[]) =>
-    (alreadySeededLocally && list.length >= 500) || hasExpandedV4Templates(list);
-
-  // Fast path: reuse live listener data without triggering Firestore collection scans
-  if (!options?.forceCheck && existingTemplates && isTemplatesDone(existingTemplates)) {
-    if (typeof window !== 'undefined' && !alreadySeededLocally) {
-      window.localStorage.setItem(storageKey, '1');
-    }
-    return stats;
-  }
+  const storageKey = `cm_templates_v5_catalog_reorg_${uid}`;
 
   const liveTemplates: ProductTemplate[] =
     existingTemplates && existingTemplates.length > 0
@@ -2053,13 +2060,6 @@ async function runDefaultProductTemplatesSync(
             ...(d.data() as Omit<ProductTemplate, 'id'>),
           }))
         );
-
-  if (!options?.forceCheck && liveTemplates.length > 0 && isTemplatesDone(liveTemplates)) {
-    if (typeof window !== 'undefined' && !alreadySeededLocally) {
-      window.localStorage.setItem(storageKey, '1');
-    }
-    return stats;
-  }
 
   const [liveCategories, liveBrands] = await Promise.all([
     existingCategories && existingCategories.length > 0
@@ -2084,12 +2084,14 @@ async function runDefaultProductTemplatesSync(
 
   const existingById = new Map(liveTemplates.map((t) => [t.id, t]));
   const existingByKey = new Map<string, ProductTemplate>();
-  const existingByNameVariant = new Map<string, ProductTemplate>();
+  const existingByNameVariant = new Map<string, ProductTemplate[]>();
   for (const t of liveTemplates) {
     const fullKey = normalizeTemplateKey(t.categoryId, t.brandId, t.name, t.variant);
     if (!existingByKey.has(fullKey)) existingByKey.set(fullKey, t);
     const nvKey = normalizeTemplateKey('', '', t.name, t.variant);
-    if (!existingByNameVariant.has(nvKey)) existingByNameVariant.set(nvKey, t);
+    const bucket = existingByNameVariant.get(nvKey);
+    if (bucket) bucket.push(t);
+    else existingByNameVariant.set(nvKey, [t]);
   }
 
   const { DEFAULT_PRODUCT_TEMPLATES } = await import('../utils/productTemplates');
@@ -2107,27 +2109,50 @@ async function runDefaultProductTemplatesSync(
       def.variant
     );
     const looseKey = normalizeTemplateKey('', '', def.name, def.variant);
-    const looseCandidate = existingByNameVariant.get(looseKey);
-    const isLooseBrandCompatible =
-      looseCandidate &&
-      (!looseCandidate.brandId ||
-        looseCandidate.brandId === resolved.brandId ||
-        normalizeBrandKey(looseCandidate.brandName || '') ===
-          normalizeBrandKey(resolved.brandName));
+    const looseCandidates = existingByNameVariant.get(looseKey) || [];
+    const looseCandidate = looseCandidates.find(
+      (c) =>
+        !c.brandId ||
+        c.brandId === resolved.brandId ||
+        normalizeBrandKey(c.brandName || '') === normalizeBrandKey(resolved.brandName)
+    );
 
     const matched =
       existingById.get(def.id) ||
       existingByKey.get(key) ||
-      (isLooseBrandCompatible ? looseCandidate : undefined);
+      looseCandidate;
 
     if (matched) {
       const updatePatch: Record<string, unknown> = {};
-      if (!matched.categoryId && resolved.categoryId) {
-        updatePatch.categoryId = clip(resolved.categoryId, 128);
+      const isUserManaged = matched.isCustom === true;
+      const targetCatId = clip(resolved.categoryId, 128);
+      const targetCatName = clip(resolved.categoryName, 100);
+
+      // Migrate outdated category IDs/names for seeded default templates while preserving
+      // custom templates (isCustom: true) and user-edited category choices.
+      const isSeededDefaultTemplate =
+        !isUserManaged &&
+        (matched.id === def.id ||
+          !matched.categoryId ||
+          matched.categoryId === 'cat_other' ||
+          normalizeCategoryKey(matched.categoryName || '') === 'other products');
+
+      if (isSeededDefaultTemplate) {
+        if (targetCatId && matched.categoryId !== targetCatId) {
+          updatePatch.categoryId = targetCatId;
+        }
+        if (targetCatName && matched.categoryName !== targetCatName) {
+          updatePatch.categoryName = targetCatName;
+        }
+      } else {
+        if (!matched.categoryId && targetCatId) {
+          updatePatch.categoryId = targetCatId;
+        }
+        if (!matched.categoryName && targetCatName) {
+          updatePatch.categoryName = targetCatName;
+        }
       }
-      if (!matched.categoryName && resolved.categoryName) {
-        updatePatch.categoryName = clip(resolved.categoryName, 100);
-      }
+
       if (!matched.brandId && resolved.brandId) {
         updatePatch.brandId = clip(resolved.brandId, 128);
       }
@@ -2135,6 +2160,7 @@ async function runDefaultProductTemplatesSync(
         updatePatch.brandName = clip(resolved.brandName, 100);
       }
       if (
+        !isUserManaged &&
         def.searchKeywords &&
         def.searchKeywords.length > 0 &&
         (!matched.searchKeywords || matched.searchKeywords.length === 0)
@@ -2144,6 +2170,9 @@ async function runDefaultProductTemplatesSync(
       if (Object.keys(updatePatch).length > 0) {
         updatePatch.updatedAt = serverTimestamp();
         ops.push({ type: 'update', id: matched.id, data: updatePatch });
+        stats.templatesUpdated += 1;
+        stats.updatedByCategory[resolved.categoryId] =
+          (stats.updatedByCategory[resolved.categoryId] || 0) + 1;
       }
       stats.templatesSkippedExisting += 1;
       stats.skippedByCategory[resolved.categoryId] =
@@ -2151,7 +2180,7 @@ async function runDefaultProductTemplatesSync(
       continue;
     }
 
-    existingById.set(def.id, {
+    const createdTemplate: ProductTemplate = {
       id: def.id,
       ownerUid: uid,
       name: def.name,
@@ -2162,8 +2191,14 @@ async function runDefaultProductTemplatesSync(
       variant: def.variant,
       baseUnit: def.baseUnit,
       isActive: true,
-    });
-    existingByKey.set(key, existingById.get(def.id)!);
+      isCustom: false,
+    };
+    existingById.set(def.id, createdTemplate);
+    existingByKey.set(key, createdTemplate);
+    const nvBucket = existingByNameVariant.get(looseKey);
+    if (nvBucket) nvBucket.push(createdTemplate);
+    else existingByNameVariant.set(looseKey, [createdTemplate]);
+
     ops.push({
       type: 'set',
       id: def.id,
@@ -2292,30 +2327,19 @@ export async function runLiveCatalogAuditAndSync(
   };
   let tplStats: TemplateBackfillStats = {
     templatesAdded: 0,
+    templatesUpdated: 0,
     templatesSkippedExisting: 0,
     addedByCategory: {},
+    updatedByCategory: {},
     skippedByCategory: {},
   };
 
   if (syncMissing) {
-    await ensureDefaultCategories(uid, liveCats, liveProducts);
-    const refreshedCatsSnap = await getDocs(
-      query(shopCol(uid, 'categories'), where('ownerUid', '==', uid))
-    );
-    liveCats = refreshedCatsSnap.docs.map((d) => ({
-      id: d.id,
-      ...(d.data() as Omit<Category, 'id'>),
-    }));
+    liveCats = await ensureDefaultCategories(uid, liveCats, liveProducts);
 
     brandStats = await runDefaultBrandsSync(uid, liveBrands, liveCats, { forceCheck: true });
-    if (brandStats.brandsAdded > 0 || brandStats.brandsUpdated > 0) {
-      const refreshedBrandsSnap = await getDocs(
-        query(shopCol(uid, 'brands'), where('ownerUid', '==', uid))
-      );
-      liveBrands = refreshedBrandsSnap.docs.map((d) => ({
-        id: d.id,
-        ...(d.data() as Omit<Brand, 'id'>),
-      }));
+    if (brandStats.syncedBrands) {
+      liveBrands = brandStats.syncedBrands;
     }
 
     tplStats = await runDefaultProductTemplatesSync(
@@ -2325,7 +2349,7 @@ export async function runLiveCatalogAuditAndSync(
       liveBrands,
       { forceCheck: true }
     );
-    if (tplStats.templatesAdded > 0) {
+    if (tplStats.templatesAdded > 0 || tplStats.templatesUpdated > 0) {
       const refreshedTplSnap = await getDocs(
         query(shopCol(uid, 'productTemplates'), where('ownerUid', '==', uid))
       );

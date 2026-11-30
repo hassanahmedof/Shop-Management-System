@@ -1,5 +1,6 @@
 import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { CatalogTemplateManagerSection } from '../components/CatalogTemplateManagerSection';
 import { ProductsPage } from '../pages/ProductsPage';
 import type { Brand, Category, ProductTemplate } from '../types/shop';
 import { DEFAULT_PRODUCT_BRANDS } from '../utils/brands';
@@ -101,6 +102,10 @@ vi.mock('../services/shopService', () => ({
   createCategory: vi.fn(),
   createSupplier: vi.fn(),
   createProductTemplate: vi.fn(),
+  updateProductTemplate: vi.fn(),
+  deleteProductTemplate: vi.fn(),
+  toggleProductTemplateStatus: vi.fn(),
+  runLiveCatalogAuditAndSync: vi.fn(),
 }));
 
 vi.mock('../services/recordSearchService', async (importOriginal) => {
@@ -110,6 +115,14 @@ vi.mock('../services/recordSearchService', async (importOriginal) => {
     computeTopActivityValues: () => [],
   };
 });
+
+function selectComboboxOption(combobox: HTMLElement, optionText: string) {
+  fireEvent.focus(combobox);
+  fireEvent.change(combobox, { target: { value: optionText } });
+  const matches = screen.getAllByText(optionText);
+  const optionBtn = matches[matches.length - 1].closest('button') || matches[matches.length - 1];
+  fireEvent.click(optionBtn);
+}
 
 describe('ProductsPage category and brand filters with reorganized catalog', () => {
   beforeEach(() => {
@@ -163,5 +176,72 @@ describe('ProductsPage category and brand filters with reorganized catalog', () 
 
     expect(await screen.findByText('Nofea')).toBeTruthy();
     expect(screen.getByText('Hygiene & Sanitary')).toBeTruthy();
+  });
+
+  it('shows templates for every newly added category and combines category + brand filters in Add Product modal', () => {
+    render(<ProductsPage />);
+
+    fireEvent.click(screen.getByRole('button', { name: /Add Product/i }));
+
+    const modalCat = screen.getByRole('combobox', { name: 'Select category' });
+    const modalBrand = screen.getByRole('combobox', { name: 'Select brand' });
+
+    const newCategoryCases = [
+      { catName: 'Tea, Coffee & Whiteners', brandName: 'Tapal', sampleText: /Tapal/i },
+      { catName: 'Dairy & Milk', brandName: "Olper's", sampleText: /Olper/i },
+      { catName: 'Cooking Oil & Ghee', brandName: 'Dalda', sampleText: /Dalda/i },
+      { catName: 'Spices, Sauces & Condiments', brandName: 'Shangrila', sampleText: /Shangrila/i },
+      { catName: 'Pantry Staples, Rice & Spreads', brandName: 'Guard', sampleText: /Guard/i },
+      { catName: 'Frozen Foods', brandName: "K&N's", sampleText: /K&N/i },
+      { catName: 'Batteries & Electronics', brandName: 'Duracell', sampleText: /Duracell/i },
+      { catName: 'Hygiene & Sanitary', brandName: 'Nofea', sampleText: /Nofea/i },
+    ];
+
+    for (const c of newCategoryCases) {
+      selectComboboxOption(modalCat, c.catName);
+
+      // Category-level template count must be non-zero
+      const heading = screen.getByText(/Suggested Catalog Products \(\d+\)/i);
+      const catCount = Number(heading.textContent?.match(/\((\d+)\)/)?.[1] || 0);
+      expect(catCount, `Expected templates in ${c.catName}`).toBeGreaterThan(0);
+
+      // Selecting a brand within that category filters templates cleanly
+      selectComboboxOption(modalBrand, c.brandName);
+      const brandHeading = screen.getByText(/Suggested Catalog Products \(\d+\)/i);
+      const brandCount = Number(brandHeading.textContent?.match(/\((\d+)\)/)?.[1] || 0);
+      expect(brandCount, `Expected templates for ${c.catName} + ${c.brandName}`).toBeGreaterThan(0);
+      expect(brandCount).toBeLessThanOrEqual(catCount);
+      expect(screen.getAllByText(c.sampleText).length).toBeGreaterThan(0);
+    }
+  });
+
+  it('filters templates accurately by category and brand together in CatalogTemplateManagerSection', () => {
+    render(
+      <CatalogTemplateManagerSection
+        shopId="owner_1"
+        productTemplates={mockTemplates}
+        categories={mockCategories}
+        brands={mockBrands}
+      />
+    );
+
+    // Expand collapsible Product Suggestion Catalog section
+    fireEvent.click(screen.getByRole('button', { name: /Product Suggestion Catalog/i }));
+
+    const catSelect = screen.getByLabelText('Filter catalog by category') as HTMLSelectElement;
+    const brandSelect = screen.getByLabelText('Filter catalog by brand') as HTMLSelectElement;
+
+    fireEvent.change(catSelect, { target: { value: 'cat_tea_coffee' } });
+    expect(Array.from(brandSelect.options).some((o) => o.value === 'brand_tapal')).toBe(true);
+    expect(Array.from(brandSelect.options).some((o) => o.value === 'brand_duracell')).toBe(false);
+
+    fireEvent.change(brandSelect, { target: { value: 'brand_tapal' } });
+    expect(screen.getAllByText(/Tapal/i).length).toBeGreaterThan(0);
+    expect(screen.queryByText(/Duracell/i)).toBeNull();
+
+    // Switching to Frozen Foods + K&N's shows K&N's templates cleanly
+    fireEvent.change(catSelect, { target: { value: 'cat_frozen_foods' } });
+    fireEvent.change(brandSelect, { target: { value: 'brand_kns' } });
+    expect(screen.getAllByText(/K&N/i).length).toBeGreaterThan(0);
   });
 });

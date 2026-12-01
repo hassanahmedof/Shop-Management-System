@@ -208,6 +208,8 @@ export function PurchasesPage() {
   const updateRowProduct = (key: string, productId: string) => {
     const prod = productMap.get(productId);
     const defUnit = prod ? getDefaultPurchaseUnit(prod) : null;
+    const safeExpiry =
+      prod?.expiryDate && /^\d{4}-\d{2}-\d{2}$/.test(prod.expiryDate) ? prod.expiryDate : '';
     setRows((prev) =>
       prev.map((r) =>
         r.key === key
@@ -220,6 +222,7 @@ export function PurchasesPage() {
                 defUnit && defUnit.purchasePrice > 0 ? String(defUnit.purchasePrice) : '',
               salePricePerUnit: defUnit ? String(defUnit.salePrice) : '',
               initialSalePricePerUnit: defUnit ? defUnit.salePrice : 0,
+              expiryDate: safeExpiry,
             }
           : r
       )
@@ -254,6 +257,8 @@ export function PurchasesPage() {
     setSuccess(null);
 
     const defUnit = getDefaultPurchaseUnit(prod);
+    const safeExpiry =
+      prod.expiryDate && /^\d{4}-\d{2}-\d{2}$/.test(prod.expiryDate) ? prod.expiryDate : '';
     const existing = rows.find(
       (r) => r.productId === productId && r.unitName === defUnit.unitName
     );
@@ -286,7 +291,7 @@ export function PurchasesPage() {
         purchasePricePerUnit: defUnit.purchasePrice > 0 ? String(defUnit.purchasePrice) : '',
         salePricePerUnit: String(defUnit.salePrice),
         initialSalePricePerUnit: defUnit.salePrice,
-        expiryDate: prod.expiryDate || '',
+        expiryDate: safeExpiry,
       },
       ...prev.filter((r) => Boolean(r.productId)),
     ]);
@@ -300,11 +305,36 @@ export function PurchasesPage() {
     });
   };
 
+  const formatPurchaseSaveError = (err: unknown, hasSellPriceEdit: boolean): string => {
+    const rawMsg = err instanceof Error ? err.message : 'Failed to save purchase.';
+    let displayMsg = rawMsg;
+    try {
+      const parsed = JSON.parse(rawMsg) as { error?: string };
+      if (parsed && typeof parsed.error === 'string' && parsed.error) {
+        displayMsg = parsed.error;
+      }
+    } catch {
+      // Plain error message
+    }
+    if (
+      hasSellPriceEdit &&
+      /Missing or insufficient permissions|permission-denied/i.test(displayMsg)
+    ) {
+      return 'Cannot update sell price during purchase because the updated firestore.rules have not been deployed to Firebase yet. Deploy firestore.rules in Firebase Console, or keep the existing sell price unchanged to save this purchase.';
+    }
+    return displayMsg;
+  };
+
   const handleSavePurchase = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!activeShopId || submitLockRef.current) return;
     setError(null);
     setSuccess(null);
+
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(purchaseDate.trim())) {
+      setError('Please select a valid purchase date.');
+      return;
+    }
 
     if (!supplierId) {
       setError('Please select or create a supplier.');
@@ -353,23 +383,31 @@ export function PurchasesPage() {
         return;
       }
 
+      const trimmedExpiry = r.expiryDate.trim();
+      if (trimmedExpiry && !/^\d{4}-\d{2}-\d{2}$/.test(trimmedExpiry)) {
+        setExpandedRowKey(r.key);
+        setError(`Enter a valid batch expiry date for "${prodName}".`);
+        return;
+      }
+
       const sellChanged = unitSell !== roundMoney(r.initialSalePricePerUnit);
       items.push({
         productId: r.productId,
         unitName: r.unitName || undefined,
         conversionFactor: r.conversionFactor || 1,
-        expiryDate: r.expiryDate || '',
+        expiryDate: trimmedExpiry,
         quantity: qty,
         purchasePricePerUnit: unitCost,
         ...(sellChanged ? { salePricePerUnit: unitSell } : {}),
       });
     }
 
+    const hasSellPriceEdit = items.some((item) => item.salePricePerUnit !== undefined);
     submitLockRef.current = true;
     setSubmitting(true);
     try {
       await createPurchase(activeShopId, {
-        purchaseDate,
+        purchaseDate: purchaseDate.trim(),
         supplierId,
         paymentMethod,
         amountPaid: parsedPaid,
@@ -387,7 +425,7 @@ export function PurchasesPage() {
         tone: 'success',
       });
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to save purchase.');
+      setError(formatPurchaseSaveError(err, hasSellPriceEdit));
     } finally {
       submitLockRef.current = false;
       setSubmitting(false);

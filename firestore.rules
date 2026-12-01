@@ -1414,6 +1414,9 @@ service cloud.firestore {
               'currentStock', 'purchasePrice', 'profitMarginPct', 'isActive', 'updatedAt'
             ]) ||
             incoming().diff(existing()).affectedKeys().hasOnly([
+              'currentStock', 'purchasePrice', 'profitMarginPct', 'salePrice', 'packagingUnits', 'isActive', 'updatedAt'
+            ]) ||
+            incoming().diff(existing()).affectedKeys().hasOnly([
               'currentStock', 'emptyContainersOnHand', 'isActive', 'updatedAt'
             ]) ||
             incoming().diff(existing()).affectedKeys().hasOnly([

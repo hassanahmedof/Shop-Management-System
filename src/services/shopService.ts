@@ -4219,6 +4219,9 @@ export async function createPurchase(
     items: PurchaseLineDraft[];
   }
 ): Promise<string> {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test((input.purchaseDate || '').trim())) {
+    throw new Error('Please select a valid purchase date.');
+  }
   if (!input.supplierId) throw new Error('Please select a supplier.');
   if (!input.items.length) throw new Error('Please add at least one product.');
 
@@ -4239,9 +4242,11 @@ export async function createPurchase(
   for (const row of input.items) {
     const unitQty = roundStockQty(Number(row.quantity) || 0);
     const conv = roundStockQty(Number(row.conversionFactor) || 1);
+    const baseQty = roundStockQty(unitQty * conv);
     const unitCost = roundMoney(Number(row.purchasePricePerUnit));
     if (unitQty <= 0) throw new Error('Quantity purchased must be greater than zero.');
     if (conv <= 0) throw new Error('Unit conversion factor must be greater than zero.');
+    if (baseQty <= 0) throw new Error('Converted base quantity must be greater than zero.');
     if (!Number.isFinite(unitCost) || unitCost <= 0) {
       throw new Error('Purchase price must be greater than zero.');
     }
@@ -4257,6 +4262,9 @@ export async function createPurchase(
 
     const cleanUnit = clip(row.unitName || '', 40);
     const exp = clip(row.expiryDate || '', 20);
+    if (exp && !/^\d{4}-\d{2}-\d{2}$/.test(exp)) {
+      throw new Error('Expiry date must be a valid YYYY-MM-DD date.');
+    }
     const key = `${row.productId}::${cleanUnit.toLowerCase() || '__base__'}::${exp}`;
     involvedProductIds.add(row.productId);
 
@@ -4487,7 +4495,10 @@ export async function createPurchase(
         tx.update(shopDoc(uid, 'products', pid), prodUpdate);
       }
 
-      const amountPaid = Math.min(totalAmount, Math.max(0, roundMoney(input.amountPaid)));
+      const safeAmountPaidInput = Number.isFinite(Number(input.amountPaid))
+        ? Number(input.amountPaid)
+        : 0;
+      const amountPaid = Math.min(totalAmount, Math.max(0, roundMoney(safeAmountPaidInput)));
       const balanceDue = Math.max(0, roundMoney(totalAmount - amountPaid));
 
       tx.set(purchaseRef, {

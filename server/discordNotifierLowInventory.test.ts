@@ -185,6 +185,7 @@ describe('server Discord low_inventory embeds, limits, authorization & deduplica
             email: 'owner@example.com',
             emailVerified: true,
             provider: 'password',
+            name: 'Owner',
           };
         }
         if (token === 'staff-token') {
@@ -193,6 +194,7 @@ describe('server Discord low_inventory embeds, limits, authorization & deduplica
             email: 'staff@staff.caremart.app',
             emailVerified: true,
             provider: 'password',
+            name: 'Staff',
           };
         }
         throw new Error('Invalid token');

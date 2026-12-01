@@ -373,4 +373,44 @@ describe('PurchasesPage cost & sell price validation', () => {
     expect(payload?.items[0].purchasePricePerUnit).toBe(1200);
     expect(payload?.items[0].salePricePerUnit).toBeUndefined();
   });
+
+  it('validates purchaseDate and translates permission-denied sell-price errors into an actionable rules deployment message', async () => {
+    render(<PurchasesPage />);
+
+    selectSupplier('Metro Distributors');
+    quickAddProduct('LEO Baby Wipes 72s');
+
+    const dateInput = document.querySelector('input[type="date"][required]') as HTMLInputElement;
+    fireEvent.change(dateInput, { target: { value: '' } });
+
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: /Save Purchase/i }));
+    });
+    expect(screen.getByText(/Please select a valid purchase date\./i)).toBeTruthy();
+    expect(mockState.createPurchase).not.toHaveBeenCalled();
+
+    fireEvent.change(dateInput, { target: { value: getKarachiDateIso() } });
+    const sellInput = screen.getByLabelText(/Sell \/ Piece \(PKR\)/i) as HTMLInputElement;
+    fireEvent.change(sellInput, { target: { value: '175' } });
+
+    mockState.createPurchase.mockRejectedValueOnce(
+      new Error(
+        JSON.stringify({
+          error: 'Missing or insufficient permissions.',
+          operationType: 'write',
+          path: 'shops/owner_1/purchases/po_fail',
+        })
+      )
+    );
+
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: /Save Purchase/i }));
+    });
+
+    await waitFor(() => {
+      expect(
+        screen.getByText(/updated firestore\.rules have not been deployed to Firebase yet/i)
+      ).toBeTruthy();
+    });
+  });
 });

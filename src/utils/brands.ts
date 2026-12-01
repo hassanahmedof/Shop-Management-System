@@ -98,8 +98,10 @@ export const DEFAULT_PRODUCT_BRANDS: DefaultBrandDefinition[] = [
   { id: 'brand_oldspice', name: 'Old Spice', categoryIds: ['cat_personal_care'] },
   { id: 'brand_gillette', name: 'Gillette', categoryIds: ['cat_personal_care'] },
   { id: 'brand_treet', name: 'Treet', categoryIds: ['cat_personal_care'] },
+  { id: 'brand_bigpaki', name: 'Big Paki', categoryIds: ['cat_personal_care'] },
   { id: 'brand_schick', name: 'Schick', categoryIds: ['cat_personal_care'] },
   { id: 'brand_veet', name: 'Veet', categoryIds: ['cat_personal_care'] },
+  { id: 'brand_eunaturals', name: 'EU Naturals', categoryIds: ['cat_personal_care'] },
   { id: 'brand_himalaya', name: 'Himalaya', categoryIds: ['cat_personal_care', 'cat_baby_care'] },
   { id: 'brand_carmex', name: 'Carmex', categoryIds: ['cat_personal_care'] },
   { id: 'brand_labello', name: 'Labello', categoryIds: ['cat_personal_care'] },
@@ -128,12 +130,15 @@ export const DEFAULT_PRODUCT_BRANDS: DefaultBrandDefinition[] = [
   { id: 'brand_stayfree', name: 'Stayfree', categoryIds: ['cat_hygiene'] },
   { id: 'brand_butterfly', name: 'Butterfly', categoryIds: ['cat_hygiene'] },
   { id: 'brand_nofea', name: 'Nofea', categoryIds: ['cat_hygiene'] },
+  { id: 'brand_trust', name: 'Trust', categoryIds: ['cat_hygiene'] },
+  { id: 'brand_bliss', name: 'Bliss', categoryIds: ['cat_hygiene'] },
   { id: 'brand_whisper', name: 'Whisper', categoryIds: ['cat_hygiene'] },
   { id: 'brand_kotex', name: 'Kotex', categoryIds: ['cat_hygiene'] },
   { id: 'brand_carefree', name: 'Carefree', categoryIds: ['cat_hygiene'] },
   { id: 'brand_mothercomfort', name: 'Mother Comfort', categoryIds: ['cat_hygiene'] },
   { id: 'brand_confidence', name: 'Confidence', categoryIds: ['cat_hygiene'] },
   { id: 'brand_tena', name: 'Tena', categoryIds: ['cat_hygiene'] },
+  { id: 'brand_comfrey', name: 'Comfrey', categoryIds: ['cat_hygiene', 'cat_wipes'] },
   { id: 'brand_sanicare', name: 'Sanicare', categoryIds: ['cat_hygiene', 'cat_wipes'] },
 
   // Sexual Wellness (Condoms, Lubricants & Intimate Care)
@@ -209,7 +214,7 @@ export const DEFAULT_PRODUCT_BRANDS: DefaultBrandDefinition[] = [
   // Cold Drinks, Tea/Coffee, Water & Juices
   { id: 'brand_pepsi', name: 'Pepsi', categoryIds: ['cat_cold_drinks'] },
   { id: 'brand_cocacola', name: 'Coca-Cola', categoryIds: ['cat_cold_drinks'] },
-  { id: 'brand_pakola', name: 'Pakola', categoryIds: ['cat_cold_drinks', 'cat_water_juices'] },
+  { id: 'brand_pakola', name: 'Pakola', categoryIds: ['cat_cold_drinks', 'cat_water_juices', 'cat_dairy_milk'] },
   { id: 'brand_colanext', name: 'Cola Next', categoryIds: ['cat_cold_drinks'] },
   { id: 'brand_fizzup', name: 'Fizzup', categoryIds: ['cat_cold_drinks'] },
   { id: 'brand_7up', name: '7UP', categoryIds: ['cat_cold_drinks'] },
@@ -233,7 +238,7 @@ export const DEFAULT_PRODUCT_BRANDS: DefaultBrandDefinition[] = [
   { id: 'brand_everyday', name: 'Everyday', categoryIds: ['cat_tea_coffee', 'cat_dairy_milk'] },
   { id: 'brand_tarang', name: 'Tarang', categoryIds: ['cat_dairy_milk', 'cat_tea_coffee'] },
   { id: 'brand_nescafe', name: 'Nescafé', categoryIds: ['cat_tea_coffee'] },
-  { id: 'brand_nestle', name: 'Nestlé', categoryIds: ['cat_water_juices', 'cat_dairy_milk', 'cat_tea_coffee', 'cat_baby_care', 'cat_snacks', 'cat_cold_drinks'] },
+  { id: 'brand_nestle', name: 'Nestlé', categoryIds: ['cat_water_juices', 'cat_dairy_milk', 'cat_tea_coffee', 'cat_baby_care', 'cat_snacks', 'cat_cold_drinks', 'cat_grocery_staples'] },
   { id: 'brand_fruitavitals', name: 'Fruita Vitals', categoryIds: ['cat_water_juices'] },
   { id: 'brand_nesfruta', name: 'Nesfruta', categoryIds: ['cat_water_juices'] },
   { id: 'brand_aquafina', name: 'Aquafina', categoryIds: ['cat_water_juices'] },
@@ -316,6 +321,16 @@ const BRAND_KEY_ALIASES: Record<string, string> = {
   royalozone: 'royal ozone',
   'leo baby': 'leo',
   'shangrila foods': 'shangrila',
+  comfery: 'comfrey',
+  comfray: 'comfrey',
+  eu: 'eu naturals',
+  'eu natural': 'eu naturals',
+  bigpaki: 'big paki',
+  'choice big paki': 'big paki',
+  'trust napkins': 'trust',
+  airwick: 'air wick',
+  sathi: 'sathi saathi',
+  saathi: 'sathi saathi',
 };
 
 const BRAND_SEARCH_ALIASES_BY_KEY: Record<string, string[]> = {
@@ -325,6 +340,12 @@ const BRAND_SEARCH_ALIASES_BY_KEY: Record<string, string[]> = {
   'royal ozone': ['royalozone'],
   leo: ['leo', 'leo baby'],
   shangrila: ['shangrila foods'],
+  comfrey: ['comfery', 'comfray'],
+  'eu naturals': ['eu', 'eu natural'],
+  'big paki': ['bigpaki', 'choice big paki'],
+  trust: ['trust napkins'],
+  'air wick': ['airwick'],
+  'sathi saathi': ['sathi', 'saathi'],
 };
 
 /**

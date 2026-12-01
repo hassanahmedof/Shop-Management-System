@@ -272,25 +272,31 @@ export function filterAndRankTemplates(
 
 const CATEGORY_KEYWORD_HINTS: Array<{ catId: string; keywords: string[] }> = [
   { catId: 'cat_sexual_wellness', keywords: ['condom', 'lubricant', 'lube', 'lubricating gel', 'intimacy gel', 'intimate gel', 'massage gel', 'delay spray', 'durex', 'sathi', 'saathi', 'ky jelly', 'k-y'] },
-  { catId: 'cat_hygiene', keywords: ['sanitary', 'pad', 'liner', 'adult diaper', 'tena', 'butterfly', 'nofea', 'whisper', 'kotex', 'maxi thick', 'sanitizer', 'antiseptic', 'cotton bud', 'handwash'] },
+  { catId: 'cat_hygiene', keywords: ['sanitary', 'pad', 'liner', 'panty liner', 'period pants', 'maternity pad', 'adult diaper', 'tena', 'butterfly', 'nofea', 'trust', 'bliss', 'comfrey', 'comfery', 'whisper', 'kotex', 'maxi thick', 'sanitizer', 'antiseptic', 'cotton bud', 'handwash'] },
   { catId: 'cat_diapers', keywords: ['diaper', 'pampers', 'molfix', 'canbebe', 'mamypoko', 'pants', 'baby pants', 'royal ozone', 'newborn', 'maxi', 'midi', 'jumbo'] },
   { catId: 'cat_wipes', keywords: ['wipe', 'wipes', 'wet wipe', 'purse pack', 'teddy wipes'] },
-  { catId: 'cat_baby_care', keywords: ['cerelac', 'lactogen', 'lactogrow', 'nan optipro', 'morinaga', 'similac', 'pediasure', 'aptamil', 'enfagrow', 'formula', 'baby cereal', 'baby lotion', 'baby oil', 'baby powder', 'baby shampoo', 'rash cream', 'go rash', 'prickly heat', 'baby jelly', 'baby soap', 'baby bath', 'baby cologne', 'cologne', 'feeding bottle'] },
+  { catId: 'cat_baby_care', keywords: ['cerelac', 'lactogen', 'lactogrow', 'nan optipro', 'morinaga', 'similac', 'pediasure', 'aptamil', 'enfagrow', 'formula', 'baby cereal', 'baby lotion', 'baby oil', 'baby powder', 'baby shampoo', 'rash cream', 'go rash', 'prickly heat', 'baby jelly', 'baby soap', 'baby bath', 'baby cologne', 'cologne', 'feeding bottle', 'pacifier', 'soother'] },
   { catId: 'cat_tissues', keywords: ['tissue', 'facial', 'toilet roll', 'kitchen roll', 'napkin', 'paper towel', 'zzoop', 'rose petal'] },
-  { catId: 'cat_personal_care', keywords: ['lip balm', 'lip therapy', 'lip mask', 'cold cream', 'hand cream', 'foot cream', 'petroleum jelly', 'glycerin', 'moisturizer', 'shampoo', 'conditioner', 'hair oil', 'soap', 'body wash', 'shower gel', 'lotion', 'cream', 'face wash', 'toothpaste', 'toothbrush', 'mouthwash', 'deodorant', 'body spray', 'razor'] },
-  { catId: 'cat_household_cleaning', keywords: ['detergent', 'washing powder', 'dishwash', 'bleach', 'phenyl', 'toilet cleaner', 'glass cleaner', 'insect', 'surf', 'ariel', 'harpic', 'domex', 'vim', 'scrubber', 'fabric softener'] },
-  { catId: 'cat_cold_drinks', keywords: ['cola', 'soda', 'pepsi', 'sprite', '7up', 'dew', 'sting', 'pakola', 'energy', 'malt', 'barbican', 'can', 'fizz', 'syrup', 'rooh afza', 'jam-e-shirin'] },
+  { catId: 'cat_personal_care', keywords: ['lip balm', 'lip therapy', 'lip mask', 'cold cream', 'hand cream', 'foot cream', 'petroleum jelly', 'glycerin', 'moisturizer', 'shampoo', 'conditioner', 'hair oil', 'soap', 'body wash', 'shower gel', 'lotion', 'cream', 'face wash', 'toothpaste', 'toothbrush', 'mouthwash', 'deodorant', 'body spray', 'razor', 'double edge', 'shaving blade', 'hair removal', 'wax strips', 'wax beans', 'nose strips', 'eu naturals', 'big paki'] },
+  { catId: 'cat_household_cleaning', keywords: ['detergent', 'washing powder', 'dishwash', 'bleach', 'phenyl', 'toilet cleaner', 'bathroom cleaner', 'glass cleaner', 'disinfectant spray', 'air wick', 'freshmatic', 'air freshener', 'insect', 'vaporizer', 'mosquito coil', 'mortein', 'surf', 'ariel', 'harpic', 'domex', 'vim', 'scrubber', 'fabric softener'] },
+  { catId: 'cat_cold_drinks', keywords: ['cola', 'soda', 'pepsi', 'sprite', '7up', 'dew', 'sting', 'pakola', 'energy', 'malt', 'barbican', 'can', 'fizz', 'syrup', 'cordial', 'rooh afza', 'jam-e-shirin'] },
   { catId: 'cat_water_juices', keywords: ['water', 'juice', 'nectar', 'fruita vitals', 'nesfruta', 'pure life', 'aquafina', 'tang', 'lani', 'rani'] },
   { catId: 'cat_tea_coffee', keywords: ['tea', 'chai', 'green tea', 'tea bags', 'coffee', 'danedar', 'tapal', 'lipton', 'brooke bond', 'vital tea', 'nescafe', 'everyday', 'tea whitener'] },
   { catId: 'cat_dairy_milk', keywords: ['milk', 'milkpak', 'olpers', 'nurpur', 'haleeb', 'dayfresh', 'prema', 'adams', 'tarang', 'dairy cream', 'butter', 'margarine', 'cheese', 'blue band', 'flavored milk', 'flavoured milk'] },
   { catId: 'cat_cooking_oil_ghee', keywords: ['cooking oil', 'banaspati', 'ghee', 'canola oil', 'soyabean oil', 'dalda', 'mezan oil', 'habib oil', 'soya supreme', 'kisan', 'tullo'] },
   { catId: 'cat_spices_condiments', keywords: ['masala', 'biryani', 'karahi', 'nihari', 'haleem', 'qorma', 'spices', 'salt', 'pink salt', 'pickle', 'achaar', 'ketchup', 'sauce', 'vinegar', 'worcestershire', 'sriracha', 'peri peri', 'chipotle', 'habanero', 'jalapeno', 'mustard', 'umami', 'drizz', 'chutney', 'ginger garlic', 'garlic paste', 'ginger paste', 'mayonnaise', 'mayo'] },
-  { catId: 'cat_grocery_staples', keywords: ['rice', 'basmati', 'vermicelli', 'seviyan', 'jam', 'jelly', 'custard', 'kheer', 'firni', 'pasta', 'macaroni', 'spaghetti', 'chicken spread', 'honey', 'hazelnut spread'] },
+  { catId: 'cat_grocery_staples', keywords: ['rice', 'basmati', 'vermicelli', 'seviyan', 'jam', 'jelly', 'custard', 'kheer', 'firni', 'pasta', 'macaroni', 'spaghetti', 'chicken spread', 'honey', 'hazelnut spread', 'koko krunch', 'breakfast cereal'] },
   { catId: 'cat_frozen_foods', keywords: ['nuggets', 'tender pops', 'frozen', 'k&n', 'paratha', 'patty', 'patties'] },
   { catId: 'cat_batteries', keywords: ['battery', 'batteries', 'alkaline', 'energizer', 'duracell'] },
   { catId: 'cat_snacks', keywords: ['chips', 'biscuit', 'cookie', 'chocolate', 'candy', 'toffee', 'wafer', 'noodle', 'shoop', 'indomie', 'maggi', 'knorr', 'snack', 'crisp', 'nutella', 'cupcake'] },
   { catId: 'cat_other', keywords: [] },
 ];
+
+function containsBrandTerm(textLower: string, term: string): boolean {
+  if (term.length > 3) return textLower.includes(term);
+  const escaped = term.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  return new RegExp(`(^|[^a-z0-9])${escaped}([^a-z0-9]|$)`).test(textLower);
+}
 
 export function suggestCategoryAndBrandFromName(
   productName: string,
@@ -306,7 +312,7 @@ export function suggestCategoryAndBrandFromName(
     if (b.isActive === false) continue;
     const candidates = [b.name.toLowerCase().trim(), ...getBrandSearchAliases(b.name)];
     for (const term of candidates) {
-      if (term.length >= 2 && lower.includes(term) && term.length > longestBrandLen) {
+      if (term.length >= 2 && containsBrandTerm(lower, term) && term.length > longestBrandLen) {
         suggestedBrandId = b.id;
         longestBrandLen = term.length;
       }

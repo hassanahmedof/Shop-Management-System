@@ -2144,6 +2144,46 @@ export async function runDefaultProductTemplatesSync(
         if (targetCatName && matched.categoryName !== targetCatName) {
           updatePatch.categoryName = targetCatName;
         }
+
+        const matchedHasUnconfirmed =
+          Boolean(matched.hasUnconfirmedPackaging) ||
+          /\(Confirm\b/i.test(matched.variant || '') ||
+          /\(Confirm\b/i.test(matched.name || '') ||
+          Boolean(
+            Array.isArray(matched.packagingUnits) &&
+              matched.packagingUnits.some((u) => Boolean(u.needsConfirmation))
+          );
+        const defIsNowConfirmed =
+          !def.hasUnconfirmedPackaging &&
+          !(def.packagingUnits || []).some((u) => Boolean(u.needsConfirmation));
+
+        if (matchedHasUnconfirmed && defIsNowConfirmed) {
+          const nextBaseUnit = clip(def.baseUnit || 'Piece', 40) || 'Piece';
+          const nextPackaging = sanitizeTemplatePackaging(def.packagingUnits, nextBaseUnit);
+          const nextName = clip(def.name, 180);
+          const nextVariant = clip(def.variant, 120);
+          const nextDefaultPurchaseUnit = clip(def.defaultPurchaseUnit, 40);
+          const nextDefaultSaleUnit = clip(def.defaultSaleUnit, 40);
+          const nextBottleSize = clip(def.bottleSize, 40);
+
+          if (nextName && matched.name !== nextName) updatePatch.name = nextName;
+          if (matched.variant !== nextVariant) updatePatch.variant = nextVariant;
+          if (matched.baseUnit !== nextBaseUnit) updatePatch.baseUnit = nextBaseUnit;
+          if ((matched.defaultPurchaseUnit || '') !== nextDefaultPurchaseUnit) {
+            updatePatch.defaultPurchaseUnit = nextDefaultPurchaseUnit;
+          }
+          if ((matched.defaultSaleUnit || '') !== nextDefaultSaleUnit) {
+            updatePatch.defaultSaleUnit = nextDefaultSaleUnit;
+          }
+          updatePatch.packagingUnits = nextPackaging;
+          updatePatch.hasUnconfirmedPackaging = false;
+          if (nextBottleSize && (matched.bottleSize || '') !== nextBottleSize) {
+            updatePatch.bottleSize = nextBottleSize;
+          }
+          if (def.searchKeywords && def.searchKeywords.length > 0) {
+            updatePatch.searchKeywords = sanitizeTemplateKeywords(def.searchKeywords);
+          }
+        }
       } else {
         if (!matched.categoryId && targetCatId) {
           updatePatch.categoryId = targetCatId;
@@ -2163,7 +2203,8 @@ export async function runDefaultProductTemplatesSync(
         !isUserManaged &&
         def.searchKeywords &&
         def.searchKeywords.length > 0 &&
-        (!matched.searchKeywords || matched.searchKeywords.length === 0)
+        (!matched.searchKeywords || matched.searchKeywords.length === 0) &&
+        !('searchKeywords' in updatePatch)
       ) {
         updatePatch.searchKeywords = sanitizeTemplateKeywords(def.searchKeywords);
       }

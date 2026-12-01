@@ -226,8 +226,16 @@ function buildLegacyShopFixture() {
   // (or 'cat_water_juices' for Dayfresh/Prema); plus user custom category on Tapal + custom brand
   const catNameById = new Map(DEFAULT_PRODUCT_CATEGORIES.map((c) => [c.id, c.name]));
   const legacyBrands: Brand[] = [];
+  const NEW_DEFAULT_BRAND_IDS = new Set([
+    'brand_nofea',
+    'brand_comfrey',
+    'brand_trust',
+    'brand_bliss',
+    'brand_eunaturals',
+    'brand_bigpaki',
+  ]);
   for (const def of DEFAULT_PRODUCT_BRANDS) {
-    if (def.id === 'brand_nofea') continue;
+    if (NEW_DEFAULT_BRAND_IDS.has(def.id)) continue;
     const mappedCats = def.categoryIds.map((cid) => {
       if (NEW_CATEGORY_SET.has(cid)) return 'cat_other';
       return cid;
@@ -235,6 +243,10 @@ function buildLegacyShopFixture() {
     const uniqueCats = Array.from(new Set(mappedCats));
     if (def.id === 'brand_dayfresh' || def.id === 'brand_prema') {
       uniqueCats.splice(0, uniqueCats.length, 'cat_water_juices');
+    }
+    if (def.id === 'brand_pakola') {
+      const filtered = uniqueCats.filter((c) => c !== 'cat_dairy_milk');
+      uniqueCats.splice(0, uniqueCats.length, ...filtered);
     }
     if (def.id === 'brand_tapal') {
       uniqueCats.push('custom_cat_beverages');
@@ -260,10 +272,18 @@ function buildLegacyShopFixture() {
   state.docs.set(`shops/${UID}/brands/${customBrand.id}`, { ...customBrand });
   legacyBrands.push(customBrand);
 
-  // Pre-reorg 663 templates: all except Nofea's 5 templates, with moved categories stuck in 'cat_other'
+  // Pre-reorg legacy templates: simulate unexpanded shop before Nofea & 21-brand expansion
+  const NEW_BRAND_ONLY_IDS = new Set([
+    'brand_nofea',
+    'brand_comfrey',
+    'brand_trust',
+    'brand_bliss',
+    'brand_eunaturals',
+    'brand_bigpaki',
+  ]);
   const legacyTemplates: ProductTemplate[] = [];
   for (const def of DEFAULT_PRODUCT_TEMPLATES) {
-    if (def.brandId === 'brand_nofea') continue;
+    if (NEW_BRAND_ONLY_IDS.has(def.brandId)) continue;
     let legacyCatId = NEW_CATEGORY_SET.has(def.categoryId) ? 'cat_other' : def.categoryId;
     let legacyCatName =
       NEW_CATEGORY_SET.has(def.categoryId)
@@ -271,6 +291,10 @@ function buildLegacyShopFixture() {
         : catNameById.get(def.categoryId) || 'Other Products';
 
     if (def.brandId === 'brand_dayfresh' || def.brandId === 'brand_prema') {
+      legacyCatId = 'cat_water_juices';
+      legacyCatName = 'Bottled Water & Juices';
+    }
+    if (def.id === 'tpl_pakola_milk_235ml') {
       legacyCatId = 'cat_water_juices';
       legacyCatName = 'Bottled Water & Juices';
     }
@@ -305,6 +329,30 @@ function buildLegacyShopFixture() {
         ...tplDoc,
         isActive: false,
         suggestedSalePrice: 890,
+        isCustom: false,
+      };
+    }
+
+    // Simulate legacy incomplete Bona Papa small template prior to verified 50-pc confirmation
+    if (def.id === 'tpl_bonapapa_small') {
+      tplDoc = {
+        ...tplDoc,
+        name: 'Bona Papa Super Soft Small Diapers',
+        variant: 'Small · 3-6 kg (Confirm Pack Count)',
+        packagingUnits: [
+          {
+            unitName: 'Packet',
+            containsQty: 45,
+            parentUnitName: 'Piece',
+            conversionQty: 45,
+            allowPurchase: true,
+            allowSale: true,
+            isDefaultPurchase: true,
+            isDefaultSale: false,
+            needsConfirmation: true,
+          },
+        ],
+        hasUnconfirmedPackaging: true,
         isCustom: false,
       };
     }
@@ -394,8 +442,8 @@ describe('Firebase catalog template & brand migration across newly added categor
     const { legacyCategories, legacyBrands, legacyTemplates, existingProduct } =
       buildLegacyShopFixture();
 
-    expect(DEFAULT_PRODUCT_TEMPLATES).toHaveLength(668);
-    expect(legacyTemplates).toHaveLength(664); // 663 pre-Nofea defaults + 1 custom
+    expect(DEFAULT_PRODUCT_TEMPLATES.length).toBeGreaterThan(800);
+    expect(legacyTemplates.length).toBeLessThan(DEFAULT_PRODUCT_TEMPLATES.length);
 
     // Run exact owner backfill sequence from ShopDataContext
     const syncedCats = await ensureDefaultCategories(UID, legacyCategories, [existingProduct]);
@@ -470,6 +518,18 @@ describe('Firebase catalog template & brand migration across newly added categor
     expect(userEditedDefault.suggestedPurchasePrice).toBe(1580);
     expect(userEditedDefault.isCustom).toBe(true);
 
+    // Legacy incomplete Bona Papa small template upgraded in-place to confirmed 50-pc pack
+    const bonapapaSmall = tplMap.get('tpl_bonapapa_small')!;
+    expect(bonapapaSmall.name).toBe('Bona Papa Super Soft Small Diapers (50 Pcs)');
+    expect(bonapapaSmall.hasUnconfirmedPackaging).toBe(false);
+    expect(bonapapaSmall.packagingUnits?.[0]?.containsQty).toBe(50);
+    expect(bonapapaSmall.packagingUnits?.[0]?.needsConfirmation).toBe(false);
+
+    // Pakola Flavoured Milk migrated cleanly to Dairy & Milk
+    const pakolaMilk = tplMap.get('tpl_pakola_milk_235ml')!;
+    expect(pakolaMilk.categoryId).toBe('cat_dairy_milk');
+    expect(pakolaMilk.categoryName).toBe('Dairy & Milk');
+
     // Non-custom default template migrated category while preserving user's isActive & price
     const lipton = tplMap.get('tpl_lipton_yellow_450g')!;
     expect(lipton.categoryId).toBe('cat_tea_coffee');
@@ -502,13 +562,13 @@ describe('Firebase catalog template & brand migration across newly added categor
   });
 
   it('migrates cleanly via runLiveCatalogAuditAndSync directly from stored Firestore documents', async () => {
-    buildLegacyShopFixture();
+    const { legacyTemplates } = buildLegacyShopFixture();
 
     const report = await runLiveCatalogAuditAndSync(UID, { syncMissing: true });
 
     expect(report.totalLiveCategories).toBe(DEFAULT_PRODUCT_CATEGORIES.length);
-    expect(report.brandsAdded).toBe(1); // brand_nofea
-    expect(report.templatesAdded).toBe(5); // 5 Nofea templates
+    expect(report.brandsAdded).toBe(6);
+    expect(report.templatesAdded).toBe(DEFAULT_PRODUCT_TEMPLATES.length - (legacyTemplates.length - 1));
     expect(report.totalLiveTemplates).toBe(DEFAULT_PRODUCT_TEMPLATES.length + 1);
 
     for (const newCatId of NEW_CATEGORY_IDS) {

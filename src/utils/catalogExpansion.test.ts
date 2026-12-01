@@ -385,4 +385,86 @@ describe('CareMart catalog integrity & 6-brand expansion', () => {
     expect(royalOzoneHint.brandId).toBe('brand_royalozone');
     expect(royalOzoneHint.categoryId).toBe('cat_diapers');
   });
+
+  it('covers all 21 audited brands/groups cleanly without parent-company brands, duplicate Josh, or short-alias false positives', () => {
+    const brandMap = new Map(DEFAULT_PRODUCT_BRANDS.map((b) => [b.id, b]));
+    const tplById = new Map(DEFAULT_PRODUCT_TEMPLATES.map((t) => [t.id, t]));
+
+    // New brands added cleanly
+    expect(brandMap.get('brand_comfrey')?.name).toBe('Comfrey');
+    expect(brandMap.get('brand_eunaturals')?.name).toBe('EU Naturals');
+    expect(brandMap.get('brand_bigpaki')?.name).toBe('Big Paki');
+    expect(brandMap.get('brand_trust')?.name).toBe('Trust');
+    expect(brandMap.get('brand_bliss')?.name).toBe('Bliss');
+    expect(brandMap.get('brand_comfy')?.name).toBe('Comfy');
+
+    // No parent-company pseudo-brands for Reckitt or Greenstar, and Josh stays strictly 1 brand
+    expect(DEFAULT_PRODUCT_BRANDS.filter((b) => /reckitt|recket/i.test(b.name))).toHaveLength(0);
+    expect(DEFAULT_PRODUCT_BRANDS.filter((b) => /greenstar/i.test(b.name))).toHaveLength(0);
+    expect(DEFAULT_PRODUCT_BRANDS.filter((b) => normalizeBrandKey(b.name) === 'josh')).toHaveLength(1);
+
+    // Spelling/short aliases resolve accurately
+    expect(findExactBrandMatch('Comfery', liveBrands)?.id).toBe('brand_comfrey');
+    expect(findExactBrandMatch('EU', liveBrands)?.id).toBe('brand_eunaturals');
+    expect(findExactBrandMatch('BigPaki', liveBrands)?.id).toBe('brand_bigpaki');
+    expect(findExactBrandMatch('Sathi', liveBrands)?.id).toBe('brand_sathi');
+
+    // Short 2-letter alias ("eu") must not false-match inside longer brand words like Neutrogena
+    const neutrogenaHint = suggestCategoryAndBrandFromName(
+      'Neutrogena Hydro Boost Cream',
+      liveCategories,
+      liveBrands
+    );
+    expect(neutrogenaHint.brandId).toBe('brand_neutrogena');
+
+    // Bona Papa incomplete templates updated with verified counts
+    expect(tplById.get('tpl_bonapapa_small')?.hasUnconfirmedPackaging).toBeFalsy();
+    expect(tplById.get('tpl_bonapapa_small')?.packagingUnits?.[0]?.containsQty).toBe(50);
+    expect(tplById.get('tpl_bonapapa_medium')?.packagingUnits?.[0]?.containsQty).toBe(44);
+    expect(tplById.get('tpl_bonapapa_large')?.packagingUnits?.[0]?.containsQty).toBe(40);
+
+    // Pakola Flavoured Milk placed in Dairy & Milk
+    expect(tplById.get('tpl_pakola_milk_235ml')?.categoryId).toBe('cat_dairy_milk');
+    expect(tplById.get('tpl_pakola_milk_yum_125ml')?.categoryId).toBe('cat_dairy_milk');
+
+    // Expanded brand template coverage checks
+    const countByBrand = (brandId: string) =>
+      DEFAULT_PRODUCT_TEMPLATES.filter((t) => t.brandId === brandId).length;
+    expect(countByBrand('brand_comfrey')).toBeGreaterThanOrEqual(10);
+    expect(countByBrand('brand_nexton')).toBeGreaterThanOrEqual(20);
+    expect(countByBrand('brand_johnsons')).toBeGreaterThanOrEqual(25);
+    expect(countByBrand('brand_mothercare')).toBeGreaterThanOrEqual(30);
+    expect(countByBrand('brand_shield')).toBeGreaterThanOrEqual(20);
+    expect(countByBrand('brand_bonapapa')).toBeGreaterThanOrEqual(14);
+    expect(countByBrand('brand_pepsi')).toBeGreaterThanOrEqual(10);
+    expect(countByBrand('brand_dettol')).toBeGreaterThanOrEqual(15);
+    expect(countByBrand('brand_airwick')).toBeGreaterThanOrEqual(6);
+    expect(countByBrand('brand_veet')).toBeGreaterThanOrEqual(8);
+    expect(countByBrand('brand_eunaturals')).toBeGreaterThanOrEqual(8);
+    expect(countByBrand('brand_treet')).toBeGreaterThanOrEqual(8);
+    expect(countByBrand('brand_bigpaki')).toBeGreaterThanOrEqual(2);
+    expect(countByBrand('brand_trust')).toBeGreaterThanOrEqual(6);
+    expect(countByBrand('brand_butterfly')).toBeGreaterThanOrEqual(8);
+    expect(countByBrand('brand_josh')).toBeGreaterThanOrEqual(12);
+    expect(countByBrand('brand_bliss')).toBeGreaterThanOrEqual(2);
+    expect(countByBrand('brand_pakola')).toBeGreaterThanOrEqual(15);
+
+    // Search index resolves "comfery" and "eu" queries accurately
+    const liveTemplates: ProductTemplate[] = DEFAULT_PRODUCT_TEMPLATES.map((def) => {
+      const resolved = resolveTemplateCategoryAndBrand(def, liveCategories, liveBrands);
+      return {
+        ...def,
+        ownerUid: 'test_owner',
+        categoryId: resolved.categoryId,
+        categoryName: resolved.categoryName,
+        brandId: resolved.brandId,
+        brandName: resolved.brandName,
+        isActive: true,
+        isCustom: false,
+      };
+    });
+    const index = createTemplateSearchIndex(liveTemplates);
+    expect(queryTemplateIndex(index, { query: 'comfery' }).some((t) => t.brandId === 'brand_comfrey')).toBe(true);
+    expect(queryTemplateIndex(index, { query: 'eu wax' }).some((t) => t.brandId === 'brand_eunaturals')).toBe(true);
+  });
 });

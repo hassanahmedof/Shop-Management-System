@@ -13,11 +13,12 @@ import { roundStockQty } from '../utils/packaging';
 const MIRROR_STORAGE_PREFIX = `cm_upsell_cooccurrence_mirror_v${COOCCURRENCE_CACHE_VERSION}_`;
 const PENDING_UPDATES_PREFIX = `cm_upsell_pending_updates_v${COOCCURRENCE_CACHE_VERSION}_`;
 const DIRTY_REBUILD_PREFIX = `cm_upsell_dirty_v${COOCCURRENCE_CACHE_VERSION}_`;
+const FIRESTORE_REVISION_PREFIX = `cm_upsell_fs_rev_v${COOCCURRENCE_CACHE_VERSION}_`;
 const LEGACY_V1_PREFIX = 'cm_upsell_cooccurrence_v1_';
 const BACKFILL_CHUNK_SIZE = 150;
 const SERVER_REBUILD_BATCH_SIZE = 150;
 const PERSIST_DEBOUNCE_MS = 450;
-const FIRESTORE_PERSIST_DEBOUNCE_MS = 1200;
+export const FIRESTORE_PERSIST_DEBOUNCE_MS = 90_000;
 const MAX_RETRY_ATTEMPTS = 5;
 const RETRY_BACKOFF_MS = [3000, 10_000, 30_000, 90_000];
 const UPSELL_CACHE_DOC_ID = `cooccurrence_v${COOCCURRENCE_CACHE_VERSION}`;
@@ -111,6 +112,49 @@ function getPendingKey(shopId: string): string {
 
 function getDirtyKey(shopId: string): string {
   return `${DIRTY_REBUILD_PREFIX}${shopId}`;
+}
+
+function getFirestoreRevisionKey(shopId: string): string {
+  return `${FIRESTORE_REVISION_PREFIX}${shopId}`;
+}
+
+function readPersistedFirestoreRevision(shopId: string): number {
+  try {
+    if (typeof localStorage === 'undefined') return -1;
+    const raw = localStorage.getItem(getFirestoreRevisionKey(shopId));
+    if (raw === null) return -1;
+    const parsed = Number(raw);
+    if (!Number.isFinite(parsed) || parsed < 0) return -1;
+    return Math.floor(parsed);
+  } catch {
+    return -1;
+  }
+}
+
+function writePersistedFirestoreRevision(shopId: string, revision: number): void {
+  try {
+    if (typeof localStorage === 'undefined') return;
+    if (!Number.isFinite(revision) || revision < 0) {
+      localStorage.removeItem(getFirestoreRevisionKey(shopId));
+      return;
+    }
+    localStorage.setItem(getFirestoreRevisionKey(shopId), String(Math.floor(revision)));
+  } catch {
+    // Ignore storage errors
+  }
+}
+
+function markFirestoreRevisionPersisted(
+  shopId: string,
+  state: ShopRuntimeState,
+  revision: number
+): void {
+  if (!Number.isFinite(revision) || revision < 0) return;
+  const normalized = Math.floor(revision);
+  if (normalized > state.lastFirestoreRevisionSaved) {
+    state.lastFirestoreRevisionSaved = normalized;
+    writePersistedFirestoreRevision(shopId, normalized);
+  }
 }
 
 function safeCleanupLegacyCache(shopId: string): void {
@@ -209,7 +253,7 @@ function getOrCreateRuntimeState(shopId: string): ShopRuntimeState {
       backfillGeneration: 0,
       hydrationInFlight: null,
       flushInFlight: null,
-      lastFirestoreRevisionSaved: -1,
+      lastFirestoreRevisionSaved: readPersistedFirestoreRevision(shopId),
       recentlyIncrementalSaleIds: new Set(),
     };
     runtimeStates.set(shopId, state);
@@ -543,7 +587,8 @@ async function persistCooccurrenceToFirestore(shopId: string, state: ShopRuntime
   if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
 
   const snapshot = state.store;
-  if (state.lastFirestoreRevisionSaved === snapshot.revision) return;
+  if (snapshot.totalCompletedSales <= 0 && snapshot.revision <= 0) return;
+  if (snapshot.revision <= state.lastFirestoreRevisionSaved) return;
 
   const boundedCopy: CooccurrenceSnapshot = {
     version: COOCCURRENCE_CACHE_VERSION,
@@ -561,9 +606,17 @@ async function persistCooccurrenceToFirestore(shopId: string, state: ShopRuntime
 
   try {
     const cacheRef = doc(db, 'shops', shopId, 'upsellCache', UPSELL_CACHE_DOC_ID);
+    let savedRevision = boundedCopy.revision;
     await runTransaction(db, async (tx) => {
       const existingSnap = await tx.get(cacheRef);
       if (existingSnap.exists()) {
+        const existingData = existingSnap.data() as Record<string, unknown>;
+        const existingRev = Number(existingData?.revision) || 0;
+        const existingVer = Number(existingData?.version) || 0;
+        if (existingVer === COOCCURRENCE_CACHE_VERSION && existingRev >= boundedCopy.revision) {
+          savedRevision = existingRev;
+          return;
+        }
         tx.update(cacheRef, {
           version: COOCCURRENCE_CACHE_VERSION,
           revision: boundedCopy.revision,
@@ -587,7 +640,7 @@ async function persistCooccurrenceToFirestore(shopId: string, state: ShopRuntime
         });
       }
     });
-    state.lastFirestoreRevisionSaved = boundedCopy.revision;
+    markFirestoreRevisionPersisted(shopId, state, savedRevision);
   } catch {
     // Firestore persistence failure must never disrupt POS or sales entry
   }
@@ -595,9 +648,9 @@ async function persistCooccurrenceToFirestore(shopId: string, state: ShopRuntime
 
 function scheduleFirestorePersistence(shopId: string, state: ShopRuntimeState): void {
   if (!state.latestIsOwner || !canUseFirestoreInstance()) return;
-  if (state.firestorePersistTimer !== null) {
-    clearTimeout(state.firestorePersistTimer);
-  }
+  if (state.store.revision <= state.lastFirestoreRevisionSaved) return;
+  // Batch rapid sales cleanly into a single 90-second window instead of resetting or firing every second
+  if (state.firestorePersistTimer !== null) return;
   state.firestorePersistTimer = setTimeout(() => {
     state.firestorePersistTimer = null;
     void persistCooccurrenceToFirestore(shopId, state);
@@ -655,7 +708,9 @@ async function postSingleSaleUpdateToBackend(params: {
       state.store.revision = body.revision;
       scheduleOfflineMirrorPersistence(shopId, state);
     }
-    scheduleFirestorePersistence(shopId, state);
+    if (state.store.revision > state.lastFirestoreRevisionSaved) {
+      scheduleFirestorePersistence(shopId, state);
+    }
     return { ok: true, retryable: false, status: res.status };
   } catch (err) {
     return {
@@ -883,6 +938,7 @@ export async function syncCooccurrenceWithBackend(params: {
         const fsSnapshot = await loadCooccurrenceFromFirestore(shopId);
         if (fsSnapshot) {
           applyAuthoritativeSnapshot(shopId, state, fsSnapshot);
+          markFirestoreRevisionPersisted(shopId, state, fsSnapshot.revision);
         }
       }
       if (completedSales.length > 0 && state.store.totalCompletedSales === 0) {
@@ -935,12 +991,14 @@ export async function syncCooccurrenceWithBackend(params: {
     // If backend unreachable or returned cold empty cache, hydrate from Firestore durable doc
     if (!backendReachable || state.store.totalCompletedSales === 0) {
       const fsSnapshot = await loadCooccurrenceFromFirestore(shopId);
-      if (
-        fsSnapshot &&
-        (fsSnapshot.totalCompletedSales > state.store.totalCompletedSales ||
-          fsSnapshot.revision > state.store.revision)
-      ) {
-        applyAuthoritativeSnapshot(shopId, state, fsSnapshot);
+      if (fsSnapshot) {
+        markFirestoreRevisionPersisted(shopId, state, fsSnapshot.revision);
+        if (
+          fsSnapshot.totalCompletedSales > state.store.totalCompletedSales ||
+          fsSnapshot.revision > state.store.revision
+        ) {
+          applyAuthoritativeSnapshot(shopId, state, fsSnapshot);
+        }
       }
     }
 
@@ -1029,6 +1087,7 @@ export async function syncCooccurrenceWithBackend(params: {
       } else if (validCompletedSales.length > 0) {
         const missingSales = validCompletedSales.filter((sale) => !state.processedSet.has(sale.saleId));
         if (missingSales.length > 0) {
+          let rebuiltAny = false;
           for (let i = 0; i < missingSales.length; i += SERVER_REBUILD_BATCH_SIZE) {
             const chunk = missingSales.slice(i, i + SERVER_REBUILD_BATCH_SIZE);
             try {
@@ -1044,6 +1103,7 @@ export async function syncCooccurrenceWithBackend(params: {
                 }),
               });
               if (rebuildRes.ok) {
+                rebuiltAny = true;
                 for (const s of chunk) {
                   ingestSaleSync(state, s);
                 }
@@ -1061,9 +1121,23 @@ export async function syncCooccurrenceWithBackend(params: {
             }
           }
           flushOfflineMirror(shopId, state);
-          scheduleFirestorePersistence(shopId, state);
-        } else if (state.store.totalCompletedSales > 0 && state.lastFirestoreRevisionSaved < 0) {
-          scheduleFirestorePersistence(shopId, state);
+          if (rebuiltAny && state.store.revision > state.lastFirestoreRevisionSaved) {
+            scheduleFirestorePersistence(shopId, state);
+          }
+        } else if (
+          state.store.totalCompletedSales > 0 &&
+          state.store.revision > state.lastFirestoreRevisionSaved
+        ) {
+          if (state.lastFirestoreRevisionSaved < 0) {
+            const existingFs = await loadCooccurrenceFromFirestore(shopId);
+            if (existingFs && existingFs.revision >= state.store.revision) {
+              markFirestoreRevisionPersisted(shopId, state, existingFs.revision);
+            } else {
+              scheduleFirestorePersistence(shopId, state);
+            }
+          } else {
+            scheduleFirestorePersistence(shopId, state);
+          }
         }
       }
     }
@@ -1176,6 +1250,7 @@ export function resetCooccurrenceStore(shopId: string): void {
       localStorage.removeItem(getMirrorKey(shopId));
       localStorage.removeItem(getPendingKey(shopId));
       localStorage.removeItem(getDirtyKey(shopId));
+      localStorage.removeItem(getFirestoreRevisionKey(shopId));
       localStorage.removeItem(`${LEGACY_V1_PREFIX}${shopId}`);
     }
   } catch {
@@ -1183,9 +1258,21 @@ export function resetCooccurrenceStore(shopId: string): void {
   }
 }
 
+export function evictCooccurrenceMemoryStateForTest(shopId: string): void {
+  const existing = runtimeStates.get(shopId);
+  if (existing) {
+    if (existing.persistTimer !== null) clearTimeout(existing.persistTimer);
+    if (existing.backfillTimer !== null) clearTimeout(existing.backfillTimer);
+    if (existing.retryTimer !== null) clearTimeout(existing.retryTimer);
+    if (existing.firestorePersistTimer !== null) clearTimeout(existing.firestorePersistTimer);
+  }
+  runtimeStates.delete(shopId);
+}
+
 export function getCooccurrenceStatsSnapshot(shopId: string): {
   version: number;
   revision: number;
+  lastFirestoreRevisionSaved: number;
   authoritativeLoaded: boolean;
   dirtyRebuild: boolean;
   pendingRetryCount: number;
@@ -1197,6 +1284,7 @@ export function getCooccurrenceStatsSnapshot(shopId: string): {
     return {
       version: COOCCURRENCE_CACHE_VERSION,
       revision: 0,
+      lastFirestoreRevisionSaved: -1,
       authoritativeLoaded: false,
       dirtyRebuild: false,
       pendingRetryCount: 0,
@@ -1209,6 +1297,7 @@ export function getCooccurrenceStatsSnapshot(shopId: string): {
   return {
     version: state.store.version,
     revision: state.store.revision,
+    lastFirestoreRevisionSaved: state.lastFirestoreRevisionSaved,
     authoritativeLoaded: state.authoritativeLoaded,
     dirtyRebuild: state.dirtyRebuild,
     pendingRetryCount: readPendingUpdates(shopId).length,

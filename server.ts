@@ -35,6 +35,7 @@ import {
 } from './server/upsellCooccurrenceStore.ts';
 import {
   getServerFeedbackSnapshot,
+  recordServerFeedbackBatchWithStatus,
   recordServerFeedbackEventWithStatus,
 } from './server/upsellFeedbackStore.ts';
 import {
@@ -574,12 +575,14 @@ function extractBearerToken(req: Request): string | null {
 }
 
 let cachedPrimaryOwnerUid: string | null = null;
+let cachedPrimaryOwnerInitialized = false;
 
 async function getPrimaryOwnerUidCached(): Promise<string | null> {
-  if (cachedPrimaryOwnerUid) return cachedPrimaryOwnerUid;
+  if (cachedPrimaryOwnerUid && cachedPrimaryOwnerInitialized) return cachedPrimaryOwnerUid;
   const ownerSetup = await firestoreGetDoc('appState/ownerSetup');
   if (ownerSetup && ownerSetup.ownerUid && ownerSetup.initialized === true) {
     cachedPrimaryOwnerUid = String(ownerSetup.ownerUid);
+    cachedPrimaryOwnerInitialized = true;
     return cachedPrimaryOwnerUid;
   }
   return ownerSetup && ownerSetup.ownerUid ? String(ownerSetup.ownerUid) : null;
@@ -592,7 +595,7 @@ async function authorizeOwnerUser(
   getDoc: (docPath: string, idToken?: string) => Promise<Record<string, unknown> | null> = firestoreGetDoc
 ): Promise<
   | { ok: true; shopId: string; isPrimaryOwner: boolean }
-  | { ok: false; status: number; error: string }
+  | { ok: false; status: number; error: string; staffMap?: Record<string, unknown> | null }
 > {
   if (user.provider !== 'password' && user.provider !== 'google.com') {
     return {
@@ -617,6 +620,7 @@ async function authorizeOwnerUser(
       ok: false,
       status: 403,
       error: 'Sales Staff accounts cannot register or sign in as Owner/Admin.',
+      staffMap,
     };
   }
 
@@ -981,9 +985,18 @@ export function createCaremartApp(overrides: Partial<ServerDependencies> = {}) {
   // Check whether single-owner initial admin setup has already been completed (zero PII)
   app.get('/api/auth/owner-setup-status', async (_req, res) => {
     try {
-      const ownerSetup = await firestoreGetDoc('appState/ownerSetup');
+      let setupCompleted = false;
+      if (deps.firestoreGetDoc === firestoreGetDoc) {
+        await getPrimaryOwnerUidCached();
+        setupCompleted = Boolean(cachedPrimaryOwnerUid && cachedPrimaryOwnerInitialized);
+      } else {
+        const ownerSetup = await deps.firestoreGetDoc('appState/ownerSetup');
+        setupCompleted = Boolean(
+          ownerSetup && ownerSetup.ownerUid && ownerSetup.initialized === true
+        );
+      }
       res.json({
-        setupCompleted: Boolean(ownerSetup && ownerSetup.ownerUid && ownerSetup.initialized === true),
+        setupCompleted,
         ownerEmailConfigured: Boolean(getConfiguredOwnerEmail()),
       });
     } catch {
@@ -1667,7 +1680,10 @@ export function createCaremartApp(overrides: Partial<ServerDependencies> = {}) {
       if (ownerCheck.ok) {
         resolvedShopId = ownerCheck.shopId;
       } else if (payload.type === 'sale' && user.provider === 'password') {
-        const authMap = await deps.firestoreGetDoc(`staffAuthMap/${user.uid}`, token);
+        const authMap =
+          ownerCheck.staffMap !== undefined
+            ? ownerCheck.staffMap
+            : await deps.firestoreGetDoc(`staffAuthMap/${user.uid}`, token);
         const shopId = String(authMap?.shopId || '');
         const staffId = String(authMap?.staffId || '');
         if (!authMap || authMap.isActive !== true || !shopId || !staffId) {
@@ -1763,27 +1779,37 @@ export function createCaremartApp(overrides: Partial<ServerDependencies> = {}) {
 
     let ownerCheck:
       | { ok: true; shopId: string; isPrimaryOwner: boolean }
-      | { ok: false; status: number; error: string };
+      | { ok: false; status: number; error: string; staffMap?: Record<string, unknown> | null };
 
     if (deps.firestoreGetDoc === firestoreGetDoc) {
       ownerCheck = await authorizeOwnerUser(user, token, {
         requireExistingAdminOrSetup: true,
       });
     } else if (user.provider === 'password' || user.provider === 'google.com') {
-      const staffMap = await deps.firestoreGetDoc(`staffAuthMap/${user.uid}`, token);
-      if (staffMap) {
+      const emailLower = (user.email || '').trim().toLowerCase();
+      if (!emailLower || !emailLower.includes('@') || emailLower.endsWith('@staff.caremart.app')) {
         ownerCheck = { ok: false, status: 403, error: 'Sales staff cannot access owner routes.' };
       } else {
-        const ownerSetup = await deps.firestoreGetDoc('appState/ownerSetup', token);
-        const primaryUid = ownerSetup?.ownerUid ? String(ownerSetup.ownerUid) : '';
-        if (primaryUid && primaryUid === user.uid) {
-          ownerCheck = { ok: true, shopId: primaryUid, isPrimaryOwner: true };
+        const staffMap = await deps.firestoreGetDoc(`staffAuthMap/${user.uid}`, token);
+        if (staffMap) {
+          ownerCheck = {
+            ok: false,
+            status: 403,
+            error: 'Sales staff cannot access owner routes.',
+            staffMap,
+          };
         } else {
-          const adminMap = await deps.firestoreGetDoc(`adminAuthMap/${user.uid}`, token);
-          if (adminMap && adminMap.isActive === true && adminMap.shopId) {
-            ownerCheck = { ok: true, shopId: String(adminMap.shopId), isPrimaryOwner: false };
+          const ownerSetup = await deps.firestoreGetDoc('appState/ownerSetup', token);
+          const primaryUid = ownerSetup?.ownerUid ? String(ownerSetup.ownerUid) : '';
+          if (primaryUid && primaryUid === user.uid) {
+            ownerCheck = { ok: true, shopId: primaryUid, isPrimaryOwner: true };
           } else {
-            ownerCheck = { ok: false, status: 403, error: 'Unauthorized user.' };
+            const adminMap = await deps.firestoreGetDoc(`adminAuthMap/${user.uid}`, token);
+            if (adminMap && adminMap.isActive === true && adminMap.shopId) {
+              ownerCheck = { ok: true, shopId: String(adminMap.shopId), isPrimaryOwner: false };
+            } else {
+              ownerCheck = { ok: false, status: 403, error: 'Unauthorized user.' };
+            }
           }
         }
       }
@@ -1796,7 +1822,10 @@ export function createCaremartApp(overrides: Partial<ServerDependencies> = {}) {
     }
 
     if (options.allowStaff && user.provider === 'password') {
-      const authMap = await deps.firestoreGetDoc(`staffAuthMap/${user.uid}`, token);
+      const authMap =
+        ownerCheck.staffMap !== undefined
+          ? ownerCheck.staffMap
+          : await deps.firestoreGetDoc(`staffAuthMap/${user.uid}`, token);
       const shopId = String(authMap?.shopId || '');
       const staffId = String(authMap?.staffId || '');
       if (!authMap || authMap.isActive !== true || !shopId || !staffId) {
@@ -2290,44 +2319,129 @@ export function createCaremartApp(overrides: Partial<ServerDependencies> = {}) {
     }
   });
 
-  app.post('/api/upsell/feedback', async (req, res) => {
-    const body = req.body as Record<string, unknown> | null;
-    const validEventTypes = new Set<UpsellFeedbackEventType>([
-      'shown',
-      'accepted',
-      'dismissed',
-      'removed_after_add',
-    ]);
-    const productId =
-      body && typeof body.productId === 'string' ? body.productId.trim() : '';
+  const VALID_FEEDBACK_EVENT_TYPES = new Set<UpsellFeedbackEventType>([
+    'shown',
+    'accepted',
+    'dismissed',
+    'removed_after_add',
+  ]);
+  const MAX_FEEDBACK_BATCH_SIZE = 50;
+
+  function sanitizeUpsellFeedbackEventInput(
+    raw: unknown
+  ): { ok: true; event: UpsellFeedbackEventInput } | { ok: false; status: number; error: string } {
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+      return { ok: false, status: 400, error: 'Valid upsell feedback event payload is required.' };
+    }
+    const body = raw as Record<string, unknown>;
+    const productId = typeof body.productId === 'string' ? body.productId.trim() : '';
     const eventType =
-      body && typeof body.eventType === 'string'
+      typeof body.eventType === 'string'
         ? (body.eventType.trim() as UpsellFeedbackEventType)
         : null;
-    const rawEventId =
-      body && typeof body.eventId === 'string' ? body.eventId.trim() : '';
-    if (!productId || !isValidDocId(productId) || !eventType || !validEventTypes.has(eventType)) {
-      res.status(400).json({ ok: false, error: 'Valid upsell feedback event payload is required.' });
-      return;
+    const rawEventId = typeof body.eventId === 'string' ? body.eventId.trim() : '';
+    if (
+      !productId ||
+      !isValidDocId(productId) ||
+      !eventType ||
+      !VALID_FEEDBACK_EVENT_TYPES.has(eventType)
+    ) {
+      return { ok: false, status: 400, error: 'Valid upsell feedback event payload is required.' };
     }
     if (rawEventId && !VALID_FEEDBACK_EVENT_ID_RE.test(rawEventId)) {
-      res.status(400).json({ ok: false, error: 'Invalid feedback eventId format.' });
-      return;
+      return { ok: false, status: 400, error: 'Invalid feedback eventId format.' };
+    }
+    return {
+      ok: true,
+      event: {
+        ...(rawEventId ? { eventId: rawEventId } : {}),
+        productId,
+        eventType,
+        categoryKey:
+          typeof body.categoryKey === 'string' ? body.categoryKey.trim().slice(0, 80) : undefined,
+        anchorCategoryKeys: Array.isArray(body.anchorCategoryKeys)
+          ? body.anchorCategoryKeys
+              .filter((k): k is string => typeof k === 'string' && k.trim().length > 0)
+              .slice(0, 10)
+              .map((k) => k.trim().slice(0, 80))
+          : undefined,
+      },
+    };
+  }
+
+  async function verifyBatchFeedbackProductOwnership(
+    authCtx: { shopId: string; role: 'owner' | 'sales_staff'; token: string },
+    uniqueProductIds: string[]
+  ): Promise<{ authorizedProductIds: Set<string>; crossShopViolation: boolean }> {
+    const authorizedProductIds = new Set<string>();
+    let crossShopViolation = false;
+    if (uniqueProductIds.length === 0) {
+      return { authorizedProductIds, crossShopViolation };
     }
 
-    const sanitized: UpsellFeedbackEventInput = {
-      ...(rawEventId ? { eventId: rawEventId } : {}),
-      productId,
-      eventType,
-      categoryKey:
-        typeof body?.categoryKey === 'string' ? body.categoryKey.trim().slice(0, 80) : undefined,
-      anchorCategoryKeys: Array.isArray(body?.anchorCategoryKeys)
-        ? body.anchorCategoryKeys
-            .filter((k): k is string => typeof k === 'string' && k.trim().length > 0)
-            .slice(0, 10)
-            .map((k) => k.trim().slice(0, 80))
-        : undefined,
-    };
+    if (authCtx.role === 'owner') {
+      const productPaths = uniqueProductIds.map(
+        (pid) => `shops/${authCtx.shopId}/products/${pid}`
+      );
+      const productDocs = await deps.firestoreBatchGetDocs(productPaths, authCtx.token);
+      const missingIds: string[] = [];
+
+      for (const pid of uniqueProductIds) {
+        const doc = productDocs.get(`shops/${authCtx.shopId}/products/${pid}`);
+        if (doc) {
+          if (String(doc.ownerUid || '') !== authCtx.shopId) {
+            crossShopViolation = true;
+          } else {
+            authorizedProductIds.add(pid);
+          }
+        } else {
+          missingIds.push(pid);
+        }
+      }
+
+      if (missingIds.length > 0 && !crossShopViolation) {
+        const staffCatPaths = missingIds.map(
+          (pid) => `shops/${authCtx.shopId}/staffCatalog/${pid}`
+        );
+        const staffCatDocs = await deps.firestoreBatchGetDocs(staffCatPaths, authCtx.token);
+        for (const pid of missingIds) {
+          const doc = staffCatDocs.get(`shops/${authCtx.shopId}/staffCatalog/${pid}`);
+          if (doc) {
+            if (String(doc.ownerUid || '') !== authCtx.shopId) {
+              crossShopViolation = true;
+            } else {
+              authorizedProductIds.add(pid);
+            }
+          }
+        }
+      }
+      return { authorizedProductIds, crossShopViolation };
+    }
+
+    const staffCatPaths = uniqueProductIds.map(
+      (pid) => `shops/${authCtx.shopId}/staffCatalog/${pid}`
+    );
+    const staffCatDocs = await deps.firestoreBatchGetDocs(staffCatPaths, authCtx.token);
+    for (const pid of uniqueProductIds) {
+      const doc = staffCatDocs.get(`shops/${authCtx.shopId}/staffCatalog/${pid}`);
+      if (doc) {
+        if (String(doc.ownerUid || '') !== authCtx.shopId) {
+          crossShopViolation = true;
+        } else {
+          authorizedProductIds.add(pid);
+        }
+      }
+    }
+    return { authorizedProductIds, crossShopViolation };
+  }
+
+  app.post('/api/upsell/feedback', async (req, res) => {
+    const parsed = sanitizeUpsellFeedbackEventInput(req.body);
+    if (parsed.ok === false) {
+      res.status(parsed.status).json({ ok: false, error: parsed.error });
+      return;
+    }
+    const sanitized = parsed.event;
 
     try {
       const authCtx = await resolveShopIdForUpsellRoute(req, res, { allowStaff: true });
@@ -2341,18 +2455,18 @@ export function createCaremartApp(overrides: Partial<ServerDependencies> = {}) {
       let productDoc: Record<string, unknown> | null = null;
       if (authCtx.role === 'owner') {
         productDoc = await deps.firestoreGetDoc(
-          `shops/${authCtx.shopId}/products/${productId}`,
+          `shops/${authCtx.shopId}/products/${sanitized.productId}`,
           authCtx.token
         );
         if (!productDoc) {
           productDoc = await deps.firestoreGetDoc(
-            `shops/${authCtx.shopId}/staffCatalog/${productId}`,
+            `shops/${authCtx.shopId}/staffCatalog/${sanitized.productId}`,
             authCtx.token
           );
         }
       } else {
         productDoc = await deps.firestoreGetDoc(
-          `shops/${authCtx.shopId}/staffCatalog/${productId}`,
+          `shops/${authCtx.shopId}/staffCatalog/${sanitized.productId}`,
           authCtx.token
         );
       }
@@ -2377,6 +2491,72 @@ export function createCaremartApp(overrides: Partial<ServerDependencies> = {}) {
       });
     } catch (err) {
       const message = err instanceof Error ? err.message : 'Unable to record upsell feedback.';
+      res.status(502).json({ ok: false, error: message });
+    }
+  });
+
+  app.post('/api/upsell/feedback/batch', async (req, res) => {
+    const body = req.body as { events?: unknown } | null;
+    if (
+      !body ||
+      typeof body !== 'object' ||
+      !Array.isArray(body.events) ||
+      body.events.length === 0 ||
+      body.events.length > MAX_FEEDBACK_BATCH_SIZE
+    ) {
+      res.status(400).json({
+        ok: false,
+        error: `events array with 1..${MAX_FEEDBACK_BATCH_SIZE} items is required.`,
+      });
+      return;
+    }
+
+    const sanitizedEvents: UpsellFeedbackEventInput[] = [];
+    for (const rawEvent of body.events) {
+      const parsed = sanitizeUpsellFeedbackEventInput(rawEvent);
+      if (parsed.ok === false) {
+        res.status(parsed.status).json({ ok: false, error: parsed.error });
+        return;
+      }
+      sanitizedEvents.push(parsed.event);
+    }
+
+    try {
+      const authCtx = await resolveShopIdForUpsellRoute(req, res, { allowStaff: true });
+      if (!authCtx) return;
+
+      if (!applyRateLimit(upsellWriteLimiter, `upsell-write:${authCtx.shopId}:${authCtx.uid}`, res)) {
+        return;
+      }
+
+      const uniqueProductIds = Array.from(new Set(sanitizedEvents.map((e) => e.productId)));
+      const { authorizedProductIds, crossShopViolation } =
+        await verifyBatchFeedbackProductOwnership(authCtx, uniqueProductIds);
+
+      if (crossShopViolation || authorizedProductIds.size !== uniqueProductIds.length) {
+        res.status(403).json({
+          ok: false,
+          error: 'Product does not belong to the authorized shop catalog.',
+        });
+        return;
+      }
+
+      const { snapshot, acceptedCount, duplicateCount } = recordServerFeedbackBatchWithStatus(
+        authCtx.shopId,
+        sanitizedEvents,
+        deps.feedbackCacheDir
+      );
+      res.json({
+        ok: true,
+        acceptedCount,
+        duplicateCount,
+        rejectedCount: 0,
+        version: snapshot.version,
+        revision: snapshot.revision,
+      });
+    } catch (err) {
+      const message =
+        err instanceof Error ? err.message : 'Unable to record upsell feedback batch.';
       res.status(502).json({ ok: false, error: message });
     }
   });

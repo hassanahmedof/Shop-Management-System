@@ -25,6 +25,7 @@ import {
   ensureDefaultProductTemplates,
   ensureProductsActiveStatus,
   recordBackupSnapshot,
+  resetShopInitializationCache,
 } from '../services/shopService';
 import {
   ensureUsernameStaffLookupIndexes,
@@ -728,6 +729,8 @@ function isStorefrontCatalogEntryInSync(
       (snap) => {
         if (snap.exists()) {
           setSettings({ id: snap.id, ...(snap.data() as Omit<ShopSettings, 'id'>) });
+        } else if (!snap.metadata.fromCache) {
+          resetShopInitializationCache(undefined, uid);
         }
         if (firstSettings) {
           firstSettings = false;

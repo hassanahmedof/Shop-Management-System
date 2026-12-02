@@ -531,4 +531,169 @@ describe('server HTTP security & verification gates', () => {
     });
     expect(sessionAfterRotate.status).toBe(401);
   });
+
+  it('eliminates duplicate staffAuthMap REST reads across Discord and upsell auth paths while preserving RBAC (P0-5)', async () => {
+    const readPaths: string[] = [];
+    const baseDeps = makeDeps();
+    activeServer = await startTestServer({
+      ...baseDeps,
+      verifyFirebaseIdToken: async (token: string) => {
+        if (token === 'custom-staff-token') {
+          return {
+            uid: STAFF_UID,
+            email: 'ali.custom@example.com',
+            emailVerified: true,
+            provider: 'password',
+            name: 'Ali Custom',
+          };
+        }
+        return baseDeps.verifyFirebaseIdToken!(token);
+      },
+      firestoreGetDoc: async (docPath: string, bearerToken?: string) => {
+        readPaths.push(docPath);
+        return baseDeps.firestoreGetDoc!(docPath, bearerToken);
+      },
+    });
+
+    // 1. owner-setup-status reports initialized state accurately
+    const setupRes = await fetch(`${activeServer.baseUrl}/api/auth/owner-setup-status`);
+    expect(setupRes.status).toBe(200);
+    expect(await setupRes.json()).toMatchObject({ setupCompleted: true });
+
+    // 2. Staff (@staff.caremart.app) calling upsell route reads staffAuthMap once & skips ownerSetup
+    readPaths.length = 0;
+    const staffUpsell = await fetch(`${activeServer.baseUrl}/api/upsell/cooccurrence`, {
+      headers: { Authorization: 'Bearer staff-token' },
+    });
+    expect(staffUpsell.status).toBe(200);
+    expect(readPaths.filter((p) => p === `staffAuthMap/${STAFF_UID}`)).toHaveLength(1);
+    expect(readPaths.filter((p) => p === 'appState/ownerSetup')).toHaveLength(0);
+
+    // 3. Custom-email staff calling upsell route ALSO reads staffAuthMap only once (reused from authorizeOwnerUser)
+    readPaths.length = 0;
+    const customStaffUpsell = await fetch(`${activeServer.baseUrl}/api/upsell/cooccurrence`, {
+      headers: { Authorization: 'Bearer custom-staff-token' },
+    });
+    expect(customStaffUpsell.status).toBe(200);
+    expect(readPaths.filter((p) => p === `staffAuthMap/${STAFF_UID}`)).toHaveLength(1);
+
+    // 4. Custom-email staff calling Discord sale notification reads staffAuthMap only once
+    readPaths.length = 0;
+    const customStaffDiscordSale = await fetch(`${activeServer.baseUrl}/api/notifications/discord`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: 'Bearer custom-staff-token',
+      },
+      body: JSON.stringify({
+        type: 'sale',
+        dedupeId: 'sale_p05_test_1',
+        saleNumber: 'INV-100',
+        totalAmount: 500,
+      }),
+    });
+    // Webhook not configured in test env -> passes RBAC and hits skipped/503 handler
+    expect(customStaffDiscordSale.status).toBe(503);
+    expect(readPaths.filter((p) => p === `staffAuthMap/${STAFF_UID}`)).toHaveLength(1);
+    expect(readPaths.filter((p) => p === `shops/${OWNER_UID}/staff/${STAFF_ID}`)).toHaveLength(1);
+
+    // 5. Staff still blocked (403) from non-sale Discord notifications
+    readPaths.length = 0;
+    const staffPurchaseBlocked = await fetch(`${activeServer.baseUrl}/api/notifications/discord`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: 'Bearer staff-token',
+      },
+      body: JSON.stringify({
+        type: 'purchase',
+        dedupeId: 'pur_p05_blocked',
+      }),
+    });
+    expect(staffPurchaseBlocked.status).toBe(403);
+  });
+
+  it('verifies batched product ownership in one lookup and deduplicates eventIds on /api/upsell/feedback/batch', async () => {
+    const batchCalls: string[][] = [];
+    const baseDeps = makeDeps();
+    activeServer = await startTestServer({
+      ...baseDeps,
+      firestoreBatchGetDocs: async (docPaths: string[], bearerToken: string) => {
+        batchCalls.push(docPaths);
+        return baseDeps.firestoreBatchGetDocs!(docPaths, bearerToken);
+      },
+    });
+
+    // 1. Foreign product anywhere in batch returns 403
+    const foreignBatch = await fetch(`${activeServer.baseUrl}/api/upsell/feedback/batch`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: 'Bearer owner-token',
+      },
+      body: JSON.stringify({
+        events: [
+          { eventId: 'evt_batch_ok_01', productId: 'prod_a', eventType: 'shown' },
+          { eventId: 'evt_batch_foreign_01', productId: 'prod_foreign', eventType: 'accepted' },
+        ],
+      }),
+    });
+    expect(foreignBatch.status).toBe(403);
+
+    // 2. Multiple events for authorized products perform ONE deduplicated batch ownership read
+    batchCalls.length = 0;
+    const okBatch = await fetch(`${activeServer.baseUrl}/api/upsell/feedback/batch`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: 'Bearer owner-token',
+      },
+      body: JSON.stringify({
+        events: [
+          { eventId: 'evt_batch_1', productId: 'prod_a', eventType: 'shown' },
+          { eventId: 'evt_batch_2', productId: 'prod_a', eventType: 'accepted' },
+          { eventId: 'evt_batch_3', productId: 'prod_b', eventType: 'dismissed' },
+          // Duplicate within same batch is counted as duplicate cleanly
+          { eventId: 'evt_batch_2', productId: 'prod_a', eventType: 'accepted' },
+        ],
+      }),
+    });
+    expect(okBatch.status).toBe(200);
+    expect(await okBatch.json()).toMatchObject({
+      ok: true,
+      acceptedCount: 3,
+      duplicateCount: 1,
+      rejectedCount: 0,
+      revision: 3,
+    });
+    // Single batch ownership call deduplicated repeated prod_a references
+    expect(batchCalls).toHaveLength(1);
+    expect(batchCalls[0]).toEqual([
+      `shops/${OWNER_UID}/products/prod_a`,
+      `shops/${OWNER_UID}/products/prod_b`,
+    ]);
+
+    // 3. Replaying the same batch yields 0 accepted, 4 duplicates, unchanged revision
+    const replayBatch = await fetch(`${activeServer.baseUrl}/api/upsell/feedback/batch`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: 'Bearer owner-token',
+      },
+      body: JSON.stringify({
+        events: [
+          { eventId: 'evt_batch_1', productId: 'prod_a', eventType: 'shown' },
+          { eventId: 'evt_batch_2', productId: 'prod_a', eventType: 'accepted' },
+          { eventId: 'evt_batch_3', productId: 'prod_b', eventType: 'dismissed' },
+        ],
+      }),
+    });
+    expect(replayBatch.status).toBe(200);
+    expect(await replayBatch.json()).toMatchObject({
+      ok: true,
+      acceptedCount: 0,
+      duplicateCount: 3,
+      revision: 3,
+    });
+  });
 });

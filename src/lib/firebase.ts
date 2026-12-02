@@ -173,6 +173,7 @@ export function handleFirestoreError(
   throw new Error(JSON.stringify(errInfo));
 }
 
+// Explicit manual debug helper only (not auto-run on module load)
 export async function testConnection(): Promise<void> {
   try {
     await getDocFromServer(doc(db, 'test', 'connection'));
@@ -182,5 +183,3 @@ export async function testConnection(): Promise<void> {
     }
   }
 }
-
-void testConnection();

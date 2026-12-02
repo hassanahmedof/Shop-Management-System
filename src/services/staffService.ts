@@ -662,16 +662,81 @@ export async function resetStaffPassword(
   }
 }
 
+const STAFF_LOOKUP_CACHE_PREFIX = 'cm_staff_lookup_sig_v1_';
+
+function getStaffLookupCacheKey(ownerUid: string): string {
+  return `${STAFF_LOOKUP_CACHE_PREFIX}${ownerUid}`;
+}
+
+export function resetStaffLookupIndexCache(ownerUid?: string): void {
+  try {
+    if (typeof localStorage === 'undefined') return;
+    if (ownerUid) {
+      localStorage.removeItem(getStaffLookupCacheKey(ownerUid));
+      return;
+    }
+    const toRemove: string[] = [];
+    for (let i = 0; i < localStorage.length; i += 1) {
+      const k = localStorage.key(i);
+      if (k && k.startsWith(STAFF_LOOKUP_CACHE_PREFIX)) toRemove.push(k);
+    }
+    for (const k of toRemove) localStorage.removeItem(k);
+  } catch {
+    // Ignore storage errors
+  }
+}
+
 export async function ensureUsernameStaffLookupIndexes(
   ownerUid: string,
   staffList: StaffMember[]
 ): Promise<void> {
-  for (const s of staffList) {
-    if (!s.usernameLower) continue;
+  const stopTimer = startPerfTimer();
+  const entries = staffList
+    .filter((s) => Boolean(s.usernameLower))
+    .map((s) => ({
+      staff: s,
+      token: `${s.id}:${s.usernameLower}:${s.loginVersion || 1}:${Boolean(s.isActive)}`,
+    }))
+    .sort((a, b) => a.token.localeCompare(b.token));
+
+  if (entries.length === 0) return;
+
+  const fullSig = entries.map((e) => e.token).join('|');
+  let cachedTokens = new Set<string>();
+  try {
+    if (typeof localStorage !== 'undefined') {
+      const raw = localStorage.getItem(getStaffLookupCacheKey(ownerUid));
+      if (raw) {
+        const parsed = JSON.parse(raw) as { sig?: string; tokens?: string[] } | null;
+        if (parsed?.sig === fullSig) {
+          recordPerfMetric(
+            'startup',
+            'ensure_staff_lookup_indexes',
+            stopTimer(),
+            { cacheHit: true, staffCount: entries.length },
+            { docsRead: 0, docsWritten: 0 }
+          );
+          return;
+        }
+        if (Array.isArray(parsed?.tokens)) {
+          cachedTokens = new Set(parsed.tokens.filter((t): t is string => typeof t === 'string'));
+        }
+      }
+    }
+  } catch {
+    cachedTokens = new Set();
+  }
+
+  let docsRead = 0;
+  let docsWritten = 0;
+  for (const { staff: s, token } of entries) {
+    if (cachedTokens.has(token)) continue;
     const key = buildUsernameLookupKey(s.usernameLower);
     const ref = doc(db, 'staffLookup', key);
+    docsRead += 1;
     const snap = await getDoc(ref);
     if (!snap.exists()) {
+      docsWritten += 1;
       await setDoc(ref, {
         ownerUid,
         shopId: ownerUid,
@@ -682,7 +747,30 @@ export async function ensureUsernameStaffLookupIndexes(
         updatedAt: serverTimestamp(),
       });
     }
+    cachedTokens.add(token);
   }
+
+  try {
+    if (typeof localStorage !== 'undefined') {
+      localStorage.setItem(
+        getStaffLookupCacheKey(ownerUid),
+        JSON.stringify({
+          sig: fullSig,
+          tokens: entries.map((e) => e.token),
+        })
+      );
+    }
+  } catch {
+    // Ignore storage errors
+  }
+
+  recordPerfMetric(
+    'startup',
+    'ensure_staff_lookup_indexes',
+    stopTimer(),
+    { cacheHit: false, staffCount: entries.length },
+    { docsRead, docsWritten }
+  );
 }
 
 export async function lookupStaffLogin(

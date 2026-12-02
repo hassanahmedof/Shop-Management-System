@@ -13,6 +13,8 @@ const PENDING_QUEUE_PREFIX = `cm_upsell_feedback_pending_v${UPSELL_FEEDBACK_VERS
 const MAX_PENDING_EVENTS = 300;
 const BASE_RETRY_MS = 1500;
 const MAX_RETRY_MS = 60_000;
+export const FEEDBACK_BATCH_FLUSH_MS = 8000;
+export const MAX_FEEDBACK_BATCH_SIZE = 50;
 
 export interface PendingFeedbackItem {
   event: UpsellFeedbackEventInput & { eventId: string };
@@ -28,6 +30,9 @@ interface FeedbackRuntimeState {
   hydrationInFlight: Promise<void> | null;
   flushInFlight: Promise<void> | null;
   retryTimer: ReturnType<typeof setTimeout> | null;
+  lastGetIdToken?: () => Promise<string | null>;
+  lastFetchImpl?: typeof fetch;
+  detachLifecycleListeners?: (() => void) | null;
 }
 
 const runtimeFeedbackStates = new Map<string, FeedbackRuntimeState>();
@@ -167,10 +172,51 @@ function getOrCreateState(shopId: string): FeedbackRuntimeState {
       hydrationInFlight: null,
       flushInFlight: null,
       retryTimer: null,
+      detachLifecycleListeners: null,
     };
     runtimeFeedbackStates.set(shopId, state);
   }
   return state;
+}
+
+function ensureLifecycleFlushListeners(shopId: string, state: FeedbackRuntimeState): void {
+  if (state.detachLifecycleListeners) return;
+  if (typeof window === 'undefined' && typeof document === 'undefined') return;
+
+  const triggerFlush = () => {
+    if (state.pendingQueue.length === 0 || !state.lastGetIdToken) return;
+    void flushPendingFeedbackEvents({
+      shopId,
+      getIdToken: state.lastGetIdToken,
+      fetchImpl: state.lastFetchImpl ?? fetch,
+    });
+  };
+
+  const onVisibilityChange = () => {
+    if (typeof document !== 'undefined' && document.visibilityState === 'hidden') {
+      triggerFlush();
+    }
+  };
+
+  const onPageHide = () => {
+    triggerFlush();
+  };
+
+  if (typeof document !== 'undefined' && typeof document.addEventListener === 'function') {
+    document.addEventListener('visibilitychange', onVisibilityChange);
+  }
+  if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+    window.addEventListener('pagehide', onPageHide);
+  }
+
+  state.detachLifecycleListeners = () => {
+    if (typeof document !== 'undefined' && typeof document.removeEventListener === 'function') {
+      document.removeEventListener('visibilitychange', onVisibilityChange);
+    }
+    if (typeof window !== 'undefined' && typeof window.removeEventListener === 'function') {
+      window.removeEventListener('pagehide', onPageHide);
+    }
+  };
 }
 
 function applyEventToSnapshot(
@@ -292,6 +338,10 @@ export async function flushPendingFeedbackEvents(params: {
   }
 
   const state = getOrCreateState(shopId);
+  if (state.retryTimer) {
+    clearTimeout(state.retryTimer);
+    state.retryTimer = null;
+  }
   if (state.flushInFlight) {
     await state.flushInFlight;
     return { flushedCount: 0, remainingCount: state.pendingQueue.length };
@@ -309,6 +359,58 @@ export async function flushPendingFeedbackEvents(params: {
 
   let flushedCount = 0;
 
+  const markChunkRetry = (chunk: PendingFeedbackItem[]): number => {
+    let maxBackoff = BASE_RETRY_MS;
+    const retryNow = Date.now();
+    for (const item of chunk) {
+      item.attempts += 1;
+      const backoff = Math.min(MAX_RETRY_MS, BASE_RETRY_MS * Math.pow(2, item.attempts - 1));
+      item.nextAttemptAt = retryNow + backoff;
+      if (backoff > maxBackoff) maxBackoff = backoff;
+    }
+    savePendingQueue(shopId, state.pendingQueue);
+    return maxBackoff;
+  };
+
+  const flushSingleLegacyFallback = async (
+    token: string
+  ): Promise<{ earliestNextDelayMs: number }> => {
+    let earliestNextDelayMs = 0;
+    while (state.pendingQueue.length > 0) {
+      if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+        break;
+      }
+      const head = state.pendingQueue[0];
+      const now = Date.now();
+      if (!ignoreBackoff && head.nextAttemptAt > now) {
+        earliestNextDelayMs = Math.max(100, head.nextAttemptAt - now);
+        break;
+      }
+      try {
+        const res = await fetchImpl('/api/upsell/feedback', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${token}`,
+          },
+          body: JSON.stringify(head.event),
+        });
+        if (res.ok || res.status === 400 || res.status === 403 || res.status === 404) {
+          state.pendingQueue.shift();
+          savePendingQueue(shopId, state.pendingQueue);
+          if (res.ok) flushedCount += 1;
+          continue;
+        }
+        earliestNextDelayMs = markChunkRetry([head]);
+        break;
+      } catch {
+        earliestNextDelayMs = markChunkRetry([head]);
+        break;
+      }
+    }
+    return { earliestNextDelayMs };
+  };
+
   const run = (async () => {
     let token: string | null = null;
     try {
@@ -324,44 +426,51 @@ export async function flushPendingFeedbackEvents(params: {
       if (typeof navigator !== 'undefined' && navigator.onLine === false) {
         break;
       }
-      const head = state.pendingQueue[0];
       const now = Date.now();
+      const head = state.pendingQueue[0];
       if (!ignoreBackoff && head.nextAttemptAt > now) {
         earliestNextDelayMs = Math.max(100, head.nextAttemptAt - now);
         break;
       }
 
+      const chunk: PendingFeedbackItem[] = [];
+      for (const item of state.pendingQueue) {
+        if (chunk.length >= MAX_FEEDBACK_BATCH_SIZE) break;
+        if (!ignoreBackoff && item.nextAttemptAt > now) break;
+        chunk.push(item);
+      }
+      if (chunk.length === 0) break;
+
       try {
-        const res = await fetchImpl('/api/upsell/feedback', {
+        const res = await fetchImpl('/api/upsell/feedback/batch', {
           method: 'POST',
           headers: {
             'Content-Type': 'application/json',
             Authorization: `Bearer ${token}`,
           },
-          body: JSON.stringify(head.event),
+          body: JSON.stringify({ events: chunk.map((item) => item.event) }),
         });
 
+        if (res.status === 404) {
+          // Graceful backward compatibility if batch route is unavailable
+          const fallbackRes = await flushSingleLegacyFallback(token);
+          earliestNextDelayMs = fallbackRes.earliestNextDelayMs;
+          break;
+        }
+
         // Remove on 2xx success or permanent payload/authorization rejection
-        if (res.ok || res.status === 400 || res.status === 403 || res.status === 404) {
-          state.pendingQueue.shift();
+        if (res.ok || res.status === 400 || res.status === 403) {
+          state.pendingQueue.splice(0, chunk.length);
           savePendingQueue(shopId, state.pendingQueue);
-          if (res.ok) flushedCount += 1;
+          if (res.ok) flushedCount += chunk.length;
           continue;
         }
 
         // Transient error (401, 429, 5xx) -> keep in queue with backoff
-        head.attempts += 1;
-        const backoff = Math.min(MAX_RETRY_MS, BASE_RETRY_MS * Math.pow(2, head.attempts - 1));
-        head.nextAttemptAt = Date.now() + backoff;
-        savePendingQueue(shopId, state.pendingQueue);
-        earliestNextDelayMs = backoff;
+        earliestNextDelayMs = markChunkRetry(chunk);
         break;
       } catch {
-        head.attempts += 1;
-        const backoff = Math.min(MAX_RETRY_MS, BASE_RETRY_MS * Math.pow(2, head.attempts - 1));
-        head.nextAttemptAt = Date.now() + backoff;
-        savePendingQueue(shopId, state.pendingQueue);
-        earliestNextDelayMs = backoff;
+        earliestNextDelayMs = markChunkRetry(chunk);
         break;
       }
     }
@@ -440,10 +549,24 @@ export function recordUpsellFeedbackEvent(params: {
       enqueuePendingFeedback(shopId, state, event);
 
       if (!getIdToken) return;
-      void flushPendingFeedbackEvents({
+      state.lastGetIdToken = getIdToken;
+      state.lastFetchImpl = fetchImpl;
+      ensureLifecycleFlushListeners(shopId, state);
+
+      if (state.pendingQueue.length >= MAX_FEEDBACK_BATCH_SIZE) {
+        void flushPendingFeedbackEvents({
+          shopId,
+          getIdToken,
+          fetchImpl,
+        });
+        return;
+      }
+
+      schedulePendingFlush({
         shopId,
         getIdToken,
         fetchImpl,
+        delayMs: FEEDBACK_BATCH_FLUSH_MS,
       });
     } catch {
       // Never block POS UI
@@ -588,6 +711,9 @@ export function resetUpsellFeedbackStore(shopId?: string): void {
     if (existing?.retryTimer) {
       clearTimeout(existing.retryTimer);
     }
+    if (existing?.detachLifecycleListeners) {
+      existing.detachLifecycleListeners();
+    }
     runtimeFeedbackStates.delete(shopId);
     try {
       if (typeof localStorage !== 'undefined') {
@@ -602,6 +728,9 @@ export function resetUpsellFeedbackStore(shopId?: string): void {
   for (const existing of runtimeFeedbackStates.values()) {
     if (existing.retryTimer) {
       clearTimeout(existing.retryTimer);
+    }
+    if (existing.detachLifecycleListeners) {
+      existing.detachLifecycleListeners();
     }
   }
   runtimeFeedbackStates.clear();

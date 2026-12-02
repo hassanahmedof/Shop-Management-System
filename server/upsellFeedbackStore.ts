@@ -213,27 +213,24 @@ export function getServerFeedbackSnapshot(
   return { snapshot: state.snapshot, recovered: state.recovered };
 }
 
-export function recordServerFeedbackEventWithStatus(
-  shopId: string,
+function applyFeedbackEventToState(
+  state: ServerFeedbackRuntimeState,
   event: UpsellFeedbackEventInput,
-  cacheDir = DEFAULT_CACHE_DIR
-): { snapshot: UpsellFeedbackSnapshot; duplicate: boolean } {
-  const state = loadOrCreateState(shopId, cacheDir);
-  const now = Date.now();
+  now: number
+): 'accepted' | 'duplicate' | 'ignored' {
   const productId = (event.productId || '').trim().slice(0, 128);
-  if (!productId) return { snapshot: state.snapshot, duplicate: false };
+  if (!productId) return 'ignored';
 
   const eventId =
     typeof event.eventId === 'string' ? event.eventId.trim().slice(0, 128) : '';
   if (eventId && state.processedEventSet.has(eventId)) {
-    return { snapshot: state.snapshot, duplicate: true };
+    return 'duplicate';
   }
 
   if (!state.snapshot.productStats[productId]) {
     state.snapshot.productStats[productId] = createEmptyCounters(now);
   }
   incrementCounter(state.snapshot.productStats[productId], event.eventType, now);
-  pruneCountersMap(state.snapshot.productStats, MAX_FEEDBACK_PRODUCTS);
 
   const candCat = (event.categoryKey || '').trim().toLowerCase().slice(0, 80);
   if (candCat && Array.isArray(event.anchorCategoryKeys)) {
@@ -246,27 +243,75 @@ export function recordServerFeedbackEventWithStatus(
       }
       incrementCounter(state.snapshot.categoryPairStats[pairKey], event.eventType, now);
     }
-    pruneCountersMap(state.snapshot.categoryPairStats, MAX_FEEDBACK_PAIR_KEYS);
   }
 
   if (eventId) {
     state.processedEventIds.push(eventId);
     state.processedEventSet.add(eventId);
-    if (state.processedEventIds.length > MAX_FEEDBACK_EVENT_IDS) {
-      const overflow = state.processedEventIds.splice(
-        0,
-        state.processedEventIds.length - MAX_FEEDBACK_EVENT_IDS
-      );
-      for (const oldId of overflow) {
-        state.processedEventSet.delete(oldId);
-      }
+  }
+
+  return 'accepted';
+}
+
+function trimProcessedEventIds(state: ServerFeedbackRuntimeState): void {
+  if (state.processedEventIds.length > MAX_FEEDBACK_EVENT_IDS) {
+    const overflow = state.processedEventIds.splice(
+      0,
+      state.processedEventIds.length - MAX_FEEDBACK_EVENT_IDS
+    );
+    for (const oldId of overflow) {
+      state.processedEventSet.delete(oldId);
     }
   }
+}
+
+export function recordServerFeedbackEventWithStatus(
+  shopId: string,
+  event: UpsellFeedbackEventInput,
+  cacheDir = DEFAULT_CACHE_DIR
+): { snapshot: UpsellFeedbackSnapshot; duplicate: boolean } {
+  const state = loadOrCreateState(shopId, cacheDir);
+  const now = Date.now();
+  const status = applyFeedbackEventToState(state, event, now);
+  if (status === 'ignored') return { snapshot: state.snapshot, duplicate: false };
+  if (status === 'duplicate') return { snapshot: state.snapshot, duplicate: true };
+
+  pruneCountersMap(state.snapshot.productStats, MAX_FEEDBACK_PRODUCTS);
+  pruneCountersMap(state.snapshot.categoryPairStats, MAX_FEEDBACK_PAIR_KEYS);
+  trimProcessedEventIds(state);
 
   state.snapshot.revision += 1;
   state.snapshot.updatedAt = now;
   writeFeedbackAtomic(shopId, state, cacheDir);
   return { snapshot: state.snapshot, duplicate: false };
+}
+
+export function recordServerFeedbackBatchWithStatus(
+  shopId: string,
+  events: UpsellFeedbackEventInput[],
+  cacheDir = DEFAULT_CACHE_DIR
+): { snapshot: UpsellFeedbackSnapshot; acceptedCount: number; duplicateCount: number } {
+  const state = loadOrCreateState(shopId, cacheDir);
+  const now = Date.now();
+  let acceptedCount = 0;
+  let duplicateCount = 0;
+
+  for (const event of events) {
+    const status = applyFeedbackEventToState(state, event, now);
+    if (status === 'accepted') acceptedCount += 1;
+    else if (status === 'duplicate') duplicateCount += 1;
+  }
+
+  if (acceptedCount > 0) {
+    pruneCountersMap(state.snapshot.productStats, MAX_FEEDBACK_PRODUCTS);
+    pruneCountersMap(state.snapshot.categoryPairStats, MAX_FEEDBACK_PAIR_KEYS);
+    trimProcessedEventIds(state);
+    state.snapshot.revision += acceptedCount;
+    state.snapshot.updatedAt = now;
+    writeFeedbackAtomic(shopId, state, cacheDir);
+  }
+
+  return { snapshot: state.snapshot, acceptedCount, duplicateCount };
 }
 
 export function recordServerFeedbackEvent(

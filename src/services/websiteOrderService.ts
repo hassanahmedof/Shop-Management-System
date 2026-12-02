@@ -361,31 +361,113 @@ export function buildStorefrontMetaPayload(
   };
 }
 
+const STOREFRONT_META_SIG_PREFIX = 'cm_storefront_meta_sig_v1_';
+
+function getStorefrontMetaSigKey(shopId: string): string {
+  return `${STOREFRONT_META_SIG_PREFIX}${shopId}`;
+}
+
+export function resetStorefrontMetaSyncCache(shopId?: string): void {
+  try {
+    if (typeof localStorage === 'undefined') return;
+    if (shopId) {
+      localStorage.removeItem(getStorefrontMetaSigKey(shopId));
+      return;
+    }
+    const toRemove: string[] = [];
+    for (let i = 0; i < localStorage.length; i += 1) {
+      const k = localStorage.key(i);
+      if (k && k.startsWith(STOREFRONT_META_SIG_PREFIX)) toRemove.push(k);
+    }
+    for (const k of toRemove) localStorage.removeItem(k);
+  } catch {
+    // Ignore storage errors
+  }
+}
+
 export async function syncStorefrontMeta(
   shopId: string,
   settings: Pick<ShopSettings, 'shopName' | 'phone' | 'address' | 'currency'> | null
 ): Promise<void> {
   if (!settings) return;
+  const stopTimer = startPerfTimer();
   const metaRef = doc(db, 'shops', shopId, 'storefront', 'meta');
   const next = buildStorefrontMetaPayload(shopId, settings);
+  const sig = JSON.stringify(next);
+
+  let cachedSig: string | null = null;
   try {
-    const snap = await getDoc(metaRef);
-    if (snap.exists()) {
-      const cur = snap.data() as Partial<StorefrontMeta>;
-      if (
-        cur.ownerUid === next.ownerUid &&
-        (cur.shopName || '') === next.shopName &&
-        (cur.phone || '') === next.phone &&
-        (cur.address || '') === next.address &&
-        cur.currency === next.currency
-      ) {
-        return;
+    if (typeof localStorage !== 'undefined') {
+      cachedSig = localStorage.getItem(getStorefrontMetaSigKey(shopId));
+    }
+  } catch {
+    cachedSig = null;
+  }
+
+  if (cachedSig === sig) {
+    recordPerfMetric(
+      'startup',
+      'sync_storefront_meta',
+      stopTimer(),
+      { cacheHit: true },
+      { docsRead: 0, docsWritten: 0 }
+    );
+    return;
+  }
+
+  let docsRead = 0;
+  let docsWritten = 0;
+  try {
+    if (cachedSig === null) {
+      docsRead += 1;
+      const snap = await getDoc(metaRef);
+      if (snap.exists()) {
+        const cur = snap.data() as Partial<StorefrontMeta>;
+        if (
+          cur.ownerUid === next.ownerUid &&
+          (cur.shopName || '') === next.shopName &&
+          (cur.phone || '') === next.phone &&
+          (cur.address || '') === next.address &&
+          cur.currency === next.currency
+        ) {
+          try {
+            if (typeof localStorage !== 'undefined') {
+              localStorage.setItem(getStorefrontMetaSigKey(shopId), sig);
+            }
+          } catch {
+            // Ignore storage errors
+          }
+          recordPerfMetric(
+            'startup',
+            'sync_storefront_meta',
+            stopTimer(),
+            { cacheHit: false, matchedRemote: true },
+            { docsRead, docsWritten }
+          );
+          return;
+        }
       }
     }
+
+    docsWritten += 1;
     await setDoc(metaRef, {
       ...next,
       updatedAt: serverTimestamp(),
     });
+    try {
+      if (typeof localStorage !== 'undefined') {
+        localStorage.setItem(getStorefrontMetaSigKey(shopId), sig);
+      }
+    } catch {
+      // Ignore storage errors
+    }
+    recordPerfMetric(
+      'startup',
+      'sync_storefront_meta',
+      stopTimer(),
+      { cacheHit: false, matchedRemote: false },
+      { docsRead, docsWritten }
+    );
   } catch (err) {
     handleFirestoreError(err, OperationType.WRITE, `shops/${shopId}/storefront/meta`);
   }

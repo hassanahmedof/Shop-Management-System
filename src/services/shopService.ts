@@ -209,12 +209,71 @@ async function withOfflineRetry<T>(fn: () => Promise<T>, retries = 2): Promise<T
   throw lastErr;
 }
 
+const SHOP_INIT_CACHE_PREFIX = 'cm_shop_init_verified_v1_';
+const SHOP_INIT_CACHE_TTL_MS = 7 * 24 * 60 * 60 * 1000;
+const STOREFRONT_META_SIG_PREFIX = 'cm_storefront_meta_sig_v1_';
+
+function getShopInitCacheKey(uid: string, shopId: string): string {
+  return `${SHOP_INIT_CACHE_PREFIX}${uid}_${shopId}`;
+}
+
+function isShopInitVerifiedCached(uid: string, shopId: string): boolean {
+  try {
+    if (typeof localStorage === 'undefined') return false;
+    const raw = localStorage.getItem(getShopInitCacheKey(uid, shopId));
+    if (!raw) return false;
+    const parsed = JSON.parse(raw) as { verifiedAt?: number } | null;
+    const verifiedAt = Number(parsed?.verifiedAt || 0);
+    if (!Number.isFinite(verifiedAt) || verifiedAt <= 0) return false;
+    return Date.now() - verifiedAt < SHOP_INIT_CACHE_TTL_MS;
+  } catch {
+    return false;
+  }
+}
+
+function markShopInitVerifiedCached(uid: string, shopId: string): void {
+  try {
+    if (typeof localStorage === 'undefined') return;
+    localStorage.setItem(
+      getShopInitCacheKey(uid, shopId),
+      JSON.stringify({ verifiedAt: Date.now() })
+    );
+  } catch {
+    // Ignore storage errors
+  }
+}
+
+export function resetShopInitializationCache(uid?: string, shopId?: string): void {
+  try {
+    if (typeof localStorage === 'undefined') return;
+    if (uid && shopId) {
+      localStorage.removeItem(getShopInitCacheKey(uid, shopId));
+      return;
+    }
+    const keysToRemove: string[] = [];
+    for (let i = 0; i < localStorage.length; i += 1) {
+      const k = localStorage.key(i);
+      if (k && k.startsWith(SHOP_INIT_CACHE_PREFIX)) {
+        if (!uid || k.startsWith(`${SHOP_INIT_CACHE_PREFIX}${uid}_`)) {
+          keysToRemove.push(k);
+        }
+      }
+    }
+    for (const k of keysToRemove) {
+      localStorage.removeItem(k);
+    }
+  } catch {
+    // Ignore storage errors
+  }
+}
+
 export async function ensureShopInitialized(
   user: User,
   ownerProof?: string,
   verifiedEmail?: string,
-  options?: { shopName?: string; ownerName?: string; shopId?: string }
+  options?: { shopName?: string; ownerName?: string; shopId?: string; forceVerify?: boolean }
 ): Promise<void> {
+  const stopInitTimer = startPerfTimer();
   const uid = user.uid;
   const targetShopId = options?.shopId || uid;
   const isAddedAdmin = targetShopId !== uid;
@@ -229,6 +288,21 @@ export async function ensureShopInitialized(
     throw new Error('Access Denied. Verified email address is required.');
   }
 
+  const bypassCache = Boolean(options?.forceVerify || options?.shopName || options?.ownerName);
+  if (!bypassCache && isShopInitVerifiedCached(uid, targetShopId)) {
+    recordPerfMetric(
+      'startup',
+      'ensure_shop_initialized',
+      stopInitTimer(),
+      { cacheHit: true, isAddedAdmin },
+      { docsRead: 0, docsWritten: 0 }
+    );
+    return;
+  }
+
+  let docsRead = 0;
+  let docsWritten = 0;
+
   if (!isAddedAdmin) {
     const setupRef = doc(db, 'appState', 'ownerSetup');
     const adminRef = doc(db, 'admins', uid);
@@ -236,6 +310,7 @@ export async function ensureShopInitialized(
     let setupExists = false;
     let setupOwnerUid = '';
     try {
+      docsRead += 1;
       const setupSnap = await withOfflineRetry(() => getDoc(setupRef));
       setupExists = setupSnap.exists();
       if (setupExists) {
@@ -251,6 +326,7 @@ export async function ensureShopInitialized(
 
     let adminExists = false;
     try {
+      docsRead += 1;
       const adminSnap = await withOfflineRetry(() => getDoc(adminRef));
       adminExists = adminSnap.exists();
     } catch (err) {
@@ -296,6 +372,7 @@ export async function ensureShopInitialized(
   const userRef = doc(db, 'users', uid);
   let userExists = false;
   try {
+    docsRead += 1;
     const userSnap = await withOfflineRetry(() => getDoc(userRef));
     userExists = userSnap.exists();
   } catch (err) {
@@ -303,6 +380,7 @@ export async function ensureShopInitialized(
   }
   if (!userExists) {
     try {
+      docsWritten += 1;
       await setDoc(userRef, {
         uid,
         displayName,
@@ -317,12 +395,21 @@ export async function ensureShopInitialized(
   }
 
   if (isAddedAdmin) {
+    markShopInitVerifiedCached(uid, targetShopId);
+    recordPerfMetric(
+      'startup',
+      'ensure_shop_initialized',
+      stopInitTimer(),
+      { cacheHit: false, isAddedAdmin: true },
+      { docsRead, docsWritten }
+    );
     return;
   }
 
   const rootShopRef = doc(db, 'shops', uid);
   let shopAlreadyExists = false;
   try {
+    docsRead += 1;
     const shopSnap = await withOfflineRetry(() => getDoc(rootShopRef));
     shopAlreadyExists = shopSnap.exists();
   } catch (err) {
@@ -330,6 +417,7 @@ export async function ensureShopInitialized(
   }
   if (!shopAlreadyExists) {
     try {
+      docsWritten += 1;
       await setDoc(rootShopRef, {
         ownerUid: uid,
         shopName: initialShopName,
@@ -344,6 +432,7 @@ export async function ensureShopInitialized(
   const settingsRef = shopDoc(uid, 'settings', 'general');
   let settingsExists = false;
   try {
+    docsRead += 1;
     const settingsSnap = await withOfflineRetry(() => getDoc(settingsRef));
     settingsExists = settingsSnap.exists();
   } catch (err) {
@@ -445,6 +534,15 @@ export async function ensureShopInitialized(
       handleFirestoreError(err, OperationType.WRITE, `shops/${uid}/settings/general`);
     }
   }
+
+  markShopInitVerifiedCached(uid, targetShopId);
+  recordPerfMetric(
+    'startup',
+    'ensure_shop_initialized',
+    stopInitTimer(),
+    { cacheHit: false, isAddedAdmin: false },
+    { docsRead, docsWritten }
+  );
 }
 
 // ------------------------------------------------------------------
@@ -5142,20 +5240,29 @@ export async function createStockAdjustment(
 
   let activeBatchIds: string[] = [];
   if (input.adjustmentType !== 'add') {
+    const stopBatchQuery = startPerfTimer();
     try {
       const snap = await getDocs(
-        query(shopCol(uid, 'inventoryBatches'), where('ownerUid', '==', uid))
+        query(
+          shopCol(uid, 'inventoryBatches'),
+          where('ownerUid', '==', uid),
+          where('productId', '==', input.productId),
+          where('status', '==', 'active')
+        )
       );
       activeBatchIds = snap.docs
         .filter((d) => {
           const b = d.data() as InventoryBatch;
-          return (
-            b.productId === input.productId &&
-            b.status === 'active' &&
-            Number(b.remainingBaseQty) > 0
-          );
+          return Number(b.remainingBaseQty) > 0;
         })
         .map((d) => d.id);
+      recordPerfMetric(
+        'firebase_tx',
+        'create_stock_adjustment_batch_query',
+        stopBatchQuery(),
+        { productId: input.productId, adjustmentType: input.adjustmentType },
+        { queries: 1, docsRead: snap.docs.length }
+      );
     } catch (err) {
       handleFirestoreError(err, OperationType.LIST, `shops/${uid}/inventoryBatches`);
     }
@@ -5361,6 +5468,22 @@ export async function updateShopSettings(
       createdAt: serverTimestamp(),
     });
     await batch.commit();
+    try {
+      if (typeof localStorage !== 'undefined') {
+        localStorage.setItem(
+          `${STOREFRONT_META_SIG_PREFIX}${uid}`,
+          JSON.stringify({
+            ownerUid: uid,
+            shopName: clip(input.shopName, 150) || 'CareMart Shop',
+            phone: clip(input.phone, 40),
+            address: clip(input.address, 300),
+            currency: 'PKR',
+          })
+        );
+      }
+    } catch {
+      // Ignore storage errors
+    }
   } catch (err) {
     handleFirestoreError(err, OperationType.UPDATE, `shops/${uid}/settings/general`);
   }

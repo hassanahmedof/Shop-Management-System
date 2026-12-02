@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { UPSELL_FEEDBACK_VERSION } from '../../shared/upsellCacheSchema';
 import {
+  FEEDBACK_BATCH_FLUSH_MS,
   flushPendingFeedbackEvents,
   getPendingFeedbackQueueCount,
   getUpsellFeedbackAdjustment,
@@ -11,7 +12,7 @@ import {
 
 const SHOP_ID = 'shop_feedback_test_1';
 
-describe('upsellFeedbackService durable queue & sync merge', () => {
+describe('upsellFeedbackService durable queue, batching & sync merge', () => {
   beforeEach(() => {
     vi.useFakeTimers();
     localStorage.clear();
@@ -23,20 +24,47 @@ describe('upsellFeedbackService durable queue & sync merge', () => {
     resetUpsellFeedbackStore(SHOP_ID);
   });
 
-  it('assigns unique eventId, retains unsent events across transient failures, and flushes on recovery', async () => {
+  it('updates live local feedback immediately while coalescing rapid events into one batch POST and preserving eventIds across retries', async () => {
     let calls = 0;
-    const sentBodies: Array<Record<string, unknown>> = [];
+    const sentBatches: Array<Array<Record<string, unknown>>> = [];
     const fetchMock = vi.fn(async (_url: string, init?: RequestInit) => {
       calls += 1;
       if (init?.body) {
-        sentBodies.push(JSON.parse(String(init.body)) as Record<string, unknown>);
+        const parsed = JSON.parse(String(init.body)) as {
+          events?: Array<Record<string, unknown>>;
+        };
+        if (Array.isArray(parsed.events)) {
+          sentBatches.push(parsed.events);
+        }
       }
       if (calls === 1) {
         return new Response(JSON.stringify({ ok: false, error: 'temporary' }), { status: 503 });
       }
-      return new Response(JSON.stringify({ ok: true, duplicate: false, revision: 1 }), { status: 200 });
+      return new Response(
+        JSON.stringify({ ok: true, acceptedCount: 3, duplicateCount: 0, revision: 3 }),
+        { status: 200 }
+      );
     });
 
+    // Trigger rapid sequence: shown -> dismissed -> accepted
+    recordUpsellFeedbackEvent({
+      shopId: SHOP_ID,
+      productId: 'prod_1',
+      eventType: 'shown',
+      categoryKey: 'skincare',
+      anchorCategoryKeys: ['hair'],
+      getIdToken: async () => 'tok_1',
+      fetchImpl: fetchMock as unknown as typeof fetch,
+    });
+    recordUpsellFeedbackEvent({
+      shopId: SHOP_ID,
+      productId: 'prod_2',
+      eventType: 'dismissed',
+      categoryKey: 'snacks',
+      anchorCategoryKeys: ['hair'],
+      getIdToken: async () => 'tok_1',
+      fetchImpl: fetchMock as unknown as typeof fetch,
+    });
     recordUpsellFeedbackEvent({
       shopId: SHOP_ID,
       productId: 'prod_1',
@@ -47,22 +75,75 @@ describe('upsellFeedbackService durable queue & sync merge', () => {
       fetchImpl: fetchMock as unknown as typeof fetch,
     });
 
+    // At 10ms: local mirror & live upsell adjustment reflect immediately with ZERO HTTP requests yet
     await vi.advanceTimersByTimeAsync(10);
-    expect(fetchMock).toHaveBeenCalledTimes(1);
-    expect(typeof sentBodies[0]?.eventId).toBe('string');
-    expect((sentBodies[0]?.eventId as string).length).toBeGreaterThanOrEqual(8);
-    expect(getPendingFeedbackQueueCount(SHOP_ID)).toBe(1);
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(getPendingFeedbackQueueCount(SHOP_ID)).toBe(3);
+    expect(
+      getUpsellFeedbackAdjustment({
+        shopId: SHOP_ID,
+        candidateProductId: 'prod_1',
+        candidateCategoryKey: 'skincare',
+        anchorCategoryKeys: ['hair'],
+      })
+    ).toBeGreaterThan(0);
 
-    // Retry flush after transient failure -> uses SAME eventId and drains queue on 200
+    // Advance past batch window -> ONE single batch HTTP call carries all 3 events
+    await vi.advanceTimersByTimeAsync(FEEDBACK_BATCH_FLUSH_MS + 50);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(fetchMock.mock.calls[0][0]).toBe('/api/upsell/feedback/batch');
+    expect(sentBatches[0]).toHaveLength(3);
+    const firstBatchIds = sentBatches[0].map((e) => String(e.eventId || ''));
+    expect(new Set(firstBatchIds).size).toBe(3);
+    firstBatchIds.forEach((id) => expect(id.length).toBeGreaterThanOrEqual(8));
+    expect(getPendingFeedbackQueueCount(SHOP_ID)).toBe(3);
+
+    // Retry flush after transient 503 -> uses SAME eventIds and drains queue on 200
     const flushed = await flushPendingFeedbackEvents({
       shopId: SHOP_ID,
       getIdToken: async () => 'tok_1',
       fetchImpl: fetchMock as unknown as typeof fetch,
       ignoreBackoff: true,
     });
-    expect(flushed.flushedCount).toBe(1);
+    expect(flushed.flushedCount).toBe(3);
     expect(flushed.remainingCount).toBe(0);
-    expect(sentBodies[1]?.eventId).toBe(sentBodies[0]?.eventId);
+    expect(sentBatches[1].map((e) => e.eventId)).toEqual(firstBatchIds);
+  });
+
+  it('flushes queued feedback immediately when document visibility becomes hidden', async () => {
+    const fetchMock = vi.fn(async () =>
+      new Response(JSON.stringify({ ok: true, acceptedCount: 1, duplicateCount: 0 }), {
+        status: 200,
+      })
+    );
+
+    recordUpsellFeedbackEvent({
+      shopId: SHOP_ID,
+      productId: 'prod_vis_1',
+      eventType: 'shown',
+      getIdToken: async () => 'tok_vis',
+      fetchImpl: fetchMock as unknown as typeof fetch,
+    });
+
+    await vi.advanceTimersByTimeAsync(10);
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(getPendingFeedbackQueueCount(SHOP_ID)).toBe(1);
+
+    Object.defineProperty(document, 'visibilityState', {
+      configurable: true,
+      value: 'hidden',
+    });
+    document.dispatchEvent(new Event('visibilitychange'));
+    await Promise.resolve();
+    await Promise.resolve();
+
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(getPendingFeedbackQueueCount(SHOP_ID)).toBe(0);
+
+    Object.defineProperty(document, 'visibilityState', {
+      configurable: true,
+      value: 'visible',
+    });
   });
 
   it('preserves pending local feedback events on top of backend snapshot when POST cannot flush yet', async () => {
@@ -117,3 +198,4 @@ describe('upsellFeedbackService durable queue & sync merge', () => {
     expect(adj).toBeGreaterThan(0);
   });
 });
+

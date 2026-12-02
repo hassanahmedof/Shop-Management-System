@@ -7,6 +7,7 @@ const state = vi.hoisted(() => ({
   autoIdSeq: 1,
   lastRecordedSaleCooccurrencePids: [] as string[],
   requireProductIsActiveOnStockUpdate: false,
+  getDocsLog: [] as Array<{ path: string; constraints: Array<{ __type: string; field?: string; op?: string; value?: unknown }>; returnedCount: number }>,
 }));
 
 vi.mock('../lib/firebase', () => ({
@@ -135,6 +136,12 @@ vi.mock('firebase/firestore', () => {
       if (maxCount !== null && matched.length >= maxCount) break;
     }
 
+    state.getDocsLog.push({
+      path: q.path,
+      constraints: (q.constraints || []).map((c) => ({ __type: c.__type, field: c.field, op: c.op, value: c.value })),
+      returnedCount: matched.length,
+    });
+
     return {
       empty: matched.length === 0,
       docs: matched,
@@ -231,6 +238,7 @@ import {
   cancelPurchase,
   createPurchase,
   createSale,
+  createStockAdjustment,
   deleteProduct,
   deleteSupplier,
   ensureProductsActiveStatus,
@@ -290,6 +298,7 @@ describe('financialTransactions safety regressions', () => {
     state.autoIdSeq = 1;
     state.lastRecordedSaleCooccurrencePids = [];
     state.requireProductIsActiveOnStockUpdate = false;
+    state.getDocsLog = [];
   });
 
   it('validates balanceDue and cancelled status INSIDE settlePurchaseBalance transaction', async () => {
@@ -740,5 +749,70 @@ describe('financialTransactions safety regressions', () => {
     const afterUnchangedSell = state.docs.get(`shops/${UID}/products/prod_1`) as unknown as Product;
     expect(afterUnchangedSell.salePrice).toBe(200);
     expect(afterUnchangedSell.currentStock).toBe(40);
+  });
+
+  it('createStockAdjustment (P0-2) queries only active batches for target productId and preserves FIFO deduction', async () => {
+    state.docs.set(
+      `shops/${UID}/products/prod_target`,
+      makeProductDoc({ id: 'prod_target', currentStock: 10, purchasePrice: 100 }) as unknown as Record<string, unknown>
+    );
+    // 2 active batches for target product (FIFO order: b_old first, b_new second)
+    state.docs.set(`shops/${UID}/inventoryBatches/b_old`, {
+      ownerUid: UID,
+      productId: 'prod_target',
+      purchaseDate: '2026-01-01',
+      initialBaseQty: 4,
+      remainingBaseQty: 4,
+      unitCostInBase: 90,
+      status: 'active',
+    });
+    state.docs.set(`shops/${UID}/inventoryBatches/b_new`, {
+      ownerUid: UID,
+      productId: 'prod_target',
+      purchaseDate: '2026-02-01',
+      initialBaseQty: 6,
+      remainingBaseQty: 6,
+      unitCostInBase: 110,
+      status: 'active',
+    });
+    // Historical exhausted, cancelled, and other-product batches that must NOT be scanned/returned
+    for (let i = 0; i < 40; i += 1) {
+      state.docs.set(`shops/${UID}/inventoryBatches/hist_${i}`, {
+        ownerUid: UID,
+        productId: i % 2 === 0 ? 'prod_target' : `prod_other_${i}`,
+        purchaseDate: '2025-12-01',
+        initialBaseQty: 10,
+        remainingBaseQty: i % 2 === 0 ? 0 : 10,
+        unitCostInBase: 80,
+        status: i % 2 === 0 ? (i % 4 === 0 ? 'exhausted' : 'cancelled') : 'active',
+      });
+    }
+
+    await createStockAdjustment(UID, {
+      productId: 'prod_target',
+      quantity: 6,
+      adjustmentDate: '2026-03-05',
+      adjustmentType: 'damaged',
+      reason: 'Damaged cartons',
+      notes: 'Moisture damage',
+    });
+
+    const batchQueries = state.getDocsLog.filter((q) => q.path === `shops/${UID}/inventoryBatches`);
+    expect(batchQueries).toHaveLength(1);
+    expect(batchQueries[0].returnedCount).toBe(2);
+    expect(batchQueries[0].constraints).toEqual(
+      expect.arrayContaining([
+        { __type: 'where', field: 'ownerUid', op: '==', value: UID },
+        { __type: 'where', field: 'productId', op: '==', value: 'prod_target' },
+        { __type: 'where', field: 'status', op: '==', value: 'active' },
+      ])
+    );
+
+    const updatedProd = state.docs.get(`shops/${UID}/products/prod_target`) as unknown as Product;
+    expect(updatedProd.currentStock).toBe(4);
+    expect(state.docs.get(`shops/${UID}/inventoryBatches/b_old`)?.remainingBaseQty).toBe(0);
+    expect(state.docs.get(`shops/${UID}/inventoryBatches/b_old`)?.status).toBe('exhausted');
+    expect(state.docs.get(`shops/${UID}/inventoryBatches/b_new`)?.remainingBaseQty).toBe(4);
+    expect(state.docs.get(`shops/${UID}/inventoryBatches/b_new`)?.status).toBe('active');
   });
 });

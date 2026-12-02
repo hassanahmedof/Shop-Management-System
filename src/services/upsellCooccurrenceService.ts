@@ -72,9 +72,19 @@ interface ShopRuntimeState {
 const runtimeStates = new Map<string, ShopRuntimeState>();
 let onlineListenerBound = false;
 
+function getEffectivePersistedFirestoreRevision(shopId: string, state: ShopRuntimeState): number {
+  const diskRev = readPersistedFirestoreRevision(shopId);
+  if (diskRev > state.lastFirestoreRevisionSaved) {
+    state.lastFirestoreRevisionSaved = diskRev;
+  }
+  return state.lastFirestoreRevisionSaved;
+}
+
 function ensureOnlineRecoveryListener(): void {
   if (onlineListenerBound || typeof window === 'undefined') return;
   onlineListenerBound = true;
+  if (typeof window.addEventListener !== 'function') return;
+
   window.addEventListener('online', () => {
     for (const [shopId, state] of runtimeStates.entries()) {
       if (readPendingUpdates(shopId).length > 0 && state.latestGetIdToken) {
@@ -83,8 +93,43 @@ function ensureOnlineRecoveryListener(): void {
           getIdToken: state.latestGetIdToken,
           fetchImpl: state.latestFetchImpl,
           forceDueNow: true,
+        }).then(() => {
+          if (
+            state.latestIsOwner &&
+            state.store.revision > getEffectivePersistedFirestoreRevision(shopId, state)
+          ) {
+            scheduleFirestorePersistence(shopId, state);
+          }
         });
+      } else if (
+        state.latestIsOwner &&
+        state.store.revision > getEffectivePersistedFirestoreRevision(shopId, state)
+      ) {
+        scheduleFirestorePersistence(shopId, state);
       }
+    }
+  });
+
+  // Supplementary lifecycle safety: flush debounced mirror to localStorage on pagehide
+  window.addEventListener('pagehide', () => {
+    for (const [shopId, state] of runtimeStates.entries()) {
+      if (state.persistTimer !== null) {
+        clearTimeout(state.persistTimer);
+        state.persistTimer = null;
+        flushOfflineMirror(shopId, state);
+      }
+    }
+  });
+
+  // Cross-tab coordination: adopt higher Firestore-persisted revision saved by another tab
+  window.addEventListener('storage', (ev: StorageEvent) => {
+    if (!ev.key || !ev.key.startsWith(FIRESTORE_REVISION_PREFIX)) return;
+    const shopId = ev.key.slice(FIRESTORE_REVISION_PREFIX.length);
+    const state = runtimeStates.get(shopId);
+    if (!state) return;
+    const diskRev = readPersistedFirestoreRevision(shopId);
+    if (diskRev > state.lastFirestoreRevisionSaved) {
+      state.lastFirestoreRevisionSaved = diskRev;
     }
   });
 }
@@ -368,21 +413,19 @@ function queuePendingServerUpdate(
 
   const cur = existing[idx];
   const nextRetry = options?.incrementRetry ? cur.retryCount + 1 : cur.retryCount;
-  if (nextRetry > MAX_RETRY_ATTEMPTS) {
-    // Exceeded bounded retry budget: drop item safely (Owner reconciliation still catches it cleanly)
-    const filtered = existing.filter((x) => x.sale.saleId !== sale.saleId);
-    writePendingUpdates(shopId, filtered);
-    return filtered;
-  }
-
-  const delayMs =
-    RETRY_BACKOFF_MS[Math.min(Math.max(0, nextRetry - 1), RETRY_BACKOFF_MS.length - 1)] || 30_000;
+  // Cap exponential backoff instead of silently dropping pending sales during prolonged offline/outages;
+  // owner reconciliation or backend recovery cleanly deduplicates by saleId on reconnect.
+  const clampedRetryIndex = Math.min(
+    Math.max(0, nextRetry - 1),
+    RETRY_BACKOFF_MS.length - 1
+  );
+  const delayMs = RETRY_BACKOFF_MS[clampedRetryIndex] || 30_000;
   const updated = existing.map((x, i) =>
     i === idx
       ? {
           ...x,
           sale,
-          retryCount: nextRetry,
+          retryCount: Math.min(nextRetry, MAX_RETRY_ATTEMPTS + 1000),
           nextAttemptAt: now + delayMs,
           lastError: options?.error ?? x.lastError,
         }
@@ -588,7 +631,7 @@ async function persistCooccurrenceToFirestore(shopId: string, state: ShopRuntime
 
   const snapshot = state.store;
   if (snapshot.totalCompletedSales <= 0 && snapshot.revision <= 0) return;
-  if (snapshot.revision <= state.lastFirestoreRevisionSaved) return;
+  if (snapshot.revision <= getEffectivePersistedFirestoreRevision(shopId, state)) return;
 
   const boundedCopy: CooccurrenceSnapshot = {
     version: COOCCURRENCE_CACHE_VERSION,
@@ -613,7 +656,12 @@ async function persistCooccurrenceToFirestore(shopId: string, state: ShopRuntime
         const existingData = existingSnap.data() as Record<string, unknown>;
         const existingRev = Number(existingData?.revision) || 0;
         const existingVer = Number(existingData?.version) || 0;
-        if (existingVer === COOCCURRENCE_CACHE_VERSION && existingRev >= boundedCopy.revision) {
+        const existingTotal = Number(existingData?.totalCompletedSales) || 0;
+        if (
+          existingVer === COOCCURRENCE_CACHE_VERSION &&
+          (existingRev >= boundedCopy.revision ||
+            (existingTotal > boundedCopy.totalCompletedSales && !state.dirtyRebuild))
+        ) {
           savedRevision = existingRev;
           return;
         }
@@ -641,14 +689,26 @@ async function persistCooccurrenceToFirestore(shopId: string, state: ShopRuntime
       }
     });
     markFirestoreRevisionPersisted(shopId, state, savedRevision);
-  } catch {
-    // Firestore persistence failure must never disrupt POS or sales entry
+  } catch (err) {
+    // Firestore persistence failure must never disrupt POS or sales entry,
+    // but transient errors should retry on the normal 90-second batch schedule.
+    const errCode =
+      err && typeof err === 'object' && 'code' in err ? String((err as { code?: unknown }).code) : '';
+    const isPermanent =
+      errCode.includes('permission-denied') || errCode.includes('unauthenticated');
+    if (
+      !isPermanent &&
+      state.latestIsOwner &&
+      state.store.revision > getEffectivePersistedFirestoreRevision(shopId, state)
+    ) {
+      scheduleFirestorePersistence(shopId, state);
+    }
   }
 }
 
 function scheduleFirestorePersistence(shopId: string, state: ShopRuntimeState): void {
   if (!state.latestIsOwner || !canUseFirestoreInstance()) return;
-  if (state.store.revision <= state.lastFirestoreRevisionSaved) return;
+  if (state.store.revision <= getEffectivePersistedFirestoreRevision(shopId, state)) return;
   // Batch rapid sales cleanly into a single 90-second window instead of resetting or firing every second
   if (state.firestorePersistTimer !== null) return;
   state.firestorePersistTimer = setTimeout(() => {
@@ -662,6 +722,43 @@ interface PostSaleUpdateResult {
   retryable: boolean;
   status?: number;
   error?: string;
+}
+
+async function hydrateAuthoritativeSnapshotFromBackend(
+  shopId: string,
+  state: ShopRuntimeState,
+  getIdToken: () => Promise<string | null>,
+  fetchImpl: typeof fetch
+): Promise<void> {
+  if (state.hydrationInFlight) return;
+  const run = (async () => {
+    try {
+      const token = await getIdToken();
+      if (!token) return;
+      const res = await fetchImpl('/api/upsell/cooccurrence', {
+        method: 'GET',
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      if (!res.ok) return;
+      const body = (await res.json()) as { ok?: boolean; snapshot?: CooccurrenceSnapshot };
+      if (body?.ok && body.snapshot && body.snapshot.revision >= state.store.revision) {
+        applyAuthoritativeSnapshot(shopId, state, body.snapshot);
+        if (state.store.revision > getEffectivePersistedFirestoreRevision(shopId, state)) {
+          scheduleFirestorePersistence(shopId, state);
+        }
+      }
+    } catch {
+      // Non-blocking fallback
+    }
+  })();
+  state.hydrationInFlight = run;
+  try {
+    await run;
+  } finally {
+    if (state.hydrationInFlight === run) {
+      state.hydrationInFlight = null;
+    }
+  }
 }
 
 async function postSingleSaleUpdateToBackend(params: {
@@ -702,13 +799,20 @@ async function postSingleSaleUpdateToBackend(params: {
         error: `HTTP ${res.status}`,
       };
     }
-    const body = (await res.json()) as { revision?: number };
+    const body = (await res.json()) as { revision?: number; totalCompletedSales?: number };
     const state = getOrCreateRuntimeState(shopId);
-    if (typeof body?.revision === 'number' && body.revision > state.store.revision) {
+    if (
+      typeof body?.totalCompletedSales === 'number' &&
+      body.totalCompletedSales > state.store.totalCompletedSales
+    ) {
+      // Another tab/device recorded sales we have not hydrated yet: fetch full server snapshot
+      // instead of promoting local revision with incomplete counts.
+      void hydrateAuthoritativeSnapshotFromBackend(shopId, state, getIdToken, fetchImpl);
+    } else if (typeof body?.revision === 'number' && body.revision > state.store.revision) {
       state.store.revision = body.revision;
-      scheduleOfflineMirrorPersistence(shopId, state);
+      flushOfflineMirror(shopId, state);
     }
-    if (state.store.revision > state.lastFirestoreRevisionSaved) {
+    if (state.store.revision > getEffectivePersistedFirestoreRevision(shopId, state)) {
       scheduleFirestorePersistence(shopId, state);
     }
     return { ok: true, retryable: false, status: res.status };
@@ -746,9 +850,11 @@ export async function flushPendingCooccurrenceUpdates(params: {
   const run = (async () => {
     const pendingList = readPendingUpdates(shopId);
     if (pendingList.length === 0) return;
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
 
     const now = Date.now();
     for (const item of pendingList) {
+      if (typeof navigator !== 'undefined' && navigator.onLine === false) break;
       if (!forceDueNow && item.nextAttemptAt > now) continue;
 
       const result = await postSingleSaleUpdateToBackend({
@@ -776,7 +882,7 @@ export async function flushPendingCooccurrenceUpdates(params: {
     if (flushedCount > 0) {
       flushOfflineMirror(shopId, state);
     }
-    if (remaining.length > 0) {
+    if (remaining.length > 0 && !(typeof navigator !== 'undefined' && navigator.onLine === false)) {
       schedulePendingRetryTimer(shopId, remaining);
     }
   })();
@@ -822,6 +928,10 @@ export function enqueueSaleCooccurrenceUpdate(
       const oldest = runtimeState.recentlyIncrementalSaleIds.values().next().value;
       if (oldest) runtimeState.recentlyIncrementalSaleIds.delete(oldest);
     }
+    if (getIdToken) {
+      // Persist intent immediately to localStorage before network dispatch so browser close mid-flight never drops the sale
+      queuePendingServerUpdate(shopId, saleInput, { incrementRetry: false });
+    }
   } catch {
     // Ignore non-critical tracking failure
   }
@@ -845,14 +955,16 @@ export function enqueueSaleCooccurrenceUpdate(
           getIdToken,
           fetchImpl: options?.fetchImpl,
         }).then((result) => {
-          if (result.ok) {
+          if (result.ok || !result.retryable) {
             removePendingServerUpdate(shopId, saleId);
-          } else if (result.retryable) {
+          } else {
             const nextQueue = queuePendingServerUpdate(shopId, saleInput, {
               error: result.error,
               incrementRetry: true,
             });
-            schedulePendingRetryTimer(shopId, nextQueue);
+            if (!(typeof navigator !== 'undefined' && navigator.onLine === false)) {
+              schedulePendingRetryTimer(shopId, nextQueue);
+            }
           }
         });
       }
@@ -1121,14 +1233,14 @@ export async function syncCooccurrenceWithBackend(params: {
             }
           }
           flushOfflineMirror(shopId, state);
-          if (rebuiltAny && state.store.revision > state.lastFirestoreRevisionSaved) {
+          if (rebuiltAny && state.store.revision > getEffectivePersistedFirestoreRevision(shopId, state)) {
             scheduleFirestorePersistence(shopId, state);
           }
         } else if (
           state.store.totalCompletedSales > 0 &&
-          state.store.revision > state.lastFirestoreRevisionSaved
+          state.store.revision > getEffectivePersistedFirestoreRevision(shopId, state)
         ) {
-          if (state.lastFirestoreRevisionSaved < 0) {
+          if (getEffectivePersistedFirestoreRevision(shopId, state) < 0) {
             const existingFs = await loadCooccurrenceFromFirestore(shopId);
             if (existingFs && existingFs.revision >= state.store.revision) {
               markFirestoreRevisionPersisted(shopId, state, existingFs.revision);

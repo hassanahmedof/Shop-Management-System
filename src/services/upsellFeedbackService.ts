@@ -58,9 +58,12 @@ function createEmptyCounters(now = Date.now()): UpsellFeedbackCounters {
   };
 }
 
+let feedbackEventSequence = 0;
+
 function generateFeedbackEventId(): string {
+  feedbackEventSequence = (feedbackEventSequence + 1) % 1_000_000;
   const rand = Math.random().toString(36).slice(2, 10);
-  return `fb_${Date.now().toString(36)}_${rand}`;
+  return `fb_${Date.now().toString(36)}_${feedbackEventSequence.toString(36)}_${rand}`;
 }
 
 function getMirrorKey(shopId: string): string {
@@ -183,23 +186,44 @@ function ensureLifecycleFlushListeners(shopId: string, state: FeedbackRuntimeSta
   if (state.detachLifecycleListeners) return;
   if (typeof window === 'undefined' && typeof document === 'undefined') return;
 
-  const triggerFlush = () => {
-    if (state.pendingQueue.length === 0 || !state.lastGetIdToken) return;
+  const triggerFlush = (ignoreBackoff = false) => {
+    const diskQueue = loadPendingQueue(shopId);
+    state.pendingQueue = diskQueue;
+    if (diskQueue.length === 0 || !state.lastGetIdToken) return;
     void flushPendingFeedbackEvents({
       shopId,
       getIdToken: state.lastGetIdToken,
       fetchImpl: state.lastFetchImpl ?? fetch,
+      ignoreBackoff,
     });
   };
 
   const onVisibilityChange = () => {
     if (typeof document !== 'undefined' && document.visibilityState === 'hidden') {
-      triggerFlush();
+      triggerFlush(false);
     }
   };
 
   const onPageHide = () => {
-    triggerFlush();
+    triggerFlush(false);
+  };
+
+  const onOnline = () => {
+    triggerFlush(true);
+  };
+
+  const onStorage = (ev: StorageEvent) => {
+    if (ev.key === getPendingKey(shopId)) {
+      state.pendingQueue = loadPendingQueue(shopId);
+    } else if (ev.key === getMirrorKey(shopId)) {
+      const diskSnap = loadMirror(shopId);
+      if (
+        diskSnap.revision > state.snapshot.revision ||
+        diskSnap.updatedAt > state.snapshot.updatedAt
+      ) {
+        state.snapshot = diskSnap;
+      }
+    }
   };
 
   if (typeof document !== 'undefined' && typeof document.addEventListener === 'function') {
@@ -207,6 +231,8 @@ function ensureLifecycleFlushListeners(shopId: string, state: FeedbackRuntimeSta
   }
   if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
     window.addEventListener('pagehide', onPageHide);
+    window.addEventListener('online', onOnline);
+    window.addEventListener('storage', onStorage);
   }
 
   state.detachLifecycleListeners = () => {
@@ -215,6 +241,8 @@ function ensureLifecycleFlushListeners(shopId: string, state: FeedbackRuntimeSta
     }
     if (typeof window !== 'undefined' && typeof window.removeEventListener === 'function') {
       window.removeEventListener('pagehide', onPageHide);
+      window.removeEventListener('online', onOnline);
+      window.removeEventListener('storage', onStorage);
     }
   };
 }
@@ -295,19 +323,22 @@ function enqueuePendingFeedback(
   event: UpsellFeedbackEventInput & { eventId: string },
   now = Date.now()
 ): void {
-  if (state.pendingQueue.some((item) => item.event.eventId === event.eventId)) {
+  const diskQueue = loadPendingQueue(shopId);
+  if (diskQueue.some((item) => item.event.eventId === event.eventId)) {
+    state.pendingQueue = diskQueue;
     return;
   }
-  state.pendingQueue.push({
+  diskQueue.push({
     event,
     attempts: 0,
     nextAttemptAt: 0,
     queuedAt: now,
   });
-  if (state.pendingQueue.length > MAX_PENDING_EVENTS) {
-    state.pendingQueue.splice(0, state.pendingQueue.length - MAX_PENDING_EVENTS);
+  if (diskQueue.length > MAX_PENDING_EVENTS) {
+    diskQueue.splice(0, diskQueue.length - MAX_PENDING_EVENTS);
   }
-  savePendingQueue(shopId, state.pendingQueue);
+  state.pendingQueue = diskQueue;
+  savePendingQueue(shopId, diskQueue);
 }
 
 function schedulePendingFlush(params: {
@@ -319,7 +350,7 @@ function schedulePendingFlush(params: {
   const { shopId, getIdToken, fetchImpl, delayMs } = params;
   if (!getIdToken) return;
   const state = getOrCreateState(shopId);
-  if (state.retryTimer || state.pendingQueue.length === 0) return;
+  if (state.retryTimer || loadPendingQueue(shopId).length === 0) return;
   state.retryTimer = setTimeout(() => {
     state.retryTimer = null;
     void flushPendingFeedbackEvents({ shopId, getIdToken, fetchImpl });
@@ -338,37 +369,63 @@ export async function flushPendingFeedbackEvents(params: {
   }
 
   const state = getOrCreateState(shopId);
+  state.lastGetIdToken = getIdToken;
+  state.lastFetchImpl = fetchImpl;
+  ensureLifecycleFlushListeners(shopId, state);
+
   if (state.retryTimer) {
     clearTimeout(state.retryTimer);
     state.retryTimer = null;
   }
   if (state.flushInFlight) {
     await state.flushInFlight;
-    return { flushedCount: 0, remainingCount: state.pendingQueue.length };
+    const diskRemaining = loadPendingQueue(shopId);
+    state.pendingQueue = diskRemaining;
+    return { flushedCount: 0, remainingCount: diskRemaining.length };
   }
 
-  if (state.pendingQueue.length === 0) {
+  const initialQueue = loadPendingQueue(shopId);
+  state.pendingQueue = initialQueue;
+  if (initialQueue.length === 0) {
     return { flushedCount: 0, remainingCount: 0 };
   }
   if (typeof navigator !== 'undefined' && navigator.onLine === false) {
-    return { flushedCount: 0, remainingCount: state.pendingQueue.length };
+    return { flushedCount: 0, remainingCount: initialQueue.length };
   }
   if (typeof fetchImpl !== 'function') {
-    return { flushedCount: 0, remainingCount: state.pendingQueue.length };
+    return { flushedCount: 0, remainingCount: initialQueue.length };
   }
 
   let flushedCount = 0;
 
+  const removeCommittedIds = (committedIds: Set<string>): PendingFeedbackItem[] => {
+    const latestDisk = loadPendingQueue(shopId);
+    const remaining = latestDisk.filter((item) => !committedIds.has(item.event.eventId));
+    state.pendingQueue = remaining;
+    savePendingQueue(shopId, remaining);
+    return remaining;
+  };
+
   const markChunkRetry = (chunk: PendingFeedbackItem[]): number => {
     let maxBackoff = BASE_RETRY_MS;
     const retryNow = Date.now();
+    const retryUpdates = new Map<string, { attempts: number; nextAttemptAt: number }>();
     for (const item of chunk) {
-      item.attempts += 1;
-      const backoff = Math.min(MAX_RETRY_MS, BASE_RETRY_MS * Math.pow(2, item.attempts - 1));
-      item.nextAttemptAt = retryNow + backoff;
+      const nextAttempts = item.attempts + 1;
+      const backoff = Math.min(MAX_RETRY_MS, BASE_RETRY_MS * Math.pow(2, nextAttempts - 1));
       if (backoff > maxBackoff) maxBackoff = backoff;
+      retryUpdates.set(item.event.eventId, {
+        attempts: nextAttempts,
+        nextAttemptAt: retryNow + backoff,
+      });
     }
-    savePendingQueue(shopId, state.pendingQueue);
+    const latestDisk = loadPendingQueue(shopId);
+    const merged = latestDisk.map((item) => {
+      const patch = retryUpdates.get(item.event.eventId);
+      return patch ? { ...item, ...patch } : item;
+    });
+    state.pendingQueue = merged;
+    savePendingQueue(shopId, merged);
     return maxBackoff;
   };
 
@@ -376,11 +433,15 @@ export async function flushPendingFeedbackEvents(params: {
     token: string
   ): Promise<{ earliestNextDelayMs: number }> => {
     let earliestNextDelayMs = 0;
-    while (state.pendingQueue.length > 0) {
+    while (true) {
       if (typeof navigator !== 'undefined' && navigator.onLine === false) {
         break;
       }
-      const head = state.pendingQueue[0];
+      const currentDisk = loadPendingQueue(shopId);
+      state.pendingQueue = currentDisk;
+      if (currentDisk.length === 0) break;
+
+      const head = currentDisk[0];
       const now = Date.now();
       if (!ignoreBackoff && head.nextAttemptAt > now) {
         earliestNextDelayMs = Math.max(100, head.nextAttemptAt - now);
@@ -396,8 +457,7 @@ export async function flushPendingFeedbackEvents(params: {
           body: JSON.stringify(head.event),
         });
         if (res.ok || res.status === 400 || res.status === 403 || res.status === 404) {
-          state.pendingQueue.shift();
-          savePendingQueue(shopId, state.pendingQueue);
+          removeCommittedIds(new Set([head.event.eventId]));
           if (res.ok) flushedCount += 1;
           continue;
         }
@@ -418,23 +478,37 @@ export async function flushPendingFeedbackEvents(params: {
     } catch {
       token = null;
     }
-    if (!token) return;
+    if (!token) {
+      if (loadPendingQueue(shopId).length > 0 && !(typeof navigator !== 'undefined' && navigator.onLine === false)) {
+        schedulePendingFlush({
+          shopId,
+          getIdToken,
+          fetchImpl,
+          delayMs: BASE_RETRY_MS,
+        });
+      }
+      return;
+    }
 
     let earliestNextDelayMs = 0;
 
-    while (state.pendingQueue.length > 0) {
+    while (true) {
       if (typeof navigator !== 'undefined' && navigator.onLine === false) {
         break;
       }
+      const currentQueue = loadPendingQueue(shopId);
+      state.pendingQueue = currentQueue;
+      if (currentQueue.length === 0) break;
+
       const now = Date.now();
-      const head = state.pendingQueue[0];
+      const head = currentQueue[0];
       if (!ignoreBackoff && head.nextAttemptAt > now) {
         earliestNextDelayMs = Math.max(100, head.nextAttemptAt - now);
         break;
       }
 
       const chunk: PendingFeedbackItem[] = [];
-      for (const item of state.pendingQueue) {
+      for (const item of currentQueue) {
         if (chunk.length >= MAX_FEEDBACK_BATCH_SIZE) break;
         if (!ignoreBackoff && item.nextAttemptAt > now) break;
         chunk.push(item);
@@ -458,10 +532,9 @@ export async function flushPendingFeedbackEvents(params: {
           break;
         }
 
-        // Remove on 2xx success or permanent payload/authorization rejection
+        // Remove only the committed eventIds on 2xx success or permanent payload/authorization rejection
         if (res.ok || res.status === 400 || res.status === 403) {
-          state.pendingQueue.splice(0, chunk.length);
-          savePendingQueue(shopId, state.pendingQueue);
+          removeCommittedIds(new Set(chunk.map((item) => item.event.eventId)));
           if (res.ok) flushedCount += chunk.length;
           continue;
         }
@@ -475,7 +548,13 @@ export async function flushPendingFeedbackEvents(params: {
       }
     }
 
-    if (earliestNextDelayMs > 0 && state.pendingQueue.length > 0) {
+    const remainingNow = loadPendingQueue(shopId);
+    state.pendingQueue = remainingNow;
+    if (
+      earliestNextDelayMs > 0 &&
+      remainingNow.length > 0 &&
+      !(typeof navigator !== 'undefined' && navigator.onLine === false)
+    ) {
       schedulePendingFlush({
         shopId,
         getIdToken,
@@ -494,17 +573,22 @@ export async function flushPendingFeedbackEvents(params: {
     }
   }
 
-  return { flushedCount, remainingCount: state.pendingQueue.length };
+  const finalQueue = loadPendingQueue(shopId);
+  state.pendingQueue = finalQueue;
+  return { flushedCount, remainingCount: finalQueue.length };
 }
 
 export function getPendingFeedbackQueueCount(shopId: string): number {
   if (!shopId) return 0;
-  return getOrCreateState(shopId).pendingQueue.length;
+  const state = getOrCreateState(shopId);
+  const diskQueue = loadPendingQueue(shopId);
+  state.pendingQueue = diskQueue;
+  return diskQueue.length;
 }
 
 /**
- * Records POS upsell feedback signals asynchronously (never blocking Sales Entry or checkout),
- * persisting unsent events in a durable retry queue so offline/failed requests are never lost.
+ * Records POS upsell feedback signals (never blocking Sales Entry or checkout),
+ * synchronously persisting unsent events to localStorage and batching HTTP uploads over 8s.
  */
 export function recordUpsellFeedbackEvent(params: {
   shopId: string;
@@ -541,37 +625,35 @@ export function recordUpsellFeedbackEvent(params: {
     anchorCategoryKeys,
   };
 
-  setTimeout(() => {
-    try {
-      const state = getOrCreateState(shopId);
-      applyEventToSnapshot(state.snapshot, event);
-      saveMirror(shopId, state.snapshot);
-      enqueuePendingFeedback(shopId, state, event);
+  try {
+    const state = getOrCreateState(shopId);
+    applyEventToSnapshot(state.snapshot, event);
+    saveMirror(shopId, state.snapshot);
+    enqueuePendingFeedback(shopId, state, event);
 
-      if (!getIdToken) return;
-      state.lastGetIdToken = getIdToken;
-      state.lastFetchImpl = fetchImpl;
-      ensureLifecycleFlushListeners(shopId, state);
+    if (!getIdToken) return;
+    state.lastGetIdToken = getIdToken;
+    state.lastFetchImpl = fetchImpl;
+    ensureLifecycleFlushListeners(shopId, state);
 
-      if (state.pendingQueue.length >= MAX_FEEDBACK_BATCH_SIZE) {
-        void flushPendingFeedbackEvents({
-          shopId,
-          getIdToken,
-          fetchImpl,
-        });
-        return;
-      }
-
-      schedulePendingFlush({
+    if (state.pendingQueue.length >= MAX_FEEDBACK_BATCH_SIZE) {
+      void flushPendingFeedbackEvents({
         shopId,
         getIdToken,
         fetchImpl,
-        delayMs: FEEDBACK_BATCH_FLUSH_MS,
       });
-    } catch {
-      // Never block POS UI
+      return;
     }
-  }, 0);
+
+    schedulePendingFlush({
+      shopId,
+      getIdToken,
+      fetchImpl,
+      delayMs: FEEDBACK_BATCH_FLUSH_MS,
+    });
+  } catch {
+    // Never block POS UI
+  }
 }
 
 /**
@@ -594,9 +676,13 @@ export async function syncFeedbackWithBackend(params: {
 }): Promise<void> {
   const { shopId, getIdToken, fetchImpl = fetch } = params;
   if (!shopId || !getIdToken) return;
-  if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
 
   const state = getOrCreateState(shopId);
+  state.lastGetIdToken = getIdToken;
+  state.lastFetchImpl = fetchImpl;
+  ensureLifecycleFlushListeners(shopId, state);
+
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
   if (state.hydrationInFlight) return state.hydrationInFlight;
 
   const run = (async () => {
@@ -628,7 +714,9 @@ export async function syncFeedbackWithBackend(params: {
       if (body?.ok && !body.unchanged && body.snapshot && isValidSnapshot(body.snapshot, shopId)) {
         const merged = cloneSnapshot(body.snapshot);
         // Preserve any still-unflushed local events on top of backend snapshot
-        for (const pending of state.pendingQueue) {
+        const remainingPending = loadPendingQueue(shopId);
+        state.pendingQueue = remainingPending;
+        for (const pending of remainingPending) {
           applyEventToSnapshot(merged, pending.event, pending.queuedAt);
         }
         state.snapshot = merged;
@@ -703,6 +791,19 @@ export function getUpsellFeedbackAdjustment(params: {
 
   const catAdj = catMatches > 0 ? (catAdjSum / catMatches) * 0.5 : 0;
   return Math.max(-0.18, Math.min(0.22, Math.round((prodAdj + catAdj) * 1000) / 1000));
+}
+
+export function evictFeedbackMemoryStateForTest(shopId: string): void {
+  const existing = runtimeFeedbackStates.get(shopId);
+  if (existing) {
+    if (existing.retryTimer) {
+      clearTimeout(existing.retryTimer);
+    }
+    if (existing.detachLifecycleListeners) {
+      existing.detachLifecycleListeners();
+    }
+    runtimeFeedbackStates.delete(shopId);
+  }
 }
 
 export function resetUpsellFeedbackStore(shopId?: string): void {

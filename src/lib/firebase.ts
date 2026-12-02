@@ -23,41 +23,46 @@ const localFirebaseModules = import.meta.glob<
   FirebaseWebConfig & { default?: FirebaseWebConfig }
 >('../../firebase-applet-config.json', { eager: true });
 
+function cleanEnvValue(value: unknown): string {
+  if (typeof value !== 'string') return '';
+  return value.trim().replace(/^["']+|["']+$/g, '').trim();
+}
+
 function resolveFirebaseConfig(): FirebaseWebConfig {
   const firstMod = Object.values(localFirebaseModules)[0];
   const fileConfig = firstMod ? firstMod.default ?? firstMod : undefined;
 
   const projectId =
-    (import.meta.env.VITE_FIREBASE_PROJECT_ID as string | undefined)?.trim() ||
-    fileConfig?.projectId ||
+    cleanEnvValue(import.meta.env.VITE_FIREBASE_PROJECT_ID) ||
+    cleanEnvValue(fileConfig?.projectId) ||
     '';
   const apiKey =
-    (import.meta.env.VITE_FIREBASE_API_KEY as string | undefined)?.trim() ||
-    fileConfig?.apiKey ||
+    cleanEnvValue(import.meta.env.VITE_FIREBASE_API_KEY) ||
+    cleanEnvValue(fileConfig?.apiKey) ||
     '';
   const authDomain =
-    (import.meta.env.VITE_FIREBASE_AUTH_DOMAIN as string | undefined)?.trim() ||
-    fileConfig?.authDomain ||
+    cleanEnvValue(import.meta.env.VITE_FIREBASE_AUTH_DOMAIN) ||
+    cleanEnvValue(fileConfig?.authDomain) ||
     (projectId ? `${projectId}.firebaseapp.com` : '');
   const appId =
-    (import.meta.env.VITE_FIREBASE_APP_ID as string | undefined)?.trim() ||
-    fileConfig?.appId ||
+    cleanEnvValue(import.meta.env.VITE_FIREBASE_APP_ID) ||
+    cleanEnvValue(fileConfig?.appId) ||
     '';
   const firestoreDatabaseId =
-    (import.meta.env.VITE_FIREBASE_DATABASE_ID as string | undefined)?.trim() ||
-    fileConfig?.firestoreDatabaseId ||
+    cleanEnvValue(import.meta.env.VITE_FIREBASE_DATABASE_ID) ||
+    cleanEnvValue(fileConfig?.firestoreDatabaseId) ||
     '(default)';
   const storageBucket =
-    (import.meta.env.VITE_FIREBASE_STORAGE_BUCKET as string | undefined)?.trim() ||
-    fileConfig?.storageBucket ||
+    cleanEnvValue(import.meta.env.VITE_FIREBASE_STORAGE_BUCKET) ||
+    cleanEnvValue(fileConfig?.storageBucket) ||
     undefined;
   const messagingSenderId =
-    (import.meta.env.VITE_FIREBASE_MESSAGING_SENDER_ID as string | undefined)?.trim() ||
-    fileConfig?.messagingSenderId ||
+    cleanEnvValue(import.meta.env.VITE_FIREBASE_MESSAGING_SENDER_ID) ||
+    cleanEnvValue(fileConfig?.messagingSenderId) ||
     undefined;
   const measurementId =
-    (import.meta.env.VITE_FIREBASE_MEASUREMENT_ID as string | undefined)?.trim() ||
-    fileConfig?.measurementId ||
+    cleanEnvValue(import.meta.env.VITE_FIREBASE_MEASUREMENT_ID) ||
+    cleanEnvValue(fileConfig?.measurementId) ||
     undefined;
 
   return {
@@ -82,7 +87,7 @@ function initDb() {
     return initializeFirestore(
       app,
       {
-        experimentalAutoDetectLongPolling: true,
+        experimentalForceLongPolling: true,
         localCache: persistentLocalCache({
           tabManager: persistentMultipleTabManager(),
         }),
@@ -93,7 +98,7 @@ function initDb() {
     try {
       return initializeFirestore(
         app,
-        { experimentalAutoDetectLongPolling: true },
+        { experimentalForceLongPolling: true },
         firestoreDatabaseId
       );
     } catch {

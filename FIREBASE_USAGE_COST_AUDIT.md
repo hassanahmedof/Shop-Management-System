@@ -400,3 +400,40 @@ All P0 optimizations and background upsell feedback batching were implemented se
 - **Modeled Daily Impact *(Estimate based on Section 6 assumptions, not live Blaze billing logs)*:** Eliminates per-refresh startup reads (`6 + S` client reads + `1` server probe + `1` wasted co-occurrence tx write), reduces stock reduction reads from `O(N_batches)` to `O(B_active)`, reduces co-occurrence `runTransaction` writes during busy POS hours via 90s batching, eliminates duplicate staff `staffAuthMap` REST reads, and cuts per-impression upsell feedback HTTP/REST traffic by ~70–90% depending on interaction cadence.
 - **Remaining Deferred Roadmap Items:** **P1-2** (`AuthContext` `adminAuthMap` callback memoization), **P1-3** (`GoogleSheetsSyncContext` skipping transient `'syncing'` status doc writes), **P1-4** (`cancelPurchase` query by `purchaseId`), **P1-5** (`PurchasesPage`/`StockAdjustmentsPage` refresh slice & template scan reuse), **P1-6** (optional `storefrontCatalog` toggle), and **P2-1 – P2-3** (archiving/tiered historical range loading, bundled default templates, server short-TTL auth cache).
 
+---
+
+## 12. Focused Batching Safety Audit & Verification Results (`8s` Feedback & `90s` Co-Occurrence)
+
+A dedicated failure-mode audit and test pass verified both background batching pipelines while keeping exact batch intervals (`FEEDBACK_BATCH_FLUSH_MS = 8,000` ms, `FIRESTORE_PERSIST_DEBOUNCE_MS = 90,000` ms), security rules, permissions, document schemas, live upsell ranking, and checkout performance untouched.
+
+### 12.1 Safety Gaps Identified & Fixed
+
+1. **8-Second Upsell Feedback Batching (`src/services/upsellFeedbackService.ts`)**
+   - **Pre-close `<4ms` drop gap:** `applyEventToSnapshot`, `saveMirror`, and `enqueuePendingFeedback` previously executed inside `setTimeout(..., 0)`. Moved local snapshot + `localStorage` queue persistence to run synchronously inside `recordUpsellFeedbackEvent` (`<0.2ms`), while keeping HTTP batch uploads strictly coalesced on the `8,000` ms timer (or `50` events).
+   - **Multi-tab `localStorage` queue overwrite race:** `enqueuePendingFeedback`, `flushPendingFeedbackEvents`, and `markChunkRetry` previously overwrote the `pending` key from each tab's in-memory array. Updated queue writes and committed-chunk deletions (`removeCommittedIds`) to merge/filter against the latest `localStorage` state by `eventId`, plus added cross-tab `'storage'` synchronization so concurrent tabs never erase each other's queued events.
+   - **Offline reconnect & token retry stall:** Added an `'online'` listener in `ensureLifecycleFlushListeners` (attached before offline checks in `syncFeedbackWithBackend` and `flushPendingFeedbackEvents`) and scheduled backoff retries if `getIdToken()` transiently throws or returns `null` while the queue is non-empty. Added a monotonic counter sequence to `generateFeedbackEventId()` matching `VALID_FEEDBACK_EVENT_ID_RE`.
+
+2. **90-Second Co-Occurrence Cache Batching (`src/services/upsellCooccurrenceService.ts`)**
+   - **In-flight close & premature retry drop (>5 retries):** `enqueueSaleCooccurrenceUpdate` now persists pending sale intent into `localStorage` before dispatching `POST /api/upsell/cooccurrence/update` and removes permanently invalid requests cleanly. `flushPendingCooccurrenceUpdates` now bails cleanly when `navigator.onLine === false`, and `queuePendingServerUpdate` caps backoff at `90,000` ms instead of dropping pending sales after `MAX_RETRY_ATTEMPTS = 5` during multi-minute outages.
+   - **Offline/transient Firestore `90s` transaction recovery:** Updated the `'online'` listener and `persistCooccurrenceToFirestore` catch handler (for non-permission transient errors) to reschedule `scheduleFirestorePersistence` cleanly whenever `store.revision > lastFirestoreRevisionSaved`, and added supplementary `pagehide` mirror flushing.
+   - **Multi-tab stale overwrite & duplicate transaction prevention:** Added `getEffectivePersistedFirestoreRevision` (re-reading `cm_upsell_fs_rev_v2_*` + `'storage'` sync across tabs), guarded `postSingleSaleUpdateToBackend` so a tab behind on `totalCompletedSales` hydrates the authoritative backend snapshot before advancing revision, and guarded `runTransaction` against overwriting a Firestore snapshot that already holds more completed sales (`existingTotal > boundedCopy.totalCompletedSales && !state.dirtyRebuild`).
+
+### 12.2 Scenario Verification Matrix (`vitest` Automated Simulations)
+
+| Scenario Audited | Automated Verification Outcome | Test Evidence & Assertions |
+|---|---|---|
+| **1. Multiple events / 4. Rapid consecutive sales (`90s`)** | **Verified (Pass)** | `upsellCooccurrenceService.test.ts` (`uses a 60-120s Firestore debounce...`), `server/upsellCooccurrenceStore.test.ts` — 3 rapid sales batch into `1` Firestore transaction with exact pair counts & duplicate `saleId` idempotency. |
+| **2. Browser close/reopen before `8s` / `90s`** | **Verified (Pass)** | `upsellFeedbackService.test.ts` (`hard close without pagehide`) & `upsellCooccurrenceService.test.ts` (`closes hard immediately or before 90s`) — simulated via memory eviction (`evict*MemoryStateForTest`) with `localStorage` preserved; zero lost or duplicate events/sales on reopen. |
+| **3. Internet disconnection & reconnect** | **Verified (Pass)** | Simulated via `navigator.onLine = false/true` + `'online'` event in both test suites (including multi-minute outages and closing/reopening offline) — auto-resumes with zero dropped updates. |
+| **5. Multiple feedback actions (`8s`)** | **Verified (Pass)** | `upsellFeedbackService.test.ts` — rapid `shown`, `dismissed`, `accepted`, and `removed_after_add` within `8s` coalesce into `1` `/api/upsell/feedback/batch` call with unique valid `eventId`s and instant live adjustment. |
+| **6. Multiple tabs (simulated)** | **Verified (Pass)** | `upsellFeedbackService.test.ts` & `upsellCooccurrenceService.test.ts` — simulated concurrent shared `localStorage` writes during in-flight POST and stale partial snapshot updates; zero clobbered counts or extra Firestore transactions. |
+| **7. Retry failures (Backend & Firestore)** | **Verified (Pass)** | Simulated `503` bursts (`>5` failures), `null` auth tokens, and transient Firestore `runTransaction` errors (`unavailable`); queues stay intact until recovery. |
+| **8. No unnecessary writes** | **Verified (Pass)** | `upsellCooccurrenceService.test.ts` (`fires ZERO Firestore transactions or reads on owner page refresh`) — `0` `getDoc` / `runTransaction` / updates on reload with `0` new sales. |
+
+### 12.3 Full Verification & Honest Limitations
+- **Focused suite (`5` files, `43` tests):** Passed (`upsellCooccurrenceService.test.ts`, `upsellFeedbackService.test.ts`, `useSalesAssistant.test.ts`, `server/serverSecurity.test.ts`, `server/upsellCooccurrenceStore.test.ts`).
+- **Full repository test suite (`npx vitest run`):** **`30` test files, `150` tests passed (`0` failures)**.
+- **Test-Environment Boundaries & Remaining Risks:**
+  - All automated tests ran in **Vitest (`jsdom` + Node)** with mocked Firebase (`fsMock`), mocked HTTP `fetch`, fake timers, and simulated single-process multi-tab `localStorage`/`evict*MemoryStateForTest` — **not** across multiple live Chromium browser tabs or a live Firestore Emulator (`java` unavailable).
+  - **Residual Architectural Risks (By Design / Browser Limits):** `localStorage` quota exhaustion or Safari/private browsing storage blocking prevents cross-reload persistence; rapid simultaneous writes within the same millisecond in `localStorage` have no native browser cross-tab lock (`navigator.locks`) beyond same-origin server deduplication by `saleId` / `eventId`; and Cloud Run backend `.caremart-cache` files remain ephemeral across container restarts (mitigated by Firestore `upsellCache/cooccurrence_v2` recovery and Owner login backfill).
+

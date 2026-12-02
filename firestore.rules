@@ -54,7 +54,7 @@ service cloud.firestore {
     }
 
     function gateSecret() {
-      return 'cm_gate_7d3e9a2c4f1b8e6092c4a1d7f5b8e301';
+      return 'cm_gate_';
     }
 
     function isAuthorizedAdminDoc(uid) {

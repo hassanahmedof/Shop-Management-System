@@ -210,7 +210,7 @@ async function withOfflineRetry<T>(fn: () => Promise<T>, retries = 2): Promise<T
 }
 
 const SHOP_INIT_CACHE_PREFIX = 'cm_shop_init_verified_v1_';
-const SHOP_INIT_CACHE_TTL_MS = 7 * 24 * 60 * 60 * 1000;
+export const SHOP_INIT_CACHE_TTL_MS = 24 * 60 * 60 * 1000;
 const STOREFRONT_META_SIG_PREFIX = 'cm_storefront_meta_sig_v1_';
 
 function getShopInitCacheKey(uid: string, shopId: string): string {
@@ -2916,6 +2916,51 @@ export async function fetchCandidateActiveBatchIds(
   return res.batchIds;
 }
 
+export async function fetchHistoricalInventoryBatches(uid: string): Promise<InventoryBatch[]> {
+  try {
+    const [exhaustedSnap, cancelledSnap] = await Promise.all([
+      getDocs(
+        query(
+          shopCol(uid, 'inventoryBatches'),
+          where('ownerUid', '==', uid),
+          where('status', '==', 'exhausted')
+        )
+      ),
+      getDocs(
+        query(
+          shopCol(uid, 'inventoryBatches'),
+          where('ownerUid', '==', uid),
+          where('status', '==', 'cancelled')
+        )
+      ),
+    ]);
+
+    const combined: InventoryBatch[] = [];
+    for (const snap of [exhaustedSnap, cancelledSnap]) {
+      for (const d of snap.docs) {
+        combined.push({ id: d.id, ...(d.data() as Omit<InventoryBatch, 'id'>) });
+      }
+    }
+    return combined.sort((a, b) => b.purchaseDate.localeCompare(a.purchaseDate));
+  } catch (err) {
+    handleFirestoreError(err, OperationType.LIST, `shops/${uid}/inventoryBatches`);
+  }
+}
+
+export function mergeInventoryBatches(
+  activeBatches: InventoryBatch[],
+  historicalBatches: InventoryBatch[]
+): InventoryBatch[] {
+  const byId = new Map<string, InventoryBatch>();
+  for (const b of historicalBatches) {
+    byId.set(b.id, b);
+  }
+  for (const b of activeBatches) {
+    byId.set(b.id, b);
+  }
+  return Array.from(byId.values()).sort((a, b) => a.purchaseDate.localeCompare(b.purchaseDate));
+}
+
 export interface StageSaleLedgerParams {
   tx: Parameters<Parameters<typeof runTransaction>[1]>[0];
   uid: string;
@@ -4824,30 +4869,89 @@ export async function settlePurchaseBalance(
   }
 }
 
-export async function cancelPurchase(uid: string, purchase: Purchase, reason = 'Cancelled by owner'): Promise<void> {
+export async function cancelPurchase(
+  uid: string,
+  purchase: Purchase,
+  reason = 'Cancelled by owner',
+  options?: {
+    preloadedItems?: PurchaseItem[];
+    knownPurchaseBatches?: InventoryBatch[];
+  }
+): Promise<void> {
   if (purchase.status === 'cancelled') return;
 
-  const itemsQuery = query(
-    shopCol(uid, 'purchaseItems'),
-    where('ownerUid', '==', uid),
-    where('purchaseId', '==', purchase.id)
-  );
+  const stopPreQuery = startPerfTimer();
+  let preQueries = 0;
+  let preDocsRead = 0;
   let items: PurchaseItem[] = [];
   let linkedBatchIds: string[] = [];
-  try {
-    const itemsSnap = await getDocs(itemsQuery);
-    items = itemsSnap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<PurchaseItem, 'id'>) }));
 
-    const uniqueProdIdsForLookup = Array.from(new Set(items.map((item) => item.productId)));
+  try {
+    const preloadedItems = options?.preloadedItems;
+    const hasCompletePreloadedItems = Boolean(
+      preloadedItems &&
+        preloadedItems.length > 0 &&
+        purchase.itemCount > 0 &&
+        preloadedItems.length >= purchase.itemCount &&
+        preloadedItems.every((i) => i.purchaseId === purchase.id)
+    );
+
+    if (hasCompletePreloadedItems && preloadedItems) {
+      items = preloadedItems;
+    } else {
+      const itemsQuery = query(
+        shopCol(uid, 'purchaseItems'),
+        where('ownerUid', '==', uid),
+        where('purchaseId', '==', purchase.id)
+      );
+      preQueries += 1;
+      const itemsSnap = await getDocs(itemsQuery);
+      preDocsRead += itemsSnap.docs.length;
+      items = itemsSnap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<PurchaseItem, 'id'>) }));
+    }
+
+    const activeItems = items.filter((item) => item.status !== 'cancelled');
+    const neededBatchesPerProduct = new Map<string, number>();
+    for (const item of activeItems) {
+      neededBatchesPerProduct.set(
+        item.productId,
+        (neededBatchesPerProduct.get(item.productId) || 0) + 1
+      );
+    }
+
     const batchIdSet = new Set<string>();
-    if (uniqueProdIdsForLookup.length > 0) {
+    const matchedPerProduct = new Map<string, number>();
+    for (const b of options?.knownPurchaseBatches || []) {
+      if (b.purchaseId === purchase.id && b.status !== 'cancelled') {
+        if (!batchIdSet.has(b.id)) {
+          batchIdSet.add(b.id);
+          matchedPerProduct.set(b.productId, (matchedPerProduct.get(b.productId) || 0) + 1);
+        }
+      }
+    }
+
+    const missingPids: string[] = [];
+    for (const [pid, neededCount] of neededBatchesPerProduct.entries()) {
+      if ((matchedPerProduct.get(pid) || 0) < neededCount) {
+        missingPids.push(pid);
+      }
+    }
+
+    if (missingPids.length > 0) {
+      const FIRESTORE_IN_CHUNK_SIZE = 30;
+      const pidChunks: string[][] = [];
+      for (let i = 0; i < missingPids.length; i += FIRESTORE_IN_CHUNK_SIZE) {
+        pidChunks.push(missingPids.slice(i, i + FIRESTORE_IN_CHUNK_SIZE));
+      }
+
+      preQueries += pidChunks.length * 2;
       const batchSnaps = await Promise.all(
-        uniqueProdIdsForLookup.flatMap((pid) => [
+        pidChunks.flatMap((chunk) => [
           getDocs(
             query(
               shopCol(uid, 'inventoryBatches'),
               where('ownerUid', '==', uid),
-              where('productId', '==', pid),
+              where('productId', 'in', chunk),
               where('status', '==', 'active')
             )
           ),
@@ -4855,13 +4959,14 @@ export async function cancelPurchase(uid: string, purchase: Purchase, reason = '
             query(
               shopCol(uid, 'inventoryBatches'),
               where('ownerUid', '==', uid),
-              where('productId', '==', pid),
+              where('productId', 'in', chunk),
               where('status', '==', 'exhausted')
             )
           ),
         ])
       );
       for (const bSnap of batchSnaps) {
+        preDocsRead += bSnap.docs.length;
         for (const d of bSnap.docs) {
           if ((d.data() as InventoryBatch).purchaseId === purchase.id) {
             batchIdSet.add(d.id);
@@ -4870,6 +4975,17 @@ export async function cancelPurchase(uid: string, purchase: Purchase, reason = '
       }
     }
     linkedBatchIds = Array.from(batchIdSet);
+    recordPerfMetric(
+      'firebase_tx',
+      'cancel_purchase_pre_queries',
+      stopPreQuery(),
+      {
+        products: neededBatchesPerProduct.size,
+        missingProducts: missingPids.length,
+        batchesLinked: linkedBatchIds.length,
+      },
+      { queries: preQueries, docsRead: preDocsRead }
+    );
   } catch (err) {
     handleFirestoreError(err, OperationType.LIST, `shops/${uid}/purchaseItems`);
   }

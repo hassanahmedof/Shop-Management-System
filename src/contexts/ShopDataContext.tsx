@@ -1,4 +1,12 @@
-import { collection, doc, onSnapshot, query, type Timestamp, where } from 'firebase/firestore';
+import {
+  collection,
+  doc,
+  onSnapshot,
+  query,
+  type QueryConstraint,
+  type Timestamp,
+  where,
+} from 'firebase/firestore';
 import type { ReactNode } from 'react';
 import {
   createContext,
@@ -680,10 +688,18 @@ function isStorefrontCatalogEntryInSync(
     const listenList = <T extends { id: string }>(
       colName: string,
       setter: (items: T[]) => void,
-      options?: { protectEmptyOfflineCache?: boolean; transitionOnUpdates?: boolean }
+      options?: {
+        protectEmptyOfflineCache?: boolean;
+        transitionOnUpdates?: boolean;
+        extraConstraints?: QueryConstraint[];
+      }
     ) => {
       const path = `shops/${uid}/${colName}`;
-      const q = query(collection(db, 'shops', uid, colName), where('ownerUid', '==', uid));
+      const q = query(
+        collection(db, 'shops', uid, colName),
+        where('ownerUid', '==', uid),
+        ...(options?.extraConstraints || [])
+      );
       let first = true;
       return onSnapshot(
         q,
@@ -773,6 +789,7 @@ function isStorefrontCatalogEntryInSync(
       listenList<StockAdjustment>('stockAdjustments', setStockAdjustments),
       listenList<InventoryBatch>('inventoryBatches', setInventoryBatches, {
         transitionOnUpdates: true,
+        extraConstraints: [where('status', '==', 'active')],
       }),
       listenList<AuditLog>('auditLogs', setAuditLogs, { transitionOnUpdates: true }),
       listenList<BackupRecord>('backups', setBackups),

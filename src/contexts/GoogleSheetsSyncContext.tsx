@@ -332,6 +332,9 @@ export function GoogleSheetsSyncProvider({
   const integrationRef = useRef<GoogleSheetsIntegration | null>(null);
   integrationRef.current = integration;
 
+  const integrationLoadedRef = useRef(false);
+  integrationLoadedRef.current = integrationLoaded;
+
   const queueJobsRef = useRef<SheetsSyncJob[]>([]);
   queueJobsRef.current = queueJobs;
 
@@ -351,6 +354,7 @@ export function GoogleSheetsSyncProvider({
   const retryTimerRef = useRef<number | null>(null);
   const syncInFlightRef = useRef(false);
   const initialEnsureTriggeredRef = useRef<string>('');
+  const initialQueueDrainRef = useRef<string>('');
   const consecutiveFailuresRef = useRef(0);
   const threeFailureToastFiredRef = useRef(false);
 
@@ -563,16 +567,20 @@ export function GoogleSheetsSyncProvider({
         ])
       );
       const recordCount = countRecordsForTabs(mergedTabs, latestDataRef.current);
-      await enqueueOrUpdateSyncJob(shopId, {
-        id: QUEUED_BATCH_JOB_ID,
-        jobType: mergedTabs.length >= ALL_SHEET_NAMES.length ? 'full' : 'incremental',
-        targetSheets: mergedTabs,
-        recordCount,
-        status,
-        retryCount,
-        lastError: errorMessage,
-        summary: `${mergedTabs.length} worksheet(s) queued for synchronization`,
-      }).catch((err) => {
+      await enqueueOrUpdateSyncJob(
+        shopId,
+        {
+          id: QUEUED_BATCH_JOB_ID,
+          jobType: mergedTabs.length >= ALL_SHEET_NAMES.length ? 'full' : 'incremental',
+          targetSheets: mergedTabs,
+          recordCount,
+          status,
+          retryCount,
+          lastError: errorMessage,
+          summary: `${mergedTabs.length} worksheet(s) queued for synchronization`,
+        },
+        integrationLoadedRef.current ? { knownExisting: existing ?? null } : undefined
+      ).catch((err) => {
         console.error('Failed to persist sync queue job:', err);
       });
     },
@@ -640,11 +648,15 @@ export function GoogleSheetsSyncProvider({
           deferWithoutPenalty: true,
         });
         await persistPendingJob(tabsToSync, 'pending', resolution.summary, attempt);
-        await ensureIntegrationDoc(shopId, {
-          connectionState: integrationRef.current?.spreadsheetId ? 'error' : 'disconnected',
-          lastSyncStatus: 'error',
-          lastError: resolution.summary,
-        }).catch(() => undefined);
+        await ensureIntegrationDoc(
+          shopId,
+          {
+            connectionState: integrationRef.current?.spreadsheetId ? 'error' : 'disconnected',
+            lastSyncStatus: 'error',
+            lastError: resolution.summary,
+          },
+          integrationLoadedRef.current ? { knownIntegration: integrationRef.current } : undefined
+        ).catch(() => undefined);
         if (options?.throwOnError) throw new SheetsOAuthError(resolution);
         return;
       }
@@ -737,11 +749,15 @@ export function GoogleSheetsSyncProvider({
             resolution.summary,
             attempt + 1
           );
-          await ensureIntegrationDoc(shopId, {
-            connectionState: 'error',
-            lastSyncStatus: 'error',
-            lastError: resolution.summary,
-          }).catch(() => undefined);
+          await ensureIntegrationDoc(
+            shopId,
+            {
+              connectionState: 'error',
+              lastSyncStatus: 'error',
+              lastError: resolution.summary,
+            },
+            integrationLoadedRef.current ? { knownIntegration: integrationRef.current } : undefined
+          ).catch(() => undefined);
           setLocalError(resolution.summary);
           setLocalErrorResolution(resolution);
           recordSyncFailure();
@@ -798,16 +814,20 @@ export function GoogleSheetsSyncProvider({
           rowCount: totalRowsInSync,
         });
 
-        await ensureIntegrationDoc(shopId, {
-          spreadsheetId: body.spreadsheetId || integrationRef.current?.spreadsheetId || '',
-          spreadsheetUrl: body.spreadsheetUrl || integrationRef.current?.spreadsheetUrl || '',
-          spreadsheetTitle: 'CareMart Shop Manager – Business Records',
-          connectionState: 'connected',
-          lastSyncAt: syncedAtIso,
-          lastSyncStatus: 'synced',
-          lastError: '',
-          syncedRecordCount: totalRowsInSync,
-        }).catch(() => undefined);
+        await ensureIntegrationDoc(
+          shopId,
+          {
+            spreadsheetId: body.spreadsheetId || integrationRef.current?.spreadsheetId || '',
+            spreadsheetUrl: body.spreadsheetUrl || integrationRef.current?.spreadsheetUrl || '',
+            spreadsheetTitle: 'CareMart Shop Manager – Business Records',
+            connectionState: 'connected',
+            lastSyncAt: syncedAtIso,
+            lastSyncStatus: 'synced',
+            lastError: '',
+            syncedRecordCount: totalRowsInSync,
+          },
+          integrationLoadedRef.current ? { knownIntegration: integrationRef.current } : undefined
+        ).catch(() => undefined);
       } catch (err) {
         if (err instanceof SheetsOAuthError) {
           recordSyncFailure();
@@ -843,11 +863,15 @@ export function GoogleSheetsSyncProvider({
           resolution.summary,
           attempt + 1
         );
-        await ensureIntegrationDoc(shopId, {
-          connectionState: 'error',
-          lastSyncStatus: 'error',
-          lastError: resolution.summary,
-        }).catch(() => undefined);
+        await ensureIntegrationDoc(
+          shopId,
+          {
+            connectionState: 'error',
+            lastSyncStatus: 'error',
+            lastError: resolution.summary,
+          },
+          integrationLoadedRef.current ? { knownIntegration: integrationRef.current } : undefined
+        ).catch(() => undefined);
         setLocalError(resolution.summary);
         setLocalErrorResolution(resolution);
         recordSyncFailure();
@@ -943,13 +967,17 @@ export function GoogleSheetsSyncProvider({
       setLocalError(null);
       setLocalErrorResolution(null);
 
-      await ensureIntegrationDoc(shopId, {
-        spreadsheetId: data.spreadsheetId,
-        spreadsheetUrl: data.spreadsheetUrl || '',
-        spreadsheetTitle: data.spreadsheetTitle || 'CareMart Shop Manager – Business Records',
-        connectionState: 'connected',
-        lastError: '',
-      });
+      await ensureIntegrationDoc(
+        shopId,
+        {
+          spreadsheetId: data.spreadsheetId,
+          spreadsheetUrl: data.spreadsheetUrl || '',
+          spreadsheetTitle: data.spreadsheetTitle || 'CareMart Shop Manager – Business Records',
+          connectionState: 'connected',
+          lastError: '',
+        },
+        integrationLoadedRef.current ? { knownIntegration: integrationRef.current } : undefined
+      );
 
       await executeSync(ALL_SHEET_NAMES, {
         explicitToken: oauthToken || undefined,
@@ -972,11 +1000,15 @@ export function GoogleSheetsSyncProvider({
         if (err instanceof SheetsOAuthError) {
           setLocalError(err.resolution.summary);
           setLocalErrorResolution(err.resolution);
-          await ensureIntegrationDoc(shopId, {
-            connectionState: 'error',
-            lastSyncStatus: 'error',
-            lastError: err.resolution.summary,
-          }).catch(() => undefined);
+          await ensureIntegrationDoc(
+            shopId,
+            {
+              connectionState: 'error',
+              lastSyncStatus: 'error',
+              lastError: err.resolution.summary,
+            },
+            integrationLoadedRef.current ? { knownIntegration: integrationRef.current } : undefined
+          ).catch(() => undefined);
         }
         throw err;
       }
@@ -1010,11 +1042,15 @@ export function GoogleSheetsSyncProvider({
           if (err instanceof SheetsOAuthError) {
             setLocalError(err.resolution.summary);
             setLocalErrorResolution(err.resolution);
-            await ensureIntegrationDoc(shopId, {
-              connectionState: 'error',
-              lastSyncStatus: 'error',
-              lastError: err.resolution.summary,
-            }).catch(() => undefined);
+            await ensureIntegrationDoc(
+              shopId,
+              {
+                connectionState: 'error',
+                lastSyncStatus: 'error',
+                lastError: err.resolution.summary,
+              },
+              integrationLoadedRef.current ? { knownIntegration: integrationRef.current } : undefined
+            ).catch(() => undefined);
           }
           throw err;
         }
@@ -1104,11 +1140,16 @@ export function GoogleSheetsSyncProvider({
       setLocalErrorResolution(null);
       resetSyncFailures();
       initialEnsureTriggeredRef.current = '';
+      initialQueueDrainRef.current = '';
 
-      await ensureIntegrationDoc(shopId, {
-        connectionState: integrationRef.current?.spreadsheetId ? 'connected' : 'disconnected',
-        lastError: '',
-      }).catch(() => undefined);
+      await ensureIntegrationDoc(
+        shopId,
+        {
+          connectionState: integrationRef.current?.spreadsheetId ? 'connected' : 'disconnected',
+          lastError: '',
+        },
+        integrationLoadedRef.current ? { knownIntegration: integrationRef.current } : undefined
+      ).catch(() => undefined);
 
       return {
         serviceAccountEmail: data.serviceAccountEmail || null,
@@ -1163,17 +1204,25 @@ export function GoogleSheetsSyncProvider({
     if (!configured && !tokenRef.current) {
       setLocalError(null);
       setLocalErrorResolution(null);
-      await ensureIntegrationDoc(shopId, {
-        connectionState: 'disconnected',
-        lastError: '',
-      }).catch(() => undefined);
+      await ensureIntegrationDoc(
+        shopId,
+        {
+          connectionState: 'disconnected',
+          lastError: '',
+        },
+        integrationLoadedRef.current ? { knownIntegration: integrationRef.current } : undefined
+      ).catch(() => undefined);
     }
   }, [shopId, sessionRole]);
 
   const setAutoSyncEnabled = useCallback(
     async (enabled: boolean) => {
       if (!shopId || sessionRole !== 'owner') return;
-      await ensureIntegrationDoc(shopId, { autoSyncEnabled: enabled });
+      await ensureIntegrationDoc(
+        shopId,
+        { autoSyncEnabled: enabled },
+        integrationLoadedRef.current ? { knownIntegration: integrationRef.current } : undefined
+      );
     },
     [shopId, sessionRole]
   );
@@ -1188,11 +1237,15 @@ export function GoogleSheetsSyncProvider({
     setLocalError(resolution.summary);
     setLocalErrorResolution(resolution);
     if (shopId && sessionRole === 'owner') {
-      void ensureIntegrationDoc(shopId, {
-        connectionState: 'error',
-        lastSyncStatus: 'error',
-        lastError: resolution.summary,
-      }).catch(() => undefined);
+      void ensureIntegrationDoc(
+        shopId,
+        {
+          connectionState: 'error',
+          lastSyncStatus: 'error',
+          lastError: resolution.summary,
+        },
+        integrationLoadedRef.current ? { knownIntegration: integrationRef.current } : undefined
+      ).catch(() => undefined);
     }
   }, [shopId, sessionRole]);
 
@@ -1220,8 +1273,8 @@ export function GoogleSheetsSyncProvider({
     if (integration?.autoSyncEnabled === false) return;
 
     const alreadyInitializedSpreadsheet = Boolean(integration?.spreadsheetId);
+    const pendingQueueJobs = queueJobs.filter((j) => j.status === 'pending');
     const dueBgTasks = getDueSheetsTasks(shopId);
-    const hasPendingQueue = queueJobs.length > 0 || dueBgTasks.length > 0;
     const neverSynced = !integration?.lastSyncAt;
     const authSuffix = googleSheetsAccessToken
       ? googleSheetsAccessToken.slice(-8)
@@ -1237,10 +1290,20 @@ export function GoogleSheetsSyncProvider({
       return;
     }
 
-    if (hasPendingQueue && !syncInFlightRef.current) {
+    const drainKey = `${shopId}:${authSuffix}:${isOnline ? '1' : '0'}`;
+    const shouldDrainPendingJobs =
+      pendingQueueJobs.length > 0 && initialQueueDrainRef.current !== drainKey;
+    const shouldRunDueBgTasks = dueBgTasks.length > 0;
+
+    if ((shouldDrainPendingJobs || shouldRunDueBgTasks) && !syncInFlightRef.current && retryTimerRef.current === null) {
+      if (shouldDrainPendingJobs) {
+        initialQueueDrainRef.current = drainKey;
+      }
       const queuedTabs = Array.from(
         new Set<SheetTabName>([
-          ...queueJobs.flatMap((j) => j.targetSheets as SheetTabName[]),
+          ...(shouldDrainPendingJobs
+            ? pendingQueueJobs.flatMap((j) => j.targetSheets as SheetTabName[])
+            : []),
           ...dueBgTasks.flatMap((t) => t.targetSheets),
         ])
       );

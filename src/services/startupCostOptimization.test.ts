@@ -104,7 +104,11 @@ vi.mock('firebase/firestore', () => ({
   },
 }));
 
-import { ensureShopInitialized, resetShopInitializationCache } from './shopService';
+import {
+  ensureShopInitialized,
+  resetShopInitializationCache,
+  SHOP_INIT_CACHE_TTL_MS,
+} from './shopService';
 import { ensureUsernameStaffLookupIndexes, resetStaffLookupIndexCache } from './staffService';
 import { resetStorefrontMetaSyncCache, syncStorefrontMeta } from './websiteOrderService';
 
@@ -134,6 +138,7 @@ function makeStaff(id: string, usernameLower: string): StaffMember {
 
 describe('P0-4 startup Firestore read reduction', () => {
   beforeEach(() => {
+    vi.useRealTimers();
     localStorage.clear();
     fsMock.docs.clear();
     fsMock.resetCounts();
@@ -142,7 +147,12 @@ describe('P0-4 startup Firestore read reduction', () => {
     resetStaffLookupIndexCache();
   });
 
-  it('ensureShopInitialized verifies 5 docs once and skips reads on warm reloads', async () => {
+  it('ensureShopInitialized uses a 24-hour TTL, re-verifies after expiry, and preserves bypass flags', async () => {
+    expect(SHOP_INIT_CACHE_TTL_MS).toBe(24 * 60 * 60 * 1000);
+
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-04-01T00:00:00.000Z'));
+
     fsMock.docs.set('appState/ownerSetup', { ownerUid: UID, initialized: true });
     fsMock.docs.set(`admins/${UID}`, { uid: UID, role: 'owner' });
     fsMock.docs.set(`users/${UID}`, { uid: UID, role: 'owner' });
@@ -160,16 +170,42 @@ describe('P0-4 startup Firestore read reduction', () => {
     expect(fsMock.getDocCalls).toBe(5);
     expect(fsMock.batchCommitCalls).toBe(0);
 
-    // Warm reload -> 0 getDoc reads
+    // Warm reload just under 24 hours -> 0 getDoc reads
+    vi.advanceTimersByTime(24 * 60 * 60 * 1000 - 1000);
     fsMock.resetCounts();
     await ensureShopInitialized(fakeUser, 'proof_1', 'owner@caremart.pk');
     await ensureShopInitialized(fakeUser, 'proof_1', 'owner@caremart.pk');
     expect(fsMock.getDocCalls).toBe(0);
     expect(fsMock.setDocCalls).toBe(0);
 
-    // Explicit forceVerify bypasses cache safely
+    // Explicit forceVerify, shopName, and ownerName still bypass cache even within TTL
     await ensureShopInitialized(fakeUser, 'proof_1', 'owner@caremart.pk', { forceVerify: true });
     expect(fsMock.getDocCalls).toBe(5);
+
+    fsMock.resetCounts();
+    await ensureShopInitialized(fakeUser, 'proof_1', 'owner@caremart.pk', { shopName: 'CareMart' });
+    expect(fsMock.getDocCalls).toBe(5);
+
+    fsMock.resetCounts();
+    await ensureShopInitialized(fakeUser, 'proof_1', 'owner@caremart.pk', { ownerName: 'Owner' });
+    expect(fsMock.getDocCalls).toBe(5);
+
+    // Cache hit again before 24h from latest verification, then expires after full 24h
+    fsMock.resetCounts();
+    await ensureShopInitialized(fakeUser, 'proof_1', 'owner@caremart.pk');
+    expect(fsMock.getDocCalls).toBe(0);
+
+    vi.advanceTimersByTime(24 * 60 * 60 * 1000);
+    fsMock.resetCounts();
+    await ensureShopInitialized(fakeUser, 'proof_1', 'owner@caremart.pk');
+    expect(fsMock.getDocCalls).toBe(5);
+
+    // Freshly refreshed cache hits 0 reads again immediately afterward
+    fsMock.resetCounts();
+    await ensureShopInitialized(fakeUser, 'proof_1', 'owner@caremart.pk');
+    expect(fsMock.getDocCalls).toBe(0);
+
+    vi.useRealTimers();
   });
 
   it('syncStorefrontMeta skips getDoc on warm reloads and writes directly only on settings change', async () => {

@@ -168,25 +168,28 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     }
   };
 
-  const rejectUnauthorizedSession = async (message: string, code: string | null = null) => {
-    const currentUid = auth.currentUser?.uid;
-    clearLoginSessionMarkers(currentUid);
-    clearCachedStaffSession(currentUid);
-    usingCachedOfflineSessionRef.current = false;
-    pendingSetupMetaRef.current = null;
-    if (mountedRef.current) {
-      setSessionRole(null);
-      setShopId(null);
-      setStaffProfile(null);
-      setShopReady(false);
-      setGoogleSheetsAccessToken(null);
-      setAuthErrorResolution(null);
-      setAuthErrorCode(code);
-      setAuthError(message);
-    }
-    await fetch('/api/auth/logout', { method: 'POST' }).catch(() => undefined);
-    await signOut(auth).catch(() => undefined);
-  };
+  const rejectUnauthorizedSession = useCallback(
+    async (message: string, code: string | null = null) => {
+      const currentUid = auth.currentUser?.uid;
+      clearLoginSessionMarkers(currentUid);
+      clearCachedStaffSession(currentUid);
+      usingCachedOfflineSessionRef.current = false;
+      pendingSetupMetaRef.current = null;
+      if (mountedRef.current) {
+        setSessionRole(null);
+        setShopId(null);
+        setStaffProfile(null);
+        setShopReady(false);
+        setGoogleSheetsAccessToken(null);
+        setAuthErrorResolution(null);
+        setAuthErrorCode(code);
+        setAuthError(message);
+      }
+      await fetch('/api/auth/logout', { method: 'POST' }).catch(() => undefined);
+      await signOut(auth).catch(() => undefined);
+    },
+    []
+  );
 
   const restoreStaffFromOfflineCache = (targetUid: string): boolean => {
     const cached = loadCachedStaffSession(targetUid);
@@ -469,7 +472,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
     window.addEventListener('online', verifyOnlineSession);
     return () => window.removeEventListener('online', verifyOnlineSession);
-  }, [user, sessionRole, shopId]);
+  }, [user, sessionRole, shopId, rejectUnauthorizedSession]);
 
   // Real-time staff status & permission enforcement
   useEffect(() => {
@@ -503,7 +506,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       }
     );
     return () => unsub();
-  }, [user, sessionRole, shopId, staffProfile?.id]);
+  }, [user, sessionRole, shopId, staffProfile?.id, rejectUnauthorizedSession]);
 
   const clearAuthError = () => {
     setAuthError(null);
@@ -518,10 +521,11 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   };
 
   // Synchronous revocation listener for Added Admins (if deactivated or password reset)
+  const adminMapUid = user?.uid || null;
   useEffect(() => {
-    if (!user || sessionRole !== 'owner' || !shopId || user.uid === shopId) return;
+    if (!adminMapUid || sessionRole !== 'owner' || !shopId || adminMapUid === shopId) return;
 
-    const mapRef = doc(db, 'adminAuthMap', user.uid);
+    const mapRef = doc(db, 'adminAuthMap', adminMapUid);
     const unsubMap = onSnapshot(
       mapRef,
       (snap) => {
@@ -544,7 +548,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     return () => {
       unsubMap();
     };
-  }, [user, sessionRole, shopId, rejectUnauthorizedSession]);
+  }, [adminMapUid, sessionRole, shopId, rejectUnauthorizedSession]);
 
   const signInOwnerWithEmail = async (identifier: string, password: string) => {
     setAuthError(null);

@@ -50,7 +50,13 @@ interface PurchaseRowDraft {
 export function PurchasesPage() {
   const { user, shopId } = useAuth();
   const activeShopId = shopId || user?.uid || '';
-  const { products, suppliers, purchases, purchaseItems } = useShopData();
+  const {
+    products,
+    suppliers,
+    purchases,
+    purchaseItems,
+    inventoryBatches = [],
+  } = useShopData();
   const { showToast } = useToast();
   const todayIso = getKarachiDateIso();
 
@@ -489,7 +495,10 @@ export function PurchasesPage() {
     cancellingPurchaseIdRef.current = purchase.id;
     setCancellingPurchaseId(purchase.id);
     try {
-      await cancelPurchase(activeShopId, purchase, 'Cancelled from purchase history');
+      await cancelPurchase(activeShopId, purchase, 'Cancelled from purchase history', {
+        preloadedItems: purchaseItemsByPo.get(purchase.id),
+        knownPurchaseBatches: inventoryBatches.filter((b) => b.purchaseId === purchase.id),
+      });
       showToast({
         title: 'Purchase cancelled',
         message: `${purchase.purchaseNumber} cancelled and stock reversed.`,

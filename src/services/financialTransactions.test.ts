@@ -1,6 +1,6 @@
 // @vitest-environment node
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import type { Product, Purchase } from '../types/shop';
+import type { InventoryBatch, Product, Purchase, PurchaseItem } from '../types/shop';
 
 const state = vi.hoisted(() => ({
   docs: new Map<string, Record<string, unknown>>(),
@@ -814,5 +814,224 @@ describe('financialTransactions safety regressions', () => {
     expect(state.docs.get(`shops/${UID}/inventoryBatches/b_old`)?.status).toBe('exhausted');
     expect(state.docs.get(`shops/${UID}/inventoryBatches/b_new`)?.remainingBaseQty).toBe(4);
     expect(state.docs.get(`shops/${UID}/inventoryBatches/b_new`)?.status).toBe('active');
+  });
+
+  it('cancelPurchase chunks multi-product batch lookups with `in` queries instead of scanning per product', async () => {
+    const productCount = 12;
+    const purchase = makePurchaseDoc({
+      id: 'pur_bulk_12',
+      purchaseNumber: 'PR-260301-1012',
+      totalAmount: 1200,
+      amountPaid: 1200,
+      balanceDue: 0,
+      totalQuantity: 120,
+      itemCount: productCount,
+    });
+    state.docs.set(`shops/${UID}/purchases/pur_bulk_12`, purchase as unknown as Record<string, unknown>);
+    state.docs.set(`shops/${UID}/suppliers/sup_1`, {
+      ownerUid: UID,
+      name: 'ABC Traders',
+      totalPurchased: 1200,
+      totalPaid: 1200,
+      outstandingBalance: 0,
+    });
+
+    for (let i = 1; i <= productCount; i += 1) {
+      const pid = `prod_bulk_${i}`;
+      state.docs.set(
+        `shops/${UID}/products/${pid}`,
+        makeProductDoc({ id: pid, name: `Product ${i}`, currentStock: 15 }) as unknown as Record<string, unknown>
+      );
+      state.docs.set(`shops/${UID}/purchaseItems/pi_bulk_${i}`, {
+        ownerUid: UID,
+        purchaseId: 'pur_bulk_12',
+        productId: pid,
+        productName: `Product ${i}`,
+        quantity: 10,
+        baseQuantity: 10,
+        status: 'completed',
+      });
+      state.docs.set(`shops/${UID}/inventoryBatches/batch_bulk_${i}`, {
+        ownerUid: UID,
+        purchaseId: 'pur_bulk_12',
+        productId: pid,
+        productName: `Product ${i}`,
+        initialBaseQty: 10,
+        remainingBaseQty: 10,
+        status: 'active',
+      });
+      // Unrelated PO batch on same product must remain untouched
+      state.docs.set(`shops/${UID}/inventoryBatches/batch_other_${i}`, {
+        ownerUid: UID,
+        purchaseId: 'pur_other',
+        productId: pid,
+        productName: `Product ${i}`,
+        initialBaseQty: 5,
+        remainingBaseQty: 5,
+        status: 'active',
+      });
+    }
+
+    await cancelPurchase(UID, purchase, 'Supplier short-shipped');
+
+    const itemQueries = state.getDocsLog.filter((q) => q.path === `shops/${UID}/purchaseItems`);
+    const batchQueries = state.getDocsLog.filter((q) => q.path === `shops/${UID}/inventoryBatches`);
+    expect(itemQueries).toHaveLength(1);
+    // 12 products fit into a single chunk of 30 -> 2 queries (active + exhausted), NOT 24 queries
+    expect(batchQueries).toHaveLength(2);
+    expect(batchQueries.every((q) => q.constraints.some((c) => c.field === 'productId' && c.op === 'in'))).toBe(true);
+
+    const updatedPurchase = state.docs.get(`shops/${UID}/purchases/pur_bulk_12`) as unknown as Purchase;
+    expect(updatedPurchase.status).toBe('cancelled');
+    for (let i = 1; i <= productCount; i += 1) {
+      const prod = state.docs.get(`shops/${UID}/products/prod_bulk_${i}`) as unknown as Product;
+      expect(prod.currentStock).toBe(5); // 15 - 10 cancelled, other PO's 5 intact
+      expect(state.docs.get(`shops/${UID}/inventoryBatches/batch_bulk_${i}`)?.status).toBe('cancelled');
+      expect(state.docs.get(`shops/${UID}/inventoryBatches/batch_other_${i}`)?.status).toBe('active');
+    }
+    const auditLogs = Array.from(state.docs.entries()).filter(([k]) => k.startsWith(`shops/${UID}/auditLogs/`));
+    expect(auditLogs).toHaveLength(1);
+    expect(auditLogs[0][1].action).toBe('CANCEL_PURCHASE');
+    const movements = Array.from(state.docs.entries()).filter(([k]) => k.startsWith(`shops/${UID}/stockMovements/`));
+    expect(movements).toHaveLength(productCount);
+    expect(movements.every(([, v]) => v.movementType === 'purchase_cancel')).toBe(true);
+  });
+
+  it('cancelPurchase skips pre-queries with preloaded hints while enforcing live tx checks & duplicate-cancel protection', async () => {
+    const purchase = makePurchaseDoc({ id: 'pur_fast', itemCount: 1, totalAmount: 500, amountPaid: 200, balanceDue: 300 });
+    const preloadedItem: PurchaseItem = {
+      id: 'pi_fast_1',
+      ownerUid: UID,
+      purchaseId: 'pur_fast',
+      purchaseDate: '2026-01-01',
+      supplierId: 'sup_1',
+      productId: 'prod_fast',
+      productName: 'Fast Soap',
+      quantity: 5,
+      unitName: 'Piece',
+      unitQuantity: 5,
+      conversionFactor: 1,
+      baseQuantity: 5,
+      purchasePricePerUnit: 100,
+      lineTotal: 500,
+      status: 'completed',
+    };
+    const knownBatch: InventoryBatch = {
+      id: 'batch_fast_1',
+      ownerUid: UID,
+      productId: 'prod_fast',
+      productName: 'Fast Soap',
+      purchaseId: 'pur_fast',
+      purchaseNumber: 'PR-260101-1001',
+      supplierId: 'sup_1',
+      supplierName: 'ABC Traders',
+      purchaseDate: '2026-01-01',
+      expiryDate: '',
+      initialBaseQty: 5,
+      remainingBaseQty: 5,
+      unitCostInBase: 100,
+      status: 'active',
+    };
+
+    state.docs.set(`shops/${UID}/purchases/pur_fast`, purchase as unknown as Record<string, unknown>);
+    state.docs.set(`shops/${UID}/suppliers/sup_1`, {
+      ownerUid: UID,
+      name: 'ABC Traders',
+      totalPurchased: 500,
+      totalPaid: 200,
+      outstandingBalance: 300,
+    });
+    state.docs.set(
+      `shops/${UID}/products/prod_fast`,
+      makeProductDoc({ id: 'prod_fast', name: 'Fast Soap', currentStock: 5 }) as unknown as Record<string, unknown>
+    );
+    state.docs.set(`shops/${UID}/purchaseItems/pi_fast_1`, preloadedItem as unknown as Record<string, unknown>);
+    // Simulate concurrent partial sale that reduced live remainingBaseQty from 5 -> 4 after UI snapshot was loaded
+    state.docs.set(`shops/${UID}/inventoryBatches/batch_fast_1`, {
+      ...knownBatch,
+      remainingBaseQty: 4,
+    });
+
+    await expect(
+      cancelPurchase(UID, purchase, 'Duplicate/race check', {
+        preloadedItems: [preloadedItem],
+        knownPurchaseBatches: [knownBatch],
+      })
+    ).rejects.toThrow(/already been sold or adjusted/i);
+    // Zero getDocs queries were executed because hints covered purchaseItems + active batch IDs
+    expect(state.getDocsLog).toHaveLength(0);
+
+    // Restore untouched batch to full qty and cancel with zero getDocs queries
+    state.docs.set(`shops/${UID}/inventoryBatches/batch_fast_1`, knownBatch as unknown as Record<string, unknown>);
+    await cancelPurchase(UID, purchase, 'Confirmed cancel', {
+      preloadedItems: [preloadedItem],
+      knownPurchaseBatches: [knownBatch],
+    });
+    expect(state.getDocsLog).toHaveLength(0);
+    expect((state.docs.get(`shops/${UID}/purchases/pur_fast`) as unknown as Purchase).status).toBe('cancelled');
+    expect((state.docs.get(`shops/${UID}/products/prod_fast`) as unknown as Product).currentStock).toBe(0);
+
+    // Second concurrent click holding stale status === 'completed' must reject inside transaction
+    await expect(
+      cancelPurchase(UID, purchase, 'Double click', {
+        preloadedItems: [preloadedItem],
+        knownPurchaseBatches: [knownBatch],
+      })
+    ).rejects.toThrow(/already cancelled/i);
+  });
+
+  it('cancelPurchase falls back to Firestore when knownPurchaseBatches lacks an exhausted batch from that PO', async () => {
+    const purchase = makePurchaseDoc({ id: 'pur_exhausted', itemCount: 1 });
+    const preloadedItem: PurchaseItem = {
+      id: 'pi_ex_1',
+      ownerUid: UID,
+      purchaseId: 'pur_exhausted',
+      purchaseDate: '2026-01-01',
+      supplierId: 'sup_1',
+      productId: 'prod_ex',
+      productName: 'Sold Out Item',
+      quantity: 10,
+      unitName: 'Piece',
+      unitQuantity: 10,
+      conversionFactor: 1,
+      baseQuantity: 10,
+      purchasePricePerUnit: 100,
+      lineTotal: 1000,
+      status: 'completed',
+    };
+
+    state.docs.set(`shops/${UID}/purchases/pur_exhausted`, purchase as unknown as Record<string, unknown>);
+    state.docs.set(`shops/${UID}/suppliers/sup_1`, {
+      ownerUid: UID,
+      name: 'ABC Traders',
+      totalPurchased: 1000,
+      totalPaid: 200,
+      outstandingBalance: 800,
+    });
+    state.docs.set(
+      `shops/${UID}/products/prod_ex`,
+      makeProductDoc({ id: 'prod_ex', name: 'Sold Out Item', currentStock: 0 }) as unknown as Record<string, unknown>
+    );
+    state.docs.set(`shops/${UID}/purchaseItems/pi_ex_1`, preloadedItem as unknown as Record<string, unknown>);
+    // Active-only ShopDataContext cache does NOT contain this exhausted batch!
+    state.docs.set(`shops/${UID}/inventoryBatches/batch_ex_1`, {
+      ownerUid: UID,
+      purchaseId: 'pur_exhausted',
+      productId: 'prod_ex',
+      productName: 'Sold Out Item',
+      initialBaseQty: 10,
+      remainingBaseQty: 0,
+      status: 'exhausted',
+    });
+
+    await expect(
+      cancelPurchase(UID, purchase, 'Attempt cancel with active-only cache', {
+        preloadedItems: [preloadedItem],
+        knownPurchaseBatches: [],
+      })
+    ).rejects.toThrow(/already been sold or adjusted/i);
+    // Preloaded items avoided purchaseItems query, while missing batch triggered targeted inventoryBatches lookup
+    expect(state.getDocsLog.filter((q) => q.path === `shops/${UID}/purchaseItems`)).toHaveLength(0);
+    expect(state.getDocsLog.filter((q) => q.path === `shops/${UID}/inventoryBatches`)).toHaveLength(2);
   });
 });

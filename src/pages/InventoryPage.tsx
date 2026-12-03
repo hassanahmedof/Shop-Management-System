@@ -6,8 +6,12 @@ import { useAuth } from '../contexts/AuthContext';
 import { useShopData } from '../contexts/ShopDataContext';
 import { useToast } from '../contexts/ToastContext';
 import { computeTopActivityValues } from '../services/recordSearchService';
-import { createStockAdjustment } from '../services/shopService';
-import type { Product } from '../types/shop';
+import {
+  createStockAdjustment,
+  fetchHistoricalInventoryBatches,
+  mergeInventoryBatches,
+} from '../services/shopService';
+import type { InventoryBatch, Product } from '../types/shop';
 import {
   formatDateDDMMYYYY,
   formatNumber,
@@ -66,6 +70,12 @@ export function InventoryPage() {
   const [filterSupplierId, setFilterSupplierId] = useState('');
   const [showMobileFilters, setShowMobileFilters] = useState(false);
   const [expandedRowId, setExpandedRowId] = useState<string | null>(null);
+  const [historicalBatches, setHistoricalBatches] = useState<InventoryBatch[] | null>(null);
+  const [showHistoricalBatches, setShowHistoricalBatches] = useState(false);
+  const [loadingHistoricalBatches, setLoadingHistoricalBatches] = useState(false);
+  const [historicalBatchesError, setHistoricalBatchesError] = useState<string | null>(null);
+  const [batchRenderLimit, setBatchRenderLimit] = useState(50);
+  const [movementRenderLimit, setMovementRenderLimit] = useState(50);
 
   const productOptions = useMemo<SearchableSelectOption[]>(
     () =>
@@ -181,9 +191,16 @@ export function InventoryPage() {
     });
   }, [products, search, filterProductId, filterCat, filterBrand, filterSupplierId]);
 
+  const displayedBatchSource = useMemo(() => {
+    if (!showHistoricalBatches || !historicalBatches) {
+      return inventoryBatches;
+    }
+    return mergeInventoryBatches(inventoryBatches, historicalBatches);
+  }, [inventoryBatches, historicalBatches, showHistoricalBatches]);
+
   const filteredBatches = useMemo(() => {
     const q = search.trim().toLowerCase();
-    return inventoryBatches.filter((b) => {
+    return displayedBatchSource.filter((b) => {
       if (filterProductId && b.productId !== filterProductId) return false;
       if (filterSupplierId && b.supplierId !== filterSupplierId) return false;
       if (
@@ -194,12 +211,46 @@ export function InventoryPage() {
       }
       return true;
     });
-  }, [inventoryBatches, search, filterProductId, filterSupplierId]);
+  }, [displayedBatchSource, search, filterProductId, filterSupplierId]);
+
+  const visibleBatches = useMemo(
+    () => filteredBatches.slice(0, batchRenderLimit),
+    [filteredBatches, batchRenderLimit]
+  );
+
+  const visibleMovements = useMemo(
+    () => stockMovements.slice(0, movementRenderLimit),
+    [stockMovements, movementRenderLimit]
+  );
 
   const activeBatchesCount = useMemo(
     () => inventoryBatches.filter((b) => b.status === 'active' && b.remainingBaseQty > 0).length,
     [inventoryBatches]
   );
+
+  const handleToggleHistoricalBatches = async () => {
+    if (showHistoricalBatches) {
+      setShowHistoricalBatches(false);
+      return;
+    }
+    if (historicalBatches !== null || !activeShopId || loadingHistoricalBatches) {
+      setShowHistoricalBatches(true);
+      return;
+    }
+    setLoadingHistoricalBatches(true);
+    setHistoricalBatchesError(null);
+    try {
+      const loaded = await fetchHistoricalInventoryBatches(activeShopId);
+      setHistoricalBatches(loaded);
+      setShowHistoricalBatches(true);
+    } catch (err) {
+      setHistoricalBatchesError(
+        err instanceof Error ? err.message : 'Unable to load historical batches.'
+      );
+    } finally {
+      setLoadingHistoricalBatches(false);
+    }
+  };
 
   const alertRows = useMemo(() => {
     const list: Array<{ product: Product; label: string; severity: 'red' | 'amber' }> = [];
@@ -670,6 +721,30 @@ export function InventoryPage() {
 
         {activeTab === 'batches' && (
           <>
+            <div className="px-3.5 py-2.5 border-b border-[var(--cm-border)] bg-[var(--cm-bg-subtle)] flex flex-wrap items-center justify-between gap-2 text-xs">
+              <span className="text-[var(--cm-text-muted)]">
+                {showHistoricalBatches
+                  ? `Showing active (${activeBatchesCount}) + ${formatNumber(historicalBatches?.length || 0)} historical exhausted/cancelled batches`
+                  : `Showing ${formatNumber(filteredBatches.length)} active FIFO batches (exhausted & cancelled lots load on demand)`}
+              </span>
+              <button
+                type="button"
+                disabled={loadingHistoricalBatches}
+                onClick={() => void handleToggleHistoricalBatches()}
+                className="min-h-[32px] px-3 py-1 font-semibold text-[var(--cm-accent-text)] cm-surface border border-[var(--cm-accent-border)] hover:bg-[var(--cm-accent-soft)] disabled:opacity-50 rounded-lg cursor-pointer"
+              >
+                {loadingHistoricalBatches
+                  ? 'Loading History...'
+                  : showHistoricalBatches
+                    ? 'Hide Historical Batches'
+                    : 'Load Exhausted & Cancelled Batches'}
+              </button>
+            </div>
+            {historicalBatchesError && (
+              <div className="px-3.5 py-2 bg-[var(--cm-danger-soft)] border-b border-[var(--cm-danger-border)] text-xs text-[var(--cm-danger)]">
+                {historicalBatchesError}
+              </div>
+            )}
             {filteredBatches.length === 0 ? (
               <div className="p-6 text-center text-xs sm:text-sm text-[var(--cm-text-muted)]">
                 No FIFO inventory batches recorded yet. New purchases and opening stock create cost batches automatically.
@@ -677,7 +752,7 @@ export function InventoryPage() {
             ) : (
               <>
                 <div className="md:hidden divide-y divide-[var(--cm-border)]">
-                  {filteredBatches.map((b) => {
+                  {visibleBatches.map((b) => {
                     const statusTone =
                       b.status === 'active'
                         ? 'text-[var(--cm-success)]'
@@ -741,7 +816,7 @@ export function InventoryPage() {
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-[var(--cm-border)] text-xs sm:text-sm">
-                      {filteredBatches.map((b) => (
+                      {visibleBatches.map((b) => (
                         <tr
                           key={b.id}
                           className={`hover:bg-[var(--cm-bg-hover)] ${b.status !== 'active' ? 'opacity-60' : ''}`}
@@ -784,6 +859,30 @@ export function InventoryPage() {
                     </tbody>
                   </table>
                 </div>
+
+                {filteredBatches.length > visibleBatches.length && (
+                  <div className="px-4 py-3 border-t border-[var(--cm-border)] bg-[var(--cm-bg-subtle)] flex flex-wrap items-center justify-between gap-2 text-xs">
+                    <span className="text-[var(--cm-text-muted)] font-mono-num">
+                      Showing {formatNumber(visibleBatches.length)} of {formatNumber(filteredBatches.length)} batches
+                    </span>
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => setBatchRenderLimit((n) => n + 50)}
+                        className="min-h-[34px] px-3 py-1 font-medium text-[var(--cm-text-primary)] cm-surface border hover:bg-[var(--cm-bg-hover)] rounded-lg cursor-pointer"
+                      >
+                        Show {Math.min(50, filteredBatches.length - visibleBatches.length)} more
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setBatchRenderLimit(filteredBatches.length)}
+                        className="min-h-[34px] px-3 py-1 font-medium text-[var(--cm-accent-text)] hover:underline cursor-pointer"
+                      >
+                        Show all ({formatNumber(filteredBatches.length)})
+                      </button>
+                    </div>
+                  </div>
+                )}
               </>
             )}
           </>
@@ -894,7 +993,7 @@ export function InventoryPage() {
             ) : (
               <>
                 <div className="md:hidden divide-y divide-[var(--cm-border)]">
-                  {stockMovements.map((m) => (
+                  {visibleMovements.map((m) => (
                     <CompactExpandableRow
                       key={m.id}
                       title={m.productName}
@@ -930,7 +1029,7 @@ export function InventoryPage() {
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-[var(--cm-border)] text-xs sm:text-sm">
-                      {stockMovements.map((m) => (
+                      {visibleMovements.map((m) => (
                         <tr key={m.id} className="hover:bg-[var(--cm-bg-hover)]">
                           <td className="py-2 px-3 font-mono-num text-[var(--cm-text-secondary)] whitespace-nowrap">
                             {formatDateDDMMYYYY(m.movementDate)}
@@ -965,6 +1064,30 @@ export function InventoryPage() {
                     </tbody>
                   </table>
                 </div>
+
+                {stockMovements.length > visibleMovements.length && (
+                  <div className="px-4 py-3 border-t border-[var(--cm-border)] bg-[var(--cm-bg-subtle)] flex flex-wrap items-center justify-between gap-2 text-xs">
+                    <span className="text-[var(--cm-text-muted)] font-mono-num">
+                      Showing {formatNumber(visibleMovements.length)} of {formatNumber(stockMovements.length)} movements
+                    </span>
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => setMovementRenderLimit((n) => n + 50)}
+                        className="min-h-[34px] px-3 py-1 font-medium text-[var(--cm-text-primary)] cm-surface border hover:bg-[var(--cm-bg-hover)] rounded-lg cursor-pointer"
+                      >
+                        Show {Math.min(50, stockMovements.length - visibleMovements.length)} more
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setMovementRenderLimit(stockMovements.length)}
+                        className="min-h-[34px] px-3 py-1 font-medium text-[var(--cm-accent-text)] hover:underline cursor-pointer"
+                      >
+                        Show all ({formatNumber(stockMovements.length)})
+                      </button>
+                    </div>
+                  </div>
+                )}
               </>
             )}
           </>

@@ -1,7 +1,9 @@
 import { getApp, getApps, initializeApp } from 'firebase/app';
 import { getAuth, GoogleAuthProvider } from 'firebase/auth';
 import {
+  disableNetwork,
   doc,
+  enableNetwork,
   getDocFromServer,
   getFirestore,
   initializeFirestore,
@@ -77,6 +79,39 @@ function resolveFirebaseConfig(): FirebaseWebConfig {
   };
 }
 
+const FIRESTORE_OFFLINE_GUARD_KEY = '__caremartFirestoreOfflineConsoleGuard';
+const FIRESTORE_NETWORK_LIFECYCLE_KEY = '__caremartFirestoreNetworkLifecycle';
+
+export function isTransientFirestoreOfflineNotice(args: unknown[]): boolean {
+  const text = args
+    .map((arg) => (typeof arg === 'string' ? arg : arg instanceof Error ? arg.message : ''))
+    .filter(Boolean)
+    .join(' ');
+  return (
+    text.includes('@firebase/firestore') &&
+    text.includes('Could not reach Cloud Firestore backend') &&
+    text.includes('The client will operate in offline mode until it is able to successfully connect to the backend')
+  );
+}
+
+export function installFirestoreTransientOfflineNoticeGuard(): void {
+  if (typeof window === 'undefined' || typeof console === 'undefined') return;
+  const g = globalThis as Record<string, unknown>;
+  if (g[FIRESTORE_OFFLINE_GUARD_KEY]) return;
+  g[FIRESTORE_OFFLINE_GUARD_KEY] = true;
+
+  const originalError = console.error.bind(console);
+  console.error = (...args: unknown[]) => {
+    if (isTransientFirestoreOfflineNotice(args)) {
+      console.warn(...args);
+      return;
+    }
+    originalError(...args);
+  };
+}
+
+installFirestoreTransientOfflineNoticeGuard();
+
 const firebaseConfig = resolveFirebaseConfig();
 
 const app = getApps().some((a) => a.name === '[DEFAULT]') ? getApp() : initializeApp(firebaseConfig);
@@ -109,6 +144,43 @@ function initDb() {
 
 export const db = initDb();
 export const auth = getAuth(app);
+
+function setupFirestoreNetworkLifecycle(): void {
+  if (typeof window === 'undefined' || typeof navigator === 'undefined') return;
+  if (typeof disableNetwork !== 'function' || typeof enableNetwork !== 'function') return;
+
+  const g = globalThis as Record<string, unknown>;
+  if (g[FIRESTORE_NETWORK_LIFECYCLE_KEY]) return;
+  g[FIRESTORE_NETWORK_LIFECYCLE_KEY] = true;
+
+  let disabledByBrowserOffline = false;
+
+  const syncOffline = () => {
+    disabledByBrowserOffline = true;
+    void Promise.resolve(disableNetwork(db)).catch(() => undefined);
+  };
+
+  const syncOnline = () => {
+    disabledByBrowserOffline = false;
+    void Promise.resolve(enableNetwork(db)).catch(() => undefined);
+  };
+
+  if (navigator.onLine === false) {
+    syncOffline();
+  }
+
+  window.addEventListener('offline', syncOffline);
+  window.addEventListener('online', syncOnline);
+  if (typeof document !== 'undefined') {
+    document.addEventListener('visibilitychange', () => {
+      if (document.visibilityState === 'visible' && navigator.onLine !== false && disabledByBrowserOffline) {
+        syncOnline();
+      }
+    });
+  }
+}
+
+setupFirestoreNetworkLifecycle();
 
 // Primary Owner sign-in provider: keep standard identity scopes ONLY so accounts in
 // Google's Advanced Protection Program are not blocked at login by sensitive Workspace scopes.

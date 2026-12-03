@@ -63,10 +63,9 @@ service cloud.firestore {
         && get(/databases/$(database)/documents/admins/$(uid)).data.email == request.auth.token.email.lower();
     }
 
+    // Caller (isOwner) must verify isOwnerAuthUser() && isNotStaffAccount(request.auth.uid)
     function isAddedAdminOf(shopId) {
-      return isOwnerAuthUser()
-        && isNotStaffAccount(request.auth.uid)
-        && exists(/databases/$(database)/documents/adminAuthMap/$(request.auth.uid))
+      return exists(/databases/$(database)/documents/adminAuthMap/$(request.auth.uid))
         && get(/databases/$(database)/documents/adminAuthMap/$(request.auth.uid)).data.shopId == shopId
         && get(/databases/$(database)/documents/adminAuthMap/$(request.auth.uid)).data.isActive == true
         && exists(/databases/$(database)/documents/shops/$(shopId)/adminMembers/$(
@@ -996,8 +995,8 @@ service cloud.firestore {
       allow get: if stateId == 'ownerSetup';
       allow list: if false;
       allow create: if isOwnerAuthUser()
-        && isNotStaffAccount(request.auth.uid)
         && stateId == 'ownerSetup'
+        && isNotStaffAccount(request.auth.uid)
         && !exists(/databases/$(database)/documents/appState/ownerSetup)
         && isValidOwnerSetupState(incoming())
         && incoming().createdAt == request.time;
@@ -1014,10 +1013,10 @@ service cloud.firestore {
         && (resource == null || existing().email == request.auth.token.email.lower());
       allow list: if false;
       allow create: if isOwnerAuthUser()
-        && isNotStaffAccount(request.auth.uid)
-        && isOwnerSetupAuthorizedFor(request.auth.uid)
         && isValidId(adminUid)
         && adminUid == request.auth.uid
+        && isNotStaffAccount(request.auth.uid)
+        && isOwnerSetupAuthorizedFor(request.auth.uid)
         && isValidAdminRecord(incoming())
         && incoming().ownerProof == hashing.sha256(request.auth.uid + ':' + request.auth.token.email.lower() + ':' + gateSecret()).toHexString().lower()
         && incoming().createdAt == request.time
@@ -1030,24 +1029,24 @@ service cloud.firestore {
     // ------------------------------------------------------------------
     match /users/{userId} {
       allow get: if isOwnerAuthUser()
-        && isNotStaffAccount(request.auth.uid)
         && isValidId(userId)
         && userId == request.auth.uid
+        && isNotStaffAccount(request.auth.uid)
         && (isAuthorizedAdminDoc(request.auth.uid) || exists(/databases/$(database)/documents/adminAuthMap/$(request.auth.uid)));
       allow list: if false;
       allow create: if isOwnerAuthUser()
-        && isNotStaffAccount(request.auth.uid)
         && isValidId(userId)
         && userId == request.auth.uid
+        && isNotStaffAccount(request.auth.uid)
         && (isAuthorizedAdminDoc(request.auth.uid) || exists(/databases/$(database)/documents/adminAuthMap/$(request.auth.uid)))
         && isValidUserProfile(incoming())
         && incoming().role in ['owner', 'admin']
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time;
       allow update: if isOwnerAuthUser()
-        && isNotStaffAccount(request.auth.uid)
         && isValidId(userId)
         && userId == request.auth.uid
+        && isNotStaffAccount(request.auth.uid)
         && (isAuthorizedAdminDoc(request.auth.uid) || exists(/databases/$(database)/documents/adminAuthMap/$(request.auth.uid)))
         && isValidUserProfile(incoming())
         && incoming().uid == existing().uid
@@ -1134,8 +1133,8 @@ service cloud.firestore {
 
     match /staffAuthMap/{authUid} {
       allow get: if isValidId(authUid) && (
-        (resource != null && isOwner(existing().shopId)) ||
-        (isStaffPasswordUser() && request.auth.uid == authUid)
+        (isStaffPasswordUser() && request.auth.uid == authUid) ||
+        (resource != null && isOwner(existing().shopId))
       );
       allow list: if false;
       allow create: if isValidId(authUid)
@@ -1178,7 +1177,7 @@ service cloud.firestore {
 
       // Added Admin Members (Managed by existing Shop Owner / Admins)
       match /adminMembers/{adminMemberId} {
-        allow get: if isValidId(adminMemberId) && isOwner(shopId) && (resource == null || (shopExists(shopId) && existing().ownerUid == shopId));
+        allow get: if isValidId(adminMemberId) && isOwner(shopId) && (resource == null || existing().ownerUid == shopId);
         allow list: if isOwner(shopId) && existing().ownerUid == shopId;
         allow create: if isOwner(shopId)
           && isValidId(adminMemberId)
@@ -1194,18 +1193,17 @@ service cloud.firestore {
           && incoming().shopId == existing().shopId
           && incoming().createdAt == existing().createdAt
           && incoming().updatedAt == request.time
-          && shopExists(shopId)
           && incoming().diff(existing()).affectedKeys().hasOnly([
             'name', 'phone', 'authUid', 'loginVersion', 'isActive', 'updatedAt'
           ]);
-        allow delete: if isOwner(shopId) && isValidId(adminMemberId) && shopExists(shopId) && existing().ownerUid == shopId;
+        allow delete: if isOwner(shopId) && isValidId(adminMemberId) && existing().ownerUid == shopId;
       }
 
       // Staff Accounts (Owner/Admins manage; active staff can read ONLY their own staff record)
       match /staff/{staffId} {
         allow get: if isValidId(staffId) && (
-          (isOwner(shopId) && (resource == null || (shopExists(shopId) && existing().ownerUid == shopId))) ||
-          (isActiveStaffOf(shopId) && existing().authUid == request.auth.uid && existing().isActive == true)
+          (isOwner(shopId) && (resource == null || existing().ownerUid == shopId)) ||
+          (resource != null && isActiveStaffOf(shopId) && existing().authUid == request.auth.uid && existing().isActive == true)
         );
         allow list: if isOwner(shopId) && existing().ownerUid == shopId;
         allow create: if isOwner(shopId)
@@ -1222,11 +1220,10 @@ service cloud.firestore {
           && incoming().shopId == existing().shopId
           && incoming().createdAt == existing().createdAt
           && incoming().updatedAt == request.time
-          && shopExists(shopId)
           && incoming().diff(existing()).affectedKeys().hasOnly([
             'name', 'phone', 'authUid', 'loginVersion', 'isActive', 'permissions', 'updatedAt'
           ]);
-        allow delete: if isOwner(shopId) && isValidId(staffId) && shopExists(shopId) && existing().ownerUid == shopId;
+        allow delete: if isOwner(shopId) && isValidId(staffId) && existing().ownerUid == shopId;
       }
 
       // Sanitized Staff Product Catalog (No purchase prices or profit margins)
@@ -1259,7 +1256,7 @@ service cloud.firestore {
               && incoming().currentStock >= 0
             )
           );
-        allow delete: if isOwner(shopId) && isValidId(productId) && shopExists(shopId) && existing().ownerUid == shopId;
+        allow delete: if isOwner(shopId) && isValidId(productId) && existing().ownerUid == shopId;
       }
 
       // Staff Sales Ledger (Staff can create & read ONLY their own; never edit or delete; no cost/profit fields)
@@ -1295,7 +1292,7 @@ service cloud.firestore {
       }
 
       match /settings/{settingId} {
-        allow get: if isOwner(shopId) && isValidId(settingId) && (resource == null || (shopExists(shopId) && existing().ownerUid == shopId));
+        allow get: if isOwner(shopId) && isValidId(settingId) && (resource == null || existing().ownerUid == shopId);
         allow list: if isOwner(shopId) && existing().ownerUid == shopId;
         allow create: if isOwner(shopId)
           && isValidId(settingId)
@@ -1309,7 +1306,6 @@ service cloud.firestore {
           && incoming().ownerUid == existing().ownerUid
           && incoming().createdAt == existing().createdAt
           && incoming().updatedAt == request.time
-          && shopExists(shopId)
           && (
             incoming().diff(existing()).affectedKeys().hasOnly([
               'shopName', 'ownerName', 'phone', 'address',
@@ -1321,7 +1317,7 @@ service cloud.firestore {
       }
 
       match /categories/{categoryId} {
-        allow get: if isOwner(shopId) && isValidId(categoryId) && (resource == null || (shopExists(shopId) && existing().ownerUid == shopId));
+        allow get: if isOwner(shopId) && isValidId(categoryId) && (resource == null || existing().ownerUid == shopId);
         allow list: if isOwner(shopId) && existing().ownerUid == shopId;
         allow create: if isOwner(shopId)
           && isValidId(categoryId)
@@ -1335,13 +1331,12 @@ service cloud.firestore {
           && incoming().ownerUid == existing().ownerUid
           && incoming().createdAt == existing().createdAt
           && incoming().updatedAt == request.time
-          && shopExists(shopId)
           && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'description', 'updatedAt']);
-        allow delete: if isOwner(shopId) && isValidId(categoryId) && shopExists(shopId) && existing().ownerUid == shopId;
+        allow delete: if isOwner(shopId) && isValidId(categoryId) && existing().ownerUid == shopId;
       }
 
       match /brands/{brandId} {
-        allow get: if isOwner(shopId) && isValidId(brandId) && (resource == null || (shopExists(shopId) && existing().ownerUid == shopId));
+        allow get: if isOwner(shopId) && isValidId(brandId) && (resource == null || existing().ownerUid == shopId);
         allow list: if isOwner(shopId) && existing().ownerUid == shopId;
         allow create: if isOwner(shopId)
           && isValidId(brandId)
@@ -1355,13 +1350,12 @@ service cloud.firestore {
           && incoming().ownerUid == existing().ownerUid
           && incoming().createdAt == existing().createdAt
           && incoming().updatedAt == request.time
-          && shopExists(shopId)
           && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'categoryIds', 'isActive', 'updatedAt']);
-        allow delete: if isOwner(shopId) && isValidId(brandId) && shopExists(shopId) && existing().ownerUid == shopId;
+        allow delete: if isOwner(shopId) && isValidId(brandId) && existing().ownerUid == shopId;
       }
 
       match /suppliers/{supplierId} {
-        allow get: if isOwner(shopId) && isValidId(supplierId) && (resource == null || (shopExists(shopId) && existing().ownerUid == shopId));
+        allow get: if isOwner(shopId) && isValidId(supplierId) && (resource == null || existing().ownerUid == shopId);
         allow list: if isOwner(shopId) && existing().ownerUid == shopId;
         allow create: if isOwner(shopId)
           && isValidId(supplierId)
@@ -1375,16 +1369,15 @@ service cloud.firestore {
           && incoming().ownerUid == existing().ownerUid
           && incoming().createdAt == existing().createdAt
           && incoming().updatedAt == request.time
-          && shopExists(shopId)
           && (
             incoming().diff(existing()).affectedKeys().hasOnly(['name', 'phone', 'address', 'email', 'notes', 'updatedAt']) ||
             incoming().diff(existing()).affectedKeys().hasOnly(['totalPurchased', 'totalPaid', 'outstandingBalance', 'updatedAt'])
           );
-        allow delete: if isOwner(shopId) && isValidId(supplierId) && shopExists(shopId) && existing().ownerUid == shopId;
+        allow delete: if isOwner(shopId) && isValidId(supplierId) && existing().ownerUid == shopId;
       }
 
       match /products/{productId} {
-        allow get: if isOwner(shopId) && isValidId(productId) && (resource == null || (shopExists(shopId) && existing().ownerUid == shopId));
+        allow get: if isOwner(shopId) && isValidId(productId) && (resource == null || existing().ownerUid == shopId);
         allow list: if isOwner(shopId) && existing().ownerUid == shopId;
         allow create: if isOwner(shopId)
           && isValidId(productId)
@@ -1399,7 +1392,6 @@ service cloud.firestore {
           && incoming().ownerUid == existing().ownerUid
           && incoming().createdAt == existing().createdAt
           && incoming().updatedAt == request.time
-          && shopExists(shopId)
           && (
             incoming().diff(existing()).affectedKeys().hasOnly([
               'name', 'categoryId', 'categoryName', 'brandId', 'brandName',
@@ -1423,11 +1415,11 @@ service cloud.firestore {
               'currentStock', 'isActive', 'updatedAt'
             ])
           );
-        allow delete: if isOwner(shopId) && isValidId(productId) && shopExists(shopId) && existing().ownerUid == shopId;
+        allow delete: if isOwner(shopId) && isValidId(productId) && existing().ownerUid == shopId;
       }
 
       match /sales/{saleId} {
-        allow get: if isOwner(shopId) && isValidId(saleId) && (resource == null || (shopExists(shopId) && existing().ownerUid == shopId));
+        allow get: if isOwner(shopId) && isValidId(saleId) && (resource == null || existing().ownerUid == shopId);
         allow list: if isOwner(shopId) && existing().ownerUid == shopId;
         allow create: if isOwner(shopId)
           && isValidId(saleId)
@@ -1444,7 +1436,6 @@ service cloud.firestore {
           && incoming().saleNumber == existing().saleNumber
           && incoming().createdAt == existing().createdAt
           && incoming().updatedAt == request.time
-          && shopExists(shopId)
           && (
             (incoming().status == 'completed' && incoming().diff(existing()).affectedKeys().hasOnly([
               'saleDate', 'paymentMethod', 'totalAmount', 'totalCost', 'totalProfit',
@@ -1458,7 +1449,7 @@ service cloud.firestore {
       }
 
       match /saleItems/{saleItemId} {
-        allow get: if isOwner(shopId) && isValidId(saleItemId) && (resource == null || (shopExists(shopId) && existing().ownerUid == shopId));
+        allow get: if isOwner(shopId) && isValidId(saleItemId) && (resource == null || existing().ownerUid == shopId);
         allow list: if isOwner(shopId) && existing().ownerUid == shopId;
         allow create: if isOwner(shopId)
           && isValidId(saleItemId)
@@ -1475,7 +1466,6 @@ service cloud.firestore {
           && incoming().saleId == existing().saleId
           && incoming().createdAt == existing().createdAt
           && incoming().updatedAt == request.time
-          && shopExists(shopId)
           && (
             (incoming().status == 'completed' && incoming().diff(existing()).affectedKeys().hasOnly([
               'saleDate', 'quantity', 'unitName', 'unitQuantity', 'conversionFactor', 'baseQuantity',
@@ -1486,11 +1476,11 @@ service cloud.firestore {
               'status', 'updatedAt'
             ]))
           );
-        allow delete: if isOwner(shopId) && isValidId(saleItemId) && shopExists(shopId) && existing().ownerUid == shopId;
+        allow delete: if isOwner(shopId) && isValidId(saleItemId) && existing().ownerUid == shopId;
       }
 
       match /purchases/{purchaseId} {
-        allow get: if isOwner(shopId) && isValidId(purchaseId) && (resource == null || (shopExists(shopId) && existing().ownerUid == shopId));
+        allow get: if isOwner(shopId) && isValidId(purchaseId) && (resource == null || existing().ownerUid == shopId);
         allow list: if isOwner(shopId) && existing().ownerUid == shopId;
         allow create: if isOwner(shopId)
           && isValidId(purchaseId)
@@ -1507,7 +1497,6 @@ service cloud.firestore {
           && incoming().purchaseNumber == existing().purchaseNumber
           && incoming().createdAt == existing().createdAt
           && incoming().updatedAt == request.time
-          && shopExists(shopId)
           && (
             (incoming().status == 'completed' && incoming().diff(existing()).affectedKeys().hasOnly([
               'amountPaid', 'balanceDue', 'paymentMethod', 'notes', 'updatedAt'
@@ -1520,7 +1509,7 @@ service cloud.firestore {
       }
 
       match /purchaseItems/{purchaseItemId} {
-        allow get: if isOwner(shopId) && isValidId(purchaseItemId) && (resource == null || (shopExists(shopId) && existing().ownerUid == shopId));
+        allow get: if isOwner(shopId) && isValidId(purchaseItemId) && (resource == null || existing().ownerUid == shopId);
         allow list: if isOwner(shopId) && existing().ownerUid == shopId;
         allow create: if isOwner(shopId)
           && isValidId(purchaseItemId)
@@ -1537,14 +1526,13 @@ service cloud.firestore {
           && incoming().purchaseId == existing().purchaseId
           && incoming().createdAt == existing().createdAt
           && incoming().updatedAt == request.time
-          && shopExists(shopId)
           && incoming().status == 'cancelled'
           && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']);
         allow delete: if false;
       }
 
       match /expenseCategories/{expenseCategoryId} {
-        allow get: if isOwner(shopId) && isValidId(expenseCategoryId) && (resource == null || (shopExists(shopId) && existing().ownerUid == shopId));
+        allow get: if isOwner(shopId) && isValidId(expenseCategoryId) && (resource == null || existing().ownerUid == shopId);
         allow list: if isOwner(shopId) && existing().ownerUid == shopId;
         allow create: if isOwner(shopId)
           && isValidId(expenseCategoryId)
@@ -1558,13 +1546,12 @@ service cloud.firestore {
           && incoming().ownerUid == existing().ownerUid
           && incoming().createdAt == existing().createdAt
           && incoming().updatedAt == request.time
-          && shopExists(shopId)
           && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'updatedAt']);
-        allow delete: if isOwner(shopId) && isValidId(expenseCategoryId) && shopExists(shopId) && existing().ownerUid == shopId && existing().isDefault == false;
+        allow delete: if isOwner(shopId) && isValidId(expenseCategoryId) && existing().ownerUid == shopId && existing().isDefault == false;
       }
 
       match /expenses/{expenseId} {
-        allow get: if isOwner(shopId) && isValidId(expenseId) && (resource == null || (shopExists(shopId) && existing().ownerUid == shopId));
+        allow get: if isOwner(shopId) && isValidId(expenseId) && (resource == null || existing().ownerUid == shopId);
         allow list: if isOwner(shopId) && existing().ownerUid == shopId;
         allow create: if isOwner(shopId)
           && isValidId(expenseId)
@@ -1578,16 +1565,15 @@ service cloud.firestore {
           && incoming().ownerUid == existing().ownerUid
           && incoming().createdAt == existing().createdAt
           && incoming().updatedAt == request.time
-          && shopExists(shopId)
           && incoming().diff(existing()).affectedKeys().hasOnly([
             'title', 'categoryId', 'categoryName', 'amount', 'expenseDate',
             'paymentMethod', 'notes', 'updatedAt'
           ]);
-        allow delete: if isOwner(shopId) && isValidId(expenseId) && shopExists(shopId) && existing().ownerUid == shopId;
+        allow delete: if isOwner(shopId) && isValidId(expenseId) && existing().ownerUid == shopId;
       }
 
       match /stockMovements/{movementId} {
-        allow get: if isOwner(shopId) && isValidId(movementId) && (resource == null || (shopExists(shopId) && existing().ownerUid == shopId));
+        allow get: if isOwner(shopId) && isValidId(movementId) && (resource == null || existing().ownerUid == shopId);
         allow list: if isOwner(shopId) && existing().ownerUid == shopId;
         allow create: if isOwner(shopId)
           && isValidId(movementId)
@@ -1598,7 +1584,7 @@ service cloud.firestore {
       }
 
       match /stockAdjustments/{adjustmentId} {
-        allow get: if isOwner(shopId) && isValidId(adjustmentId) && (resource == null || (shopExists(shopId) && existing().ownerUid == shopId));
+        allow get: if isOwner(shopId) && isValidId(adjustmentId) && (resource == null || existing().ownerUid == shopId);
         allow list: if isOwner(shopId) && existing().ownerUid == shopId;
         allow create: if isOwner(shopId)
           && isValidId(adjustmentId)
@@ -1609,7 +1595,7 @@ service cloud.firestore {
       }
 
       match /inventoryBatches/{batchId} {
-        allow get: if isOwner(shopId) && isValidId(batchId) && (resource == null || (shopExists(shopId) && existing().ownerUid == shopId));
+        allow get: if isOwner(shopId) && isValidId(batchId) && (resource == null || existing().ownerUid == shopId);
         allow list: if isOwner(shopId) && existing().ownerUid == shopId;
         allow create: if isOwner(shopId)
           && isValidId(batchId)
@@ -1629,7 +1615,6 @@ service cloud.firestore {
           && incoming().unitCostInBase == existing().unitCostInBase
           && incoming().createdAt == existing().createdAt
           && incoming().updatedAt == request.time
-          && shopExists(shopId)
           && incoming().diff(existing()).affectedKeys().hasOnly([
             'remainingBaseQty', 'status', 'updatedAt'
           ]);
@@ -1637,7 +1622,7 @@ service cloud.firestore {
       }
 
       match /auditLogs/{logId} {
-        allow get: if isOwner(shopId) && isValidId(logId) && (resource == null || (shopExists(shopId) && existing().ownerUid == shopId));
+        allow get: if isOwner(shopId) && isValidId(logId) && (resource == null || existing().ownerUid == shopId);
         allow list: if isOwner(shopId) && existing().ownerUid == shopId;
         allow create: if isValidId(logId)
           && isValidAuditLog(incoming(), shopId)
@@ -1646,10 +1631,10 @@ service cloud.firestore {
           && (
             isOwner(shopId) ||
             (
-              isActiveStaffOf(shopId)
-              && incoming().action == 'STAFF_LOGIN'
+              incoming().action == 'STAFF_LOGIN'
               && incoming().entityType == 'staff'
               && isValidId(incoming().entityId)
+              && isActiveStaffOf(shopId)
               && incoming().entityId == get(/databases/$(database)/documents/staffAuthMap/$(request.auth.uid)).data.staffId
               && get(/databases/$(database)/documents/shops/$(shopId)/staff/$(incoming().entityId)).data.isActive == true
               && get(/databases/$(database)/documents/shops/$(shopId)/staff/$(incoming().entityId)).data.authUid == request.auth.uid
@@ -1659,7 +1644,7 @@ service cloud.firestore {
       }
 
       match /backups/{backupId} {
-        allow get: if isOwner(shopId) && isValidId(backupId) && (resource == null || (shopExists(shopId) && existing().ownerUid == shopId));
+        allow get: if isOwner(shopId) && isValidId(backupId) && (resource == null || existing().ownerUid == shopId);
         allow list: if isOwner(shopId) && existing().ownerUid == shopId;
         allow create: if isOwner(shopId)
           && isValidId(backupId)
@@ -1670,7 +1655,7 @@ service cloud.firestore {
       }
 
       match /integrations/{integrationId} {
-        allow get: if isOwner(shopId) && isValidId(integrationId) && (resource == null || (shopExists(shopId) && existing().ownerUid == shopId));
+        allow get: if isOwner(shopId) && isValidId(integrationId) && (resource == null || existing().ownerUid == shopId);
         allow list: if isOwner(shopId) && existing().ownerUid == shopId;
         allow create: if isOwner(shopId)
           && isValidId(integrationId)
@@ -1685,7 +1670,6 @@ service cloud.firestore {
           && incoming().ownerUid == existing().ownerUid
           && incoming().createdAt == existing().createdAt
           && incoming().updatedAt == request.time
-          && shopExists(shopId)
           && incoming().diff(existing()).affectedKeys().hasOnly([
             'spreadsheetId', 'spreadsheetUrl', 'spreadsheetTitle',
             'autoSyncEnabled', 'connectionState', 'lastSyncAt', 'lastSyncStatus',
@@ -1695,7 +1679,7 @@ service cloud.firestore {
       }
 
       match /sheetsSyncQueue/{jobId} {
-        allow get: if isOwner(shopId) && isValidId(jobId) && (resource == null || (shopExists(shopId) && existing().ownerUid == shopId));
+        allow get: if isOwner(shopId) && isValidId(jobId) && (resource == null || existing().ownerUid == shopId);
         allow list: if isOwner(shopId) && existing().ownerUid == shopId;
         allow create: if isOwner(shopId)
           && isValidId(jobId)
@@ -1710,15 +1694,14 @@ service cloud.firestore {
           && incoming().ownerUid == existing().ownerUid
           && incoming().createdAt == existing().createdAt
           && incoming().updatedAt == request.time
-          && shopExists(shopId)
           && incoming().diff(existing()).affectedKeys().hasOnly([
             'targetSheets', 'recordCount', 'status', 'retryCount', 'lastError', 'summary', 'updatedAt'
           ]);
-        allow delete: if isOwner(shopId) && isValidId(jobId) && shopExists(shopId) && existing().ownerUid == shopId;
+        allow delete: if isOwner(shopId) && isValidId(jobId) && existing().ownerUid == shopId;
       }
 
       match /productTemplates/{templateId} {
-        allow get: if isOwner(shopId) && isValidId(templateId) && (resource == null || (shopExists(shopId) && existing().ownerUid == shopId));
+        allow get: if isOwner(shopId) && isValidId(templateId) && (resource == null || existing().ownerUid == shopId);
         allow list: if isOwner(shopId) && existing().ownerUid == shopId;
         allow create: if isOwner(shopId)
           && isValidId(templateId)
@@ -1732,7 +1715,6 @@ service cloud.firestore {
           && incoming().ownerUid == existing().ownerUid
           && incoming().createdAt == existing().createdAt
           && incoming().updatedAt == request.time
-          && shopExists(shopId)
           && incoming().diff(existing()).affectedKeys().hasOnly([
             'name', 'categoryId', 'categoryName', 'brandId', 'brandName',
             'variant', 'originType', 'baseUnit', 'defaultPurchaseUnit', 'defaultSaleUnit',
@@ -1742,15 +1724,15 @@ service cloud.firestore {
             'isReturnable', 'returnableUnitName', 'searchKeywords',
             'isActive', 'isCustom', 'updatedAt'
           ]);
-        allow delete: if isOwner(shopId) && isValidId(templateId) && shopExists(shopId) && existing().ownerUid == shopId;
+        allow delete: if isOwner(shopId) && isValidId(templateId) && existing().ownerUid == shopId;
       }
 
       match /upsellCache/{cacheId} {
         allow get: if isValidId(cacheId)
           && cacheId == 'cooccurrence_v2'
           && (
-            (isOwner(shopId) && (resource == null || (shopExists(shopId) && existing().ownerUid == shopId))) ||
-            (staffCanAddSales(shopId) && shopExists(shopId) && (resource == null || existing().ownerUid == shopId))
+            (isOwner(shopId) && (resource == null || existing().ownerUid == shopId)) ||
+            (staffCanAddSales(shopId) && (resource == null || existing().ownerUid == shopId))
           );
         allow list: if false;
         allow create: if isOwner(shopId)
@@ -1768,12 +1750,11 @@ service cloud.firestore {
           && incoming().ownerUid == existing().ownerUid
           && incoming().createdAt == existing().createdAt
           && incoming().updatedAt == request.time
-          && shopExists(shopId)
           && incoming().diff(existing()).affectedKeys().hasOnly([
             'version', 'revision', 'totalCompletedSales',
             'saleCountsByProduct', 'pairCounts', 'processedSaleIds', 'updatedAt'
           ]);
-        allow delete: if isOwner(shopId) && isValidId(cacheId) && cacheId == 'cooccurrence_v2' && shopExists(shopId) && existing().ownerUid == shopId;
+        allow delete: if isOwner(shopId) && isValidId(cacheId) && cacheId == 'cooccurrence_v2' && existing().ownerUid == shopId;
       }
 
       // Public Storefront Metadata (Document ID: 'meta', Public get-only, Owner write)
@@ -1790,7 +1771,6 @@ service cloud.firestore {
           && isValidStorefrontMeta(incoming(), shopId)
           && incoming().ownerUid == existing().ownerUid
           && incoming().updatedAt == request.time
-          && shopExists(shopId)
           && incoming().diff(existing()).affectedKeys().hasOnly([
             'shopName', 'phone', 'address', 'currency', 'updatedAt'
           ]);
@@ -1806,13 +1786,11 @@ service cloud.firestore {
           && isValidStorefrontCatalogItem(incoming(), shopId, productId)
           && incoming().updatedAt == request.time
           && shopExists(shopId);
-        allow update: if isValidId(shopId)
-          && isValidId(productId)
+        allow update: if isValidId(productId)
           && isValidStorefrontCatalogItem(incoming(), shopId, productId)
           && incoming().ownerUid == existing().ownerUid
           && incoming().productId == existing().productId
           && incoming().updatedAt == request.time
-          && shopExists(shopId)
           && (
             (
               isOwner(shopId) && (
@@ -1830,15 +1808,15 @@ service cloud.firestore {
               && incoming().currentStock >= 0
             )
           );
-        allow delete: if isOwner(shopId) && isValidId(productId) && shopExists(shopId) && existing().ownerUid == shopId;
+        allow delete: if isOwner(shopId) && isValidId(productId) && existing().ownerUid == shopId;
       }
 
       // Customer COD Website Orders (Public create-only headers; zero public read/update/delete)
       // Each line item is stored and individually validated in subcollection /websiteOrders/{orderId}/items/{itemId}.
       match /websiteOrders/{orderId} {
         allow get: if isValidId(orderId) && (
-          (isOwner(shopId) && (resource == null || (shopExists(shopId) && existing().ownerUid == shopId))) ||
-          (staffCanAddSales(shopId) && shopExists(shopId) && (resource == null || existing().ownerUid == shopId))
+          (isOwner(shopId) && (resource == null || existing().ownerUid == shopId)) ||
+          (staffCanAddSales(shopId) && (resource == null || existing().ownerUid == shopId))
         );
         allow list: if (isOwner(shopId) && existing().ownerUid == shopId)
           || (staffCanAddSales(shopId) && existing().ownerUid == shopId);
@@ -1868,7 +1846,6 @@ service cloud.firestore {
           && incoming().totalAmount == existing().totalAmount
           && incoming().createdAt == existing().createdAt
           && incoming().updatedAt == request.time
-          && shopExists(shopId)
           && (
             (
               isOwner(shopId)
@@ -1909,8 +1886,8 @@ service cloud.firestore {
 
         match /items/{itemId} {
           allow get: if isValidId(itemId) && (
-            (isOwner(shopId) && (resource == null || (shopExists(shopId) && existing().ownerUid == shopId))) ||
-            (staffCanAddSales(shopId) && shopExists(shopId) && (resource == null || existing().ownerUid == shopId))
+            (isOwner(shopId) && (resource == null || existing().ownerUid == shopId)) ||
+            (staffCanAddSales(shopId) && (resource == null || existing().ownerUid == shopId))
           );
           allow list: if (isOwner(shopId) && existing().ownerUid == shopId)
             || (staffCanAddSales(shopId) && existing().ownerUid == shopId);

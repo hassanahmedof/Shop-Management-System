@@ -15,7 +15,8 @@ vi.mock('../lib/firebase', () => ({
   },
 }));
 
-import type { Brand, Category, Product, ProductTemplate, StaffCatalogItem, StaffMember } from '../types/shop';
+import type { Brand, Category, Product, ProductTemplate, StaffCatalogItem, StaffMember, StockAdjustment } from '../types/shop';
+import { mapStockAdjustmentsRows } from './googleSheetsMapper';
 import {
   evaluateLowInventoryStateTransitions,
   seedLowInventoryBaseline,
@@ -333,4 +334,30 @@ describe('Group 1 scalability optimizations', () => {
     const ep2 = evaluateLowInventoryStateTransitions('shop_scale_1', updatedLowAgain);
     expect(ep2).toEqual([{ productId: 'prod_42', episodeSeq: 2 }]);
   });
+
+  it('merges live 100-item stockAdjustments with full historical export (>100 rows) without duplicates for Google Sheets', () => {
+    const fullHistory: StockAdjustment[] = Array.from({ length: 150 }, (_, idx) => ({
+      id: `adj_${String(idx + 1).padStart(3, '0')}`,
+      ownerUid: 'shop_scale_1',
+      productId: `prod_${(idx % 10) + 1}`,
+      productName: `Product ${(idx % 10) + 1}`,
+      adjustmentType: idx % 2 === 0 ? 'reduce' : 'add',
+      quantity: 2,
+      previousStock: 20,
+      newStock: idx % 2 === 0 ? 18 : 22,
+      reason: 'Audit count',
+      notes: `Batch ${idx + 1}`,
+      adjustmentDate: `2026-11-${String((idx % 28) + 1).padStart(2, '0')}`,
+    }));
+
+    const liveWindow = fullHistory.slice(0, STOCK_ADJUSTMENTS_LIVE_LIMIT);
+    const mergedForExport = mergeByIdKeepingPrimary(liveWindow, fullHistory);
+    expect(mergedForExport).toHaveLength(150);
+
+    const rows = mapStockAdjustmentsRows(mergedForExport);
+    expect(rows).toHaveLength(150);
+    const uniqueIds = new Set(rows.map((r) => String(r[0])));
+    expect(uniqueIds.size).toBe(150);
+  });
 });
+

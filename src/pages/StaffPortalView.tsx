@@ -129,11 +129,20 @@ export function StaffPortalView({ activeSection, onNavigate }: StaffPortalViewPr
     totalCount: number | null;
     totalAmount: number | null;
   }>({ totalCount: null, totalAmount: null });
+  const prevRemoteHeadRef = useRef<string | null>(null);
+
+  const refreshRemoteCompletedSummary = useCallback(() => {
+    if (!shopId || !user?.uid) return;
+    void fetchStaffCompletedSalesSummary(shopId, user.uid).then((summary) => {
+      setRemoteCompletedSummary(summary);
+    });
+  }, [shopId, user?.uid]);
 
   useEffect(() => {
     setOlderStaffSales([]);
     setOlderSalesCursor(null);
     setOlderSalesHasMore(null);
+    prevRemoteHeadRef.current = null;
     setRemoteCompletedSummary({ totalCount: null, totalAmount: null });
     if (!shopId || !user?.uid) return;
     let active = true;
@@ -144,6 +153,25 @@ export function StaffPortalView({ activeSection, onNavigate }: StaffPortalViewPr
       active = false;
     };
   }, [shopId, user?.uid]);
+
+  const headRemoteSaleId = useMemo(
+    () => mergedStaffSales.find((s) => !s.isOfflinePending)?.id ?? null,
+    [mergedStaffSales]
+  );
+
+  useEffect(() => {
+    if (!headRemoteSaleId) return;
+    if (prevRemoteHeadRef.current === null) {
+      prevRemoteHeadRef.current = headRemoteSaleId;
+      return;
+    }
+    if (prevRemoteHeadRef.current !== headRemoteSaleId) {
+      prevRemoteHeadRef.current = headRemoteSaleId;
+      if (staffSalesHasMore) {
+        refreshRemoteCompletedSummary();
+      }
+    }
+  }, [headRemoteSaleId, staffSalesHasMore, refreshRemoteCompletedSummary]);
 
   // Stock Search
   const [stockSearch, setStockSearch] = useState('');
@@ -714,6 +742,7 @@ export function StaffPortalView({ activeSection, onNavigate }: StaffPortalViewPr
         recordPerfMetric('sales_save', 'staff_checkout_commit', stopSave(), {
           lines: items.length,
         });
+        refreshRemoteCompletedSummary();
         resetForNextCustomer('Sale recorded and stock updated.');
       } catch (onlineErr) {
         if (isNetworkOrOfflineError(onlineErr)) {

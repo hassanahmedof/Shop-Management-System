@@ -1,17 +1,22 @@
+import type { QueryDocumentSnapshot } from 'firebase/firestore';
 import { AlertTriangle, ArrowDown, ArrowUp, Filter, Layers, Plus, Search, X } from 'lucide-react';
-import { useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { CompactExpandableRow } from '../components/CompactSection';
 import { SearchableSelect, type SearchableSelectOption } from '../components/SearchableSelect';
 import { useAuth } from '../contexts/AuthContext';
 import { useShopData } from '../contexts/ShopDataContext';
 import { useToast } from '../contexts/ToastContext';
+import {
+  fetchStockAdjustmentsPage,
+  mergeByIdKeepingPrimary,
+} from '../services/historyPaginationService';
 import { computeTopActivityValues } from '../services/recordSearchService';
 import {
   createStockAdjustment,
   fetchHistoricalInventoryBatches,
   mergeInventoryBatches,
 } from '../services/stockAdjustmentService';
-import type { InventoryBatch, Product } from '../types/shop';
+import type { InventoryBatch, Product, StockAdjustment } from '../types/shop';
 import {
   formatDateDDMMYYYY,
   formatNumber,
@@ -53,6 +58,8 @@ export function InventoryPage() {
     suppliers,
     stockMovements,
     stockAdjustments,
+    stockAdjustmentsHasMore,
+    stockAdjustmentsLastDoc,
     inventoryBatches,
     settings,
   } = useShopData();
@@ -76,6 +83,16 @@ export function InventoryPage() {
   const [historicalBatchesError, setHistoricalBatchesError] = useState<string | null>(null);
   const [batchRenderLimit, setBatchRenderLimit] = useState(50);
   const [movementRenderLimit, setMovementRenderLimit] = useState(50);
+  const [olderDamageAdjustments, setOlderDamageAdjustments] = useState<StockAdjustment[]>([]);
+  const [olderDamageCursor, setOlderDamageCursor] = useState<QueryDocumentSnapshot | null>(null);
+  const [olderDamageHasMore, setOlderDamageHasMore] = useState<boolean | null>(null);
+  const [loadingOlderDamage, setLoadingOlderDamage] = useState(false);
+
+  useEffect(() => {
+    setOlderDamageAdjustments([]);
+    setOlderDamageCursor(null);
+    setOlderDamageHasMore(null);
+  }, [activeShopId]);
 
   const productOptions = useMemo<SearchableSelectOption[]>(
     () =>
@@ -271,12 +288,43 @@ export function InventoryPage() {
     return list;
   }, [filteredProducts, todayIso, alertDays]);
 
+  const mergedDamageAdjustments = useMemo(
+    () => mergeByIdKeepingPrimary(stockAdjustments, olderDamageAdjustments),
+    [stockAdjustments, olderDamageAdjustments]
+  );
+
+  const canLoadMoreDamageAdjustments = olderDamageHasMore ?? Boolean(stockAdjustmentsHasMore);
+
+  const handleLoadOlderDamageAdjustments = async () => {
+    if (!activeShopId || loadingOlderDamage || !canLoadMoreDamageAdjustments) return;
+    setLoadingOlderDamage(true);
+    try {
+      const oldest = mergedDamageAdjustments[mergedDamageAdjustments.length - 1];
+      const page = await fetchStockAdjustmentsPage(activeShopId, {
+        pageSize: 50,
+        afterDoc: olderDamageCursor ?? stockAdjustmentsLastDoc ?? null,
+        afterValue: oldest?.createdAt,
+      });
+      setOlderDamageAdjustments((prev) => mergeByIdKeepingPrimary(prev, page.items));
+      setOlderDamageCursor(page.lastDoc);
+      setOlderDamageHasMore(page.hasMore);
+    } catch (err) {
+      showToast({
+        title: 'Load Failed',
+        message: err instanceof Error ? err.message : 'Unable to load older stock adjustments.',
+        tone: 'error',
+      });
+    } finally {
+      setLoadingOlderDamage(false);
+    }
+  };
+
   const damagedAndExpiredAdjustments = useMemo(
     () =>
-      stockAdjustments.filter(
+      mergedDamageAdjustments.filter(
         (a) => a.adjustmentType === 'damaged' || a.adjustmentType === 'expired'
       ),
-    [stockAdjustments]
+    [mergedDamageAdjustments]
   );
 
   const openQuickAdjust = (product: Product, mode: 'add' | 'reduce') => {
@@ -1162,6 +1210,22 @@ export function InventoryPage() {
                   </table>
                 </div>
               </>
+            )}
+            {canLoadMoreDamageAdjustments && (
+              <div className="px-4 py-3 border-t border-[var(--cm-border)] bg-[var(--cm-bg-subtle)] flex flex-wrap items-center justify-between gap-2 text-xs">
+                <span className="text-[var(--cm-text-muted)] font-mono-num">
+                  Showing {formatNumber(damagedAndExpiredAdjustments.length)} damaged/expired from{' '}
+                  {formatNumber(mergedDamageAdjustments.length)} loaded adjustments
+                </span>
+                <button
+                  type="button"
+                  disabled={loadingOlderDamage}
+                  onClick={() => void handleLoadOlderDamageAdjustments()}
+                  className="min-h-[34px] px-3 py-1 font-semibold text-[var(--cm-accent-text)] cm-surface border border-[var(--cm-border)] hover:bg-[var(--cm-bg-hover)] disabled:opacity-50 rounded-lg cursor-pointer"
+                >
+                  {loadingOlderDamage ? 'Loading...' : 'Load Older Adjustment History'}
+                </button>
+              </div>
             )}
           </>
         )}

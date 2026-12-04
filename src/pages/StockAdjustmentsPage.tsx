@@ -1,16 +1,22 @@
+import type { QueryDocumentSnapshot } from 'firebase/firestore';
 import { ClipboardCheck, Search } from 'lucide-react';
-import { useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { CompactExpandableRow, CompactSection } from '../components/CompactSection';
 import { SearchableSelect, type SearchableSelectOption } from '../components/SearchableSelect';
 import { useAuth } from '../contexts/AuthContext';
 import { useShopData } from '../contexts/ShopDataContext';
 import { useToast } from '../contexts/ToastContext';
 import {
+  fetchStockAdjustmentsCount,
+  fetchStockAdjustmentsPage,
+  mergeByIdKeepingPrimary,
+} from '../services/historyPaginationService';
+import {
   computeTopActivityValues,
   queryOwnerCollectionSlice,
 } from '../services/recordSearchService';
 import { createStockAdjustment } from '../services/stockAdjustmentService';
-import type { AdjustmentType, Product } from '../types/shop';
+import type { AdjustmentType, Product, StockAdjustment } from '../types/shop';
 import { formatDateDDMMYYYY, formatNumber, getKarachiDateIso } from '../utils/formatters';
 import {
   formatStockBreakdown,
@@ -59,7 +65,13 @@ function getAdjustableUnits(product: Product | null): AdjustableUnitOption[] {
 export function StockAdjustmentsPage() {
   const { user, shopId } = useAuth();
   const activeShopId = shopId || user?.uid || '';
-  const { products, stockAdjustments, saleItems } = useShopData();
+  const {
+    products,
+    stockAdjustments,
+    stockAdjustmentsHasMore,
+    stockAdjustmentsLastDoc,
+    saleItems,
+  } = useShopData();
   const { showToast } = useToast();
   const todayIso = getKarachiDateIso();
 
@@ -80,6 +92,57 @@ export function StockAdjustmentsPage() {
   const [search, setSearch] = useState('');
   const [filterType, setFilterType] = useState<'' | AdjustmentType>('');
   const [expandedAdjId, setExpandedAdjId] = useState<string | null>(null);
+
+  const [olderAdjustments, setOlderAdjustments] = useState<StockAdjustment[]>([]);
+  const [olderCursor, setOlderCursor] = useState<QueryDocumentSnapshot | null>(null);
+  const [olderHasMore, setOlderHasMore] = useState<boolean | null>(null);
+  const [loadingOlder, setLoadingOlder] = useState(false);
+  const [totalAdjustmentsCount, setTotalAdjustmentsCount] = useState<number | null>(null);
+
+  useEffect(() => {
+    setOlderAdjustments([]);
+    setOlderCursor(null);
+    setOlderHasMore(null);
+    setTotalAdjustmentsCount(null);
+    if (!activeShopId) return;
+    let active = true;
+    void fetchStockAdjustmentsCount(activeShopId).then((cnt) => {
+      if (active && cnt !== null) setTotalAdjustmentsCount(cnt);
+    });
+    return () => {
+      active = false;
+    };
+  }, [activeShopId]);
+
+  const combinedAdjustments = useMemo(
+    () => mergeByIdKeepingPrimary(stockAdjustments, olderAdjustments),
+    [stockAdjustments, olderAdjustments]
+  );
+  const canLoadMoreAdjustments = olderHasMore ?? Boolean(stockAdjustmentsHasMore);
+
+  const handleLoadOlderAdjustments = async () => {
+    if (!activeShopId || loadingOlder || !canLoadMoreAdjustments) return;
+    setLoadingOlder(true);
+    try {
+      const oldest = combinedAdjustments[combinedAdjustments.length - 1];
+      const page = await fetchStockAdjustmentsPage(activeShopId, {
+        pageSize: 50,
+        afterDoc: olderCursor ?? stockAdjustmentsLastDoc ?? null,
+        afterValue: oldest?.createdAt,
+      });
+      setOlderAdjustments((prev) => mergeByIdKeepingPrimary(prev, page.items));
+      setOlderCursor(page.lastDoc);
+      setOlderHasMore(page.hasMore);
+    } catch (err) {
+      showToast({
+        title: 'Load Failed',
+        message: err instanceof Error ? err.message : 'Unable to load older stock adjustments.',
+        tone: 'error',
+      });
+    } finally {
+      setLoadingOlder(false);
+    }
+  };
 
   const [dbFallbackProducts, setDbFallbackProducts] = useState<Product[] | null>(null);
   const activeProducts = products.length > 0 ? products : dbFallbackProducts || [];
@@ -228,12 +291,12 @@ export function StockAdjustmentsPage() {
 
   const filteredAdjustments = useMemo(() => {
     const q = search.trim().toLowerCase();
-    return stockAdjustments.filter((a) => {
+    return combinedAdjustments.filter((a) => {
       if (filterType && a.adjustmentType !== filterType) return false;
       if (q && !`${a.productName} ${a.reason} ${a.notes}`.toLowerCase().includes(q)) return false;
       return true;
     });
-  }, [stockAdjustments, search, filterType]);
+  }, [combinedAdjustments, search, filterType]);
 
   const selectedStockBreakdown = selectedProduct
     ? formatStockBreakdown(selectedProduct.currentStock, selectedProduct)
@@ -441,7 +504,11 @@ export function StockAdjustmentsPage() {
       {/* Adjustment History Table */}
       <CompactSection
         title="Adjustment History"
-        summary={`${formatNumber(filteredAdjustments.length)} records`}
+        summary={
+          !search.trim() && !filterType && totalAdjustmentsCount !== null
+            ? `${formatNumber(filteredAdjustments.length)} of ${formatNumber(totalAdjustmentsCount)} records`
+            : `${formatNumber(filteredAdjustments.length)} records`
+        }
         collapsible={true}
         defaultOpen={true}
       >
@@ -563,12 +630,32 @@ export function StockAdjustmentsPage() {
                       </tr>
                     );
                   })}
-                </tbody>
-              </table>
-            </div>
-          </>
-        )}
-      </CompactSection>
+                  </tbody>
+                </table>
+              </div>
+
+              {canLoadMoreAdjustments && (
+                <div className="px-4 py-3 border-t border-[var(--cm-border)] bg-[var(--cm-bg-subtle)] flex flex-wrap items-center justify-between gap-2 text-xs">
+                  <span className="text-[var(--cm-text-muted)] font-mono-num">
+                    Showing {formatNumber(combinedAdjustments.length)}
+                    {totalAdjustmentsCount !== null
+                      ? ` of ${formatNumber(totalAdjustmentsCount)}`
+                      : ''}{' '}
+                    adjustments
+                  </span>
+                  <button
+                    type="button"
+                    disabled={loadingOlder}
+                    onClick={() => void handleLoadOlderAdjustments()}
+                    className="min-h-[34px] px-3 py-1 font-semibold text-[var(--cm-accent-text)] cm-surface border border-[var(--cm-border)] hover:bg-[var(--cm-bg-hover)] disabled:opacity-50 rounded-lg cursor-pointer"
+                  >
+                    {loadingOlder ? 'Loading...' : 'Load Older Adjustments'}
+                  </button>
+                </div>
+              )}
+            </>
+          )}
+        </CompactSection>
     </div>
   );
 }

@@ -1,3 +1,4 @@
+import type { QueryDocumentSnapshot } from 'firebase/firestore';
 import type { ReactNode } from 'react';
 import {
   createContext,
@@ -33,6 +34,8 @@ interface OfflineSyncContextValue {
   clearSyncNotice: () => void;
   effectiveCatalog: StaffCatalogItem[];
   mergedStaffSales: DisplayStaffSale[];
+  staffSalesHasMore: boolean;
+  staffSalesLastDoc: QueryDocumentSnapshot | null;
   queueOfflineSale: (
     catalogMap: Map<string, StaffCatalogItem>,
     input: {
@@ -57,7 +60,7 @@ const OfflineSyncContext = createContext<OfflineSyncContextValue | null>(null);
 
 export function OfflineSyncProvider({ children }: { children: ReactNode }) {
   const { user, sessionRole, shopId, staffProfile } = useAuth();
-  const { staffCatalog, staffSales } = useShopData();
+  const { staffCatalog, staffSales, staffSalesHasMore, staffSalesLastDoc } = useShopData();
 
   const [isOnline, setIsOnline] = useState<boolean>(() =>
     typeof navigator !== 'undefined' ? navigator.onLine : true
@@ -306,6 +309,8 @@ export function OfflineSyncProvider({ children }: { children: ReactNode }) {
       clearSyncNotice,
       effectiveCatalog,
       mergedStaffSales,
+      staffSalesHasMore: Boolean(staffSalesHasMore),
+      staffSalesLastDoc: staffSalesLastDoc ?? null,
       queueOfflineSale,
       syncNow,
       retryQueuedSale,
@@ -322,6 +327,8 @@ export function OfflineSyncProvider({ children }: { children: ReactNode }) {
       clearSyncNotice,
       effectiveCatalog,
       mergedStaffSales,
+      staffSalesHasMore,
+      staffSalesLastDoc,
       queueOfflineSale,
       syncNow,
       retryQueuedSale,

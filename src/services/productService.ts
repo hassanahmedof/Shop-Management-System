@@ -13,8 +13,6 @@ import type {
   OriginType,
   Product,
   ProductPackagingUnit,
-  PurchaseItem,
-  SaleItem,
 } from '../types/shop';
 import {
   calcProfitMarginPct,
@@ -345,20 +343,28 @@ export async function deleteProduct(
       );
     }
 
-    if (options?.hasHistoricalTransactions === undefined) {
-      const [saleItemSnap, purchaseItemSnap] = await Promise.all([
-        getDocs(query(shopCol(uid, 'saleItems'), where('ownerUid', '==', uid))),
-        getDocs(query(shopCol(uid, 'purchaseItems'), where('ownerUid', '==', uid))),
-      ]);
-      const hasSales = saleItemSnap.docs.some((d) => (d.data() as SaleItem).productId === product.id);
-      const hasPurchases = purchaseItemSnap.docs.some(
-        (d) => (d.data() as PurchaseItem).productId === product.id
+    const [saleItemSnap, purchaseItemSnap] = await Promise.all([
+      getDocs(
+        query(
+          shopCol(uid, 'saleItems'),
+          where('ownerUid', '==', uid),
+          where('productId', '==', product.id),
+          limit(1)
+        )
+      ),
+      getDocs(
+        query(
+          shopCol(uid, 'purchaseItems'),
+          where('ownerUid', '==', uid),
+          where('productId', '==', product.id),
+          limit(1)
+        )
+      ),
+    ]);
+    if (!saleItemSnap.empty || !purchaseItemSnap.empty) {
+      throw new Error(
+        `Cannot delete "${displayName}" because it appears in historical sales or purchases. Edit the product and set it Inactive (Archive) instead.`
       );
-      if (hasSales || hasPurchases) {
-        throw new Error(
-          `Cannot delete "${displayName}" because it appears in historical sales or purchases. Edit the product and set it Inactive (Archive) instead.`
-        );
-      }
     }
 
     const batch = writeBatch(db);

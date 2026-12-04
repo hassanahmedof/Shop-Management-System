@@ -1117,7 +1117,11 @@ export function ProductsPage({ onOpenCatalogSettings }: ProductsPageProps = {}) 
     deletingProductIdRef.current = p.id;
     setDeletingProductId(p.id);
     try {
-      await deleteProduct(activeShopId, p, { hasHistoricalTransactions });
+      await deleteProduct(
+        activeShopId,
+        p,
+        hasHistoricalTransactions ? { hasHistoricalTransactions: true } : undefined
+      );
       showToast({ title: 'Product deleted', message: p.name, tone: 'info' });
     } catch (err) {
       showToast({

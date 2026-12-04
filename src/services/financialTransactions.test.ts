@@ -454,6 +454,10 @@ describe('financialTransactions safety regressions', () => {
       productId: 'p_hist',
     });
     await expect(deleteProduct(UID, historical)).rejects.toThrow(/historical sales or purchases/i);
+    // Passing false must NEVER skip the Firestore verification query
+    await expect(
+      deleteProduct(UID, historical, { hasHistoricalTransactions: false })
+    ).rejects.toThrow(/historical sales or purchases/i);
 
     const unused = makeProductDoc({ id: 'p_unused', currentStock: 0 });
     state.docs.set(`shops/${UID}/products/p_unused`, unused as unknown as Record<string, unknown>);
@@ -482,6 +486,10 @@ describe('financialTransactions safety regressions', () => {
     });
     state.docs.set(`shops/${UID}/products/p_ref`, { ownerUid: UID, supplierId: 'sup_linked' });
     await expect(deleteSupplier(UID, 'sup_linked')).rejects.toThrow(/existing products or purchases/i);
+    // Passing false must NEVER skip the Firestore verification query
+    await expect(
+      deleteSupplier(UID, 'sup_linked', { hasLinkedRecords: false })
+    ).rejects.toThrow(/existing products or purchases/i);
 
     state.docs.set(`shops/${UID}/suppliers/sup_clean`, {
       ownerUid: UID,

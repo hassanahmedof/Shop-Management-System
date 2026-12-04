@@ -22,6 +22,10 @@ import {
   subscribeSheetsQueue,
 } from '../services/backgroundTaskQueue';
 import { buildSheetSyncPayload, type ShopSnapshotData } from '../services/googleSheetsMapper';
+import {
+  fetchAllStockAdjustmentsForExport,
+  mergeByIdKeepingPrimary,
+} from '../services/historyPaginationService';
 import { isNetworkOrOfflineError } from '../services/offlineSyncService';
 import {
   deleteSyncJob,
@@ -328,6 +332,9 @@ export function GoogleSheetsSyncProvider({
     brands: shopData.brands,
     staffMembers: shopData.staffMembers,
   };
+
+  const stockAdjustmentsHasMoreRef = useRef(Boolean(shopData.stockAdjustmentsHasMore));
+  stockAdjustmentsHasMoreRef.current = Boolean(shopData.stockAdjustmentsHasMore);
 
   const integrationRef = useRef<GoogleSheetsIntegration | null>(null);
   integrationRef.current = integration;
@@ -675,7 +682,18 @@ export function GoogleSheetsSyncProvider({
 
       try {
         const idToken = await currentUser.getIdToken();
-        const snapshot = latestDataRef.current;
+        let snapshot = latestDataRef.current;
+        if (tabsToSync.includes('Stock Adjustments') && stockAdjustmentsHasMoreRef.current) {
+          try {
+            const fullAdjustments = await fetchAllStockAdjustmentsForExport(shopId);
+            snapshot = {
+              ...snapshot,
+              stockAdjustments: mergeByIdKeepingPrimary(snapshot.stockAdjustments, fullAdjustments),
+            };
+          } catch {
+            // Fall back cleanly to loaded window if offline or unavailable
+          }
+        }
         const sheetsPayload = buildSheetSyncPayload(snapshot, tabsToSync);
         const totalRowsInSync = Object.values(sheetsPayload).reduce(
           (sum, rows) => sum + (rows?.length ?? 0),
@@ -1250,8 +1268,20 @@ export function GoogleSheetsSyncProvider({
   }, [shopId, sessionRole]);
 
   const exportWorkbook = useCallback(async () => {
-    return exportAllTabsWorkbook(latestDataRef.current);
-  }, []);
+    let snapshot = latestDataRef.current;
+    if (shopId && stockAdjustmentsHasMoreRef.current) {
+      try {
+        const fullAdjustments = await fetchAllStockAdjustmentsForExport(shopId);
+        snapshot = {
+          ...snapshot,
+          stockAdjustments: mergeByIdKeepingPrimary(snapshot.stockAdjustments, fullAdjustments),
+        };
+      } catch {
+        // Fall back to loaded window if offline or unavailable
+      }
+    }
+    return exportAllTabsWorkbook(snapshot);
+  }, [shopId]);
 
   // Automatic initial spreadsheet creation & sync right after Owner signs in (Service Account or OAuth)
   useEffect(() => {

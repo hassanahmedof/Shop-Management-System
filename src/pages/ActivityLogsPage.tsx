@@ -1,7 +1,16 @@
+import type { QueryDocumentSnapshot } from 'firebase/firestore';
 import { Activity, RotateCcw, Search } from 'lucide-react';
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { CompactExpandableRow } from '../components/CompactSection';
+import { useAuth } from '../contexts/AuthContext';
 import { useShopData } from '../contexts/ShopDataContext';
+import {
+  fetchAuditLogsByDate,
+  fetchAuditLogsCount,
+  fetchAuditLogsPage,
+  mergeByIdKeepingPrimary,
+} from '../services/historyPaginationService';
+import type { AuditLog } from '../types/shop';
 import {
   type ActivityCategory,
   formatAuditTimestamp,
@@ -22,22 +31,120 @@ const CATEGORY_TABS: Array<{ id: ActivityCategory; label: string }> = [
 
 const PAGE_BATCH = 50;
 
+function createdAtMs(val: AuditLog['createdAt'] | undefined): number {
+  if (!val) return 0;
+  if (typeof (val as { toMillis?: () => number }).toMillis === 'function') {
+    return (val as { toMillis: () => number }).toMillis();
+  }
+  const sec = Number((val as { seconds?: number }).seconds) || 0;
+  const nano = Number((val as { nanoseconds?: number }).nanoseconds) || 0;
+  return sec * 1000 + Math.floor(nano / 1_000_000);
+}
+
 export function ActivityLogsPage() {
-  const { auditLogs, loading } = useShopData();
+  const { user, shopId } = useAuth();
+  const activeShopId = shopId || user?.uid || '';
+  const { auditLogs, auditLogsHasMore, auditLogsLastDoc, loading } = useShopData();
   const [categoryFilter, setCategoryFilter] = useState<ActivityCategory>('all');
   const [searchQuery, setSearchQuery] = useState('');
   const [dateFilter, setDateFilter] = useState('');
   const [visibleLimit, setVisibleLimit] = useState(PAGE_BATCH);
   const [expandedLogId, setExpandedLogId] = useState<string | null>(null);
 
+  const [olderLogs, setOlderLogs] = useState<AuditLog[]>([]);
+  const [olderCursor, setOlderCursor] = useState<QueryDocumentSnapshot | null>(null);
+  const [olderHasMore, setOlderHasMore] = useState<boolean | null>(null);
+  const [loadingOlder, setLoadingOlder] = useState(false);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [serverTotalCount, setServerTotalCount] = useState<number | null>(null);
+  const [dateQueriedLogs, setDateQueriedLogs] = useState<AuditLog[]>([]);
+  const [loadingDateLogs, setLoadingDateLogs] = useState(false);
+
+  useEffect(() => {
+    setOlderLogs([]);
+    setOlderCursor(null);
+    setOlderHasMore(null);
+    setLoadError(null);
+    setServerTotalCount(null);
+    setDateQueriedLogs([]);
+    if (!activeShopId) return;
+    let active = true;
+    void fetchAuditLogsCount(activeShopId).then((cnt) => {
+      if (active && cnt !== null) setServerTotalCount(cnt);
+    });
+    return () => {
+      active = false;
+    };
+  }, [activeShopId]);
+
+  useEffect(() => {
+    if (!activeShopId || !dateFilter) {
+      setDateQueriedLogs([]);
+      setLoadingDateLogs(false);
+      return;
+    }
+    let active = true;
+    setLoadingDateLogs(true);
+    void fetchAuditLogsByDate(activeShopId, dateFilter)
+      .then((rows) => {
+        if (active) setDateQueriedLogs(rows);
+      })
+      .catch(() => {
+        if (active) setDateQueriedLogs([]);
+      })
+      .finally(() => {
+        if (active) setLoadingDateLogs(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [activeShopId, dateFilter]);
+
+  const combinedLogs = useMemo(() => {
+    let merged = mergeByIdKeepingPrimary(auditLogs, olderLogs);
+    if (dateFilter && dateQueriedLogs.length > 0) {
+      merged = mergeByIdKeepingPrimary(merged, dateQueriedLogs);
+    }
+    return [...merged].sort((a, b) => createdAtMs(b.createdAt) - createdAtMs(a.createdAt));
+  }, [auditLogs, olderLogs, dateFilter, dateQueriedLogs]);
+
+  const paginatedTimelineLogs = useMemo(
+    () => mergeByIdKeepingPrimary(auditLogs, olderLogs),
+    [auditLogs, olderLogs]
+  );
+
+  const canLoadMoreRemote = olderHasMore ?? Boolean(auditLogsHasMore);
+
+  const handleLoadOlderLogs = async () => {
+    if (!activeShopId || loadingOlder || !canLoadMoreRemote) return;
+    setLoadingOlder(true);
+    setLoadError(null);
+    try {
+      const oldestLoaded = paginatedTimelineLogs[paginatedTimelineLogs.length - 1];
+      const page = await fetchAuditLogsPage(activeShopId, {
+        pageSize: PAGE_BATCH,
+        afterDoc: olderCursor ?? auditLogsLastDoc ?? null,
+        afterValue: oldestLoaded?.createdAt,
+      });
+      setOlderLogs((prev) => mergeByIdKeepingPrimary(prev, page.items));
+      setOlderCursor(page.lastDoc);
+      setOlderHasMore(page.hasMore);
+      setVisibleLimit((prev) => prev + page.items.length);
+    } catch (err) {
+      setLoadError(err instanceof Error ? err.message : 'Unable to load older activity logs.');
+    } finally {
+      setLoadingOlder(false);
+    }
+  };
+
   const enrichedLogs = useMemo(
     () =>
-      auditLogs.map((log) => ({
+      combinedLogs.map((log) => ({
         log,
         meta: getActivityActionMeta(log),
         dateIso: getAuditLogKarachiDateIso(log.createdAt),
       })),
-    [auditLogs]
+    [combinedLogs]
   );
 
   const counts = useMemo(() => {
@@ -50,12 +157,12 @@ export function ActivityLogsPage() {
       else if (item.meta.category === 'staff') staffLogins += 1;
     }
     return {
-      total: enrichedLogs.length,
+      total: serverTotalCount !== null ? Math.max(serverTotalCount, enrichedLogs.length) : enrichedLogs.length,
       salesEdits,
       inventory,
       staffLogins,
     };
-  }, [enrichedLogs]);
+  }, [enrichedLogs, serverTotalCount]);
 
   const filteredLogs = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
@@ -141,7 +248,8 @@ export function ActivityLogsPage() {
               </div>
             </div>
             <div className="text-xs text-[var(--cm-text-muted)] font-mono-num tabular-nums whitespace-nowrap">
-              {formatNumber(visibleLogs.length)} / {formatNumber(filteredLogs.length)} events
+              Showing {formatNumber(visibleLogs.length)} of{' '}
+              {formatNumber(hasFilters ? filteredLogs.length : counts.total)} events
             </div>
           </div>
 
@@ -201,31 +309,53 @@ export function ActivityLogsPage() {
               </div>
             </div>
           </div>
+
+          {loadError && (
+            <div className="p-2.5 rounded-lg bg-[var(--cm-danger-soft)] border border-[var(--cm-danger-border)] text-xs text-[var(--cm-danger)]">
+              {loadError}
+            </div>
+          )}
         </div>
 
-        {filteredLogs.length === 0 ? (
+        {loadingDateLogs ? (
+          <div className="p-6 text-center text-xs sm:text-sm text-[var(--cm-text-muted)]">
+            Loading events for {formatDateDDMMYYYY(dateFilter)}...
+          </div>
+        ) : filteredLogs.length === 0 ? (
           <div className="p-6 text-center space-y-2">
             <p className="text-sm font-medium text-[var(--cm-text-secondary)]">
-              {auditLogs.length === 0
+              {combinedLogs.length === 0
                 ? 'No user actions have been recorded yet.'
                 : 'No activity logs match your current filters.'}
             </p>
             <p className="text-xs text-[var(--cm-text-muted)]">
-              {auditLogs.length === 0
+              {combinedLogs.length === 0
                 ? 'Sales edits, inventory adjustments, purchases, expenses, and staff logins will appear here chronologically.'
                 : dateFilter
                 ? `No events logged on ${formatDateDDMMYYYY(dateFilter)} for the selected filter.`
                 : 'Try adjusting your search query or switching to All Activity.'}
             </p>
-            {hasFilters && (
-              <button
-                type="button"
-                onClick={handleResetFilters}
-                className="mt-2 px-3 py-1.5 text-xs font-semibold text-[var(--cm-accent-text)] border border-[var(--cm-accent-border)] hover:bg-[var(--cm-accent-soft)] rounded-lg cursor-pointer"
-              >
-                Clear Filters
-              </button>
-            )}
+            <div className="flex flex-wrap items-center justify-center gap-2 pt-1">
+              {hasFilters && (
+                <button
+                  type="button"
+                  onClick={handleResetFilters}
+                  className="px-3 py-1.5 text-xs font-semibold text-[var(--cm-accent-text)] border border-[var(--cm-accent-border)] hover:bg-[var(--cm-accent-soft)] rounded-lg cursor-pointer"
+                >
+                  Clear Filters
+                </button>
+              )}
+              {canLoadMoreRemote && !dateFilter && (
+                <button
+                  type="button"
+                  disabled={loadingOlder}
+                  onClick={() => void handleLoadOlderLogs()}
+                  className="px-3 py-1.5 text-xs font-semibold text-[var(--cm-text-primary)] bg-[var(--cm-bg-surface)] border border-[var(--cm-border)] hover:bg-[var(--cm-bg-hover)] disabled:opacity-50 rounded-lg cursor-pointer"
+                >
+                  {loadingOlder ? 'Loading...' : 'Load Older Events'}
+                </button>
+              )}
+            </div>
           </div>
         ) : (
           <>
@@ -286,18 +416,37 @@ export function ActivityLogsPage() {
               ))}
             </div>
 
-            {filteredLogs.length > visibleLogs.length && (
+            {(filteredLogs.length > visibleLogs.length || (canLoadMoreRemote && !dateFilter)) && (
               <div className="px-3.5 py-2.5 border-t border-[var(--cm-border)] bg-[var(--cm-bg-subtle)] flex items-center justify-between gap-2">
                 <span className="text-xs text-[var(--cm-text-muted)] font-mono-num tabular-nums">
-                  {formatNumber(filteredLogs.length - visibleLogs.length)} older events
+                  {filteredLogs.length > visibleLogs.length
+                    ? `${formatNumber(filteredLogs.length - visibleLogs.length)} more loaded events`
+                    : `Loaded ${formatNumber(paginatedTimelineLogs.length)}${
+                        serverTotalCount !== null ? ` of ${formatNumber(serverTotalCount)}` : ''
+                      } events`}
                 </span>
-                <button
-                  type="button"
-                  onClick={() => setVisibleLimit((prev) => prev + PAGE_BATCH)}
-                  className="px-3 py-1.5 text-xs font-semibold text-[var(--cm-accent-text)] bg-[var(--cm-bg-surface)] border border-[var(--cm-border)] hover:bg-[var(--cm-bg-hover)] rounded-lg cursor-pointer"
-                >
-                  Load More
-                </button>
+                <div className="flex items-center gap-2">
+                  {filteredLogs.length > visibleLogs.length ? (
+                    <button
+                      type="button"
+                      onClick={() => setVisibleLimit((prev) => prev + PAGE_BATCH)}
+                      className="px-3 py-1.5 text-xs font-semibold text-[var(--cm-accent-text)] bg-[var(--cm-bg-surface)] border border-[var(--cm-border)] hover:bg-[var(--cm-bg-hover)] rounded-lg cursor-pointer"
+                    >
+                      Load More
+                    </button>
+                  ) : (
+                    canLoadMoreRemote && (
+                      <button
+                        type="button"
+                        disabled={loadingOlder}
+                        onClick={() => void handleLoadOlderLogs()}
+                        className="px-3 py-1.5 text-xs font-semibold text-[var(--cm-accent-text)] bg-[var(--cm-bg-surface)] border border-[var(--cm-border)] hover:bg-[var(--cm-bg-hover)] disabled:opacity-50 rounded-lg cursor-pointer"
+                      >
+                        {loadingOlder ? 'Loading...' : 'Load Older Events'}
+                      </button>
+                    )
+                  )}
+                </div>
               </div>
             )}
           </>

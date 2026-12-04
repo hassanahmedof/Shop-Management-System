@@ -1,3 +1,4 @@
+import type { QueryDocumentSnapshot } from 'firebase/firestore';
 import {
   AlertTriangle,
   Ban,
@@ -13,10 +14,17 @@ import {
   Truck,
   X,
 } from 'lucide-react';
-import { useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useAuth } from '../contexts/AuthContext';
 import { useShopData } from '../contexts/ShopDataContext';
 import { useToast } from '../contexts/ToastContext';
+import {
+  fetchHistoricalWebsiteOrderCounts,
+  fetchHistoricalWebsiteOrdersPage,
+  type HistoricalWebsiteOrderCounts,
+  mergeByIdKeepingPrimary,
+  type RawWebsiteOrderHeader,
+} from '../services/historyPaginationService';
 import {
   cancelConfirmedWebsiteOrder,
   confirmWebsiteOrder,
@@ -66,6 +74,25 @@ function getStatusBadgeClass(status: WebsiteOrderStatus): string {
   }
 }
 
+function orderCreatedAtMs(val: WebsiteOrder['createdAt'] | undefined): number {
+  if (!val) return 0;
+  if (typeof (val as { toMillis?: () => number }).toMillis === 'function') {
+    return (val as { toMillis: () => number }).toMillis();
+  }
+  const sec = Number((val as { seconds?: number }).seconds) || 0;
+  const nano = Number((val as { nanoseconds?: number }).nanoseconds) || 0;
+  return sec * 1000 + Math.floor(nano / 1_000_000);
+}
+
+function mapRawOrderToWebsiteOrder(header: RawWebsiteOrderHeader): WebsiteOrder {
+  const legacyItems = Array.isArray(header.items) ? header.items : [];
+  return {
+    ...header,
+    items: legacyItems,
+    itemsLoaded: legacyItems.length > 0,
+  };
+}
+
 interface WebsiteOrdersViewProps {
   readOnlyFinancialConfirmation?: boolean;
 }
@@ -88,6 +115,91 @@ export function WebsiteOrdersView({
   const [busyOrderId, setBusyOrderId] = useState<string | null>(null);
   const busyOrderIdRef = useRef<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
+
+  const [historicalOrders, setHistoricalOrders] = useState<WebsiteOrder[]>([]);
+  const [historicalCursor, setHistoricalCursor] = useState<QueryDocumentSnapshot | null>(null);
+  const [historicalHasMore, setHistoricalHasMore] = useState(true);
+  const [historicalLoadedOnce, setHistoricalLoadedOnce] = useState(false);
+  const [loadingHistory, setLoadingHistory] = useState(false);
+  const [historyError, setHistoryError] = useState<string | null>(null);
+  const [historicalCounts, setHistoricalCounts] = useState<HistoricalWebsiteOrderCounts>({
+    deliveredCount: null,
+    deliveredAmount: null,
+    cancelledCount: null,
+  });
+
+  const refreshHistoricalCounts = useCallback(async () => {
+    if (!activeShopId) return;
+    const next = await fetchHistoricalWebsiteOrderCounts(activeShopId);
+    setHistoricalCounts(next);
+  }, [activeShopId]);
+
+  useEffect(() => {
+    setHistoricalOrders([]);
+    setHistoricalCursor(null);
+    setHistoricalHasMore(true);
+    setHistoricalLoadedOnce(false);
+    setHistoryError(null);
+    setHistoricalCounts({
+      deliveredCount: null,
+      deliveredAmount: null,
+      cancelledCount: null,
+    });
+    if (!activeShopId) return;
+    let active = true;
+    void fetchHistoricalWebsiteOrderCounts(activeShopId).then((next) => {
+      if (active) setHistoricalCounts(next);
+    });
+    return () => {
+      active = false;
+    };
+  }, [activeShopId]);
+
+  const loadHistoricalOrdersPage = useCallback(
+    async (reset = false) => {
+      if (!activeShopId || loadingHistory) return;
+      if (!reset && !historicalHasMore) return;
+      setLoadingHistory(true);
+      setHistoryError(null);
+      try {
+        const oldestLoaded = reset ? undefined : historicalOrders[historicalOrders.length - 1];
+        const page = await fetchHistoricalWebsiteOrdersPage(activeShopId, {
+          pageSize: 50,
+          afterDoc: reset ? null : historicalCursor,
+          afterValue: reset ? undefined : oldestLoaded?.createdAt,
+        });
+        const mapped = page.items.map(mapRawOrderToWebsiteOrder);
+        setHistoricalOrders((prev) => (reset ? mapped : mergeByIdKeepingPrimary(prev, mapped)));
+        setHistoricalCursor(page.lastDoc);
+        setHistoricalHasMore(page.hasMore);
+        setHistoricalLoadedOnce(true);
+      } catch (err) {
+        setHistoryError(
+          err instanceof Error ? err.message : 'Unable to load historical website orders.'
+        );
+      } finally {
+        setLoadingHistory(false);
+      }
+    },
+    [activeShopId, loadingHistory, historicalHasMore, historicalOrders, historicalCursor]
+  );
+
+  // Auto-load the first bounded page (50) of historical orders on-demand when opening Delivered / Cancelled tabs
+  useEffect(() => {
+    if (
+      (statusFilter === 'Delivered' || statusFilter === 'Cancelled/Rejected') &&
+      !historicalLoadedOnce &&
+      !loadingHistory &&
+      activeShopId
+    ) {
+      void loadHistoricalOrdersPage(true);
+    }
+  }, [statusFilter, historicalLoadedOnce, loadingHistory, activeShopId, loadHistoricalOrdersPage]);
+
+  const mergedOrders = useMemo(() => {
+    const merged = mergeByIdKeepingPrimary(websiteOrders, historicalOrders);
+    return [...merged].sort((a, b) => orderCreatedAtMs(b.createdAt) - orderCreatedAtMs(a.createdAt));
+  }, [websiteOrders, historicalOrders]);
 
   const handleToggleExpandOrder = async (order: WebsiteOrder) => {
     if (expandedOrderId === order.id) {
@@ -141,7 +253,7 @@ export function WebsiteOrdersView({
 
   const statusCounts = useMemo(() => {
     const counts: Record<StatusFilter, number> = {
-      All: websiteOrders.length,
+      All: mergedOrders.length,
       'Pending Confirmation': 0,
       Confirmed: 0,
       'Out for Delivery': 0,
@@ -150,18 +262,39 @@ export function WebsiteOrdersView({
     };
     let pendingValue = 0;
     let activeFulfillmentValue = 0;
-    let deliveredValue = 0;
+    let loadedDeliveredValue = 0;
 
-    for (const order of websiteOrders) {
+    for (const order of mergedOrders) {
       counts[order.status] = (counts[order.status] || 0) + 1;
       if (order.status === 'Pending Confirmation') {
         pendingValue = roundMoney(pendingValue + (order.totalAmount || 0));
       } else if (order.status === 'Confirmed' || order.status === 'Out for Delivery') {
         activeFulfillmentValue = roundMoney(activeFulfillmentValue + (order.totalAmount || 0));
       } else if (order.status === 'Delivered') {
-        deliveredValue = roundMoney(deliveredValue + (order.totalAmount || 0));
+        loadedDeliveredValue = roundMoney(loadedDeliveredValue + (order.totalAmount || 0));
       }
     }
+
+    if (historicalCounts.deliveredCount !== null) {
+      counts.Delivered = Math.max(counts.Delivered, historicalCounts.deliveredCount);
+    }
+    if (historicalCounts.cancelledCount !== null) {
+      counts['Cancelled/Rejected'] = Math.max(
+        counts['Cancelled/Rejected'],
+        historicalCounts.cancelledCount
+      );
+    }
+    counts.All =
+      counts['Pending Confirmation'] +
+      counts.Confirmed +
+      counts['Out for Delivery'] +
+      counts.Delivered +
+      counts['Cancelled/Rejected'];
+
+    const deliveredValue =
+      historicalCounts.deliveredAmount !== null
+        ? Math.max(loadedDeliveredValue, roundMoney(historicalCounts.deliveredAmount))
+        : loadedDeliveredValue;
 
     return {
       counts,
@@ -169,12 +302,12 @@ export function WebsiteOrdersView({
       activeFulfillmentValue,
       deliveredValue,
     };
-  }, [websiteOrders]);
+  }, [mergedOrders, historicalCounts]);
 
   const filteredOrders = useMemo(() => {
     const q = searchTerm.trim().toLowerCase();
     const qDigits = q.replace(/\D/g, '');
-    return websiteOrders.filter((order) => {
+    return mergedOrders.filter((order) => {
       if (statusFilter !== 'All' && order.status !== statusFilter) return false;
       if (!q) return true;
       const phone = (order.customerPhone || '').toLowerCase();
@@ -189,7 +322,7 @@ export function WebsiteOrdersView({
         (order.items || []).some((item) => item.productName.toLowerCase().includes(q))
       );
     });
-  }, [websiteOrders, statusFilter, searchTerm]);
+  }, [mergedOrders, statusFilter, searchTerm]);
 
   const getOrderStockIssues = (order: WebsiteOrder): string[] => {
     if (readOnlyFinancialConfirmation) return [];
@@ -312,6 +445,12 @@ export function WebsiteOrdersView({
     try {
       await rejectWebsiteOrder(activeShopId, order, reason);
       setModalState(null);
+      void refreshHistoricalCounts();
+      if (historicalLoadedOnce) {
+        setHistoricalOrders((prev) =>
+          mergeByIdKeepingPrimary([{ ...order, status: 'Cancelled/Rejected', rejectionReason: reason }], prev)
+        );
+      }
       showToast({
         id: `reject-order-${order.id}`,
         title: 'Order Rejected',
@@ -343,6 +482,12 @@ export function WebsiteOrdersView({
     try {
       await cancelConfirmedWebsiteOrder(activeShopId, order, reason);
       setModalState(null);
+      void refreshHistoricalCounts();
+      if (historicalLoadedOnce) {
+        setHistoricalOrders((prev) =>
+          mergeByIdKeepingPrimary([{ ...order, status: 'Cancelled/Rejected', rejectionReason: reason }], prev)
+        );
+      }
       showToast({
         id: `cancel-order-${order.id}`,
         title: 'Order Cancelled & Stock Restored',
@@ -376,6 +521,14 @@ export function WebsiteOrdersView({
     setBusyOrderId(order.id);
     try {
       await updateWebsiteOrderDeliveryStatus(activeShopId, order, nextStatus);
+      if (nextStatus === 'Delivered') {
+        void refreshHistoricalCounts();
+        if (historicalLoadedOnce) {
+          setHistoricalOrders((prev) =>
+            mergeByIdKeepingPrimary([{ ...order, status: 'Delivered' }], prev)
+          );
+        }
+      }
       showToast({
         id: `delivery-order-${order.id}`,
         title: nextStatus === 'Delivered' ? 'Order Delivered' : 'Out for Delivery',
@@ -543,20 +696,35 @@ export function WebsiteOrdersView({
           )}
         </div>
 
-        {loading && websiteOrders.length === 0 ? (
+        {loading && mergedOrders.length === 0 ? (
           <div className="p-8 text-center text-sm text-[var(--cm-text-muted)]">
             Loading website orders...
           </div>
         ) : filteredOrders.length === 0 ? (
-          <div className="p-8 text-center space-y-1.5">
+          <div className="p-8 text-center space-y-2">
             <div className="text-sm font-medium text-[var(--cm-text-primary)]">
-              No website orders match the current view
+              {loadingHistory
+                ? 'Loading historical website orders...'
+                : 'No website orders match the current view'}
             </div>
             <p className="text-xs text-[var(--cm-text-muted)]">
-              {websiteOrders.length === 0
+              {mergedOrders.length === 0
                 ? 'Incoming Cash-on-Delivery orders placed from the customer storefront will appear here automatically.'
                 : 'Try switching status tabs or clearing your search query.'}
             </p>
+            {historyError && (
+              <p className="text-xs text-[var(--cm-danger)]">{historyError}</p>
+            )}
+            {statusFilter === 'All' && !historicalLoadedOnce && (
+              <button
+                type="button"
+                disabled={loadingHistory}
+                onClick={() => void loadHistoricalOrdersPage(true)}
+                className="mt-1 px-3 py-1.5 text-xs font-semibold text-[var(--cm-accent-text)] bg-[var(--cm-bg-surface)] border border-[var(--cm-border)] hover:bg-[var(--cm-bg-hover)] disabled:opacity-50 rounded-lg cursor-pointer"
+              >
+                {loadingHistory ? 'Loading...' : 'Load Completed & Cancelled Orders'}
+              </button>
+            )}
           </div>
         ) : (
           <div className="divide-y divide-[var(--cm-border)]">
@@ -933,6 +1101,34 @@ export function WebsiteOrdersView({
                 </article>
               );
             })}
+          </div>
+        )}
+
+        {((statusFilter === 'All' && !historicalLoadedOnce &&
+          ((historicalCounts.deliveredCount ?? 0) > 0 || (historicalCounts.cancelledCount ?? 0) > 0)) ||
+          (historicalLoadedOnce &&
+            historicalHasMore &&
+            (statusFilter === 'All' ||
+              statusFilter === 'Delivered' ||
+              statusFilter === 'Cancelled/Rejected'))) && (
+          <div className="px-4 py-3 border-t border-[var(--cm-border)] bg-[var(--cm-bg-subtle)] flex flex-wrap items-center justify-between gap-2 text-xs">
+            <span className="text-[var(--cm-text-muted)] font-mono-num">
+              {historicalLoadedOnce
+                ? `Loaded ${formatNumber(historicalOrders.length)} historical orders`
+                : 'Active orders shown live · Completed & cancelled history available on demand'}
+            </span>
+            <button
+              type="button"
+              disabled={loadingHistory}
+              onClick={() => void loadHistoricalOrdersPage(!historicalLoadedOnce)}
+              className="min-h-[34px] px-3 py-1 font-semibold text-[var(--cm-accent-text)] cm-surface border border-[var(--cm-border)] hover:bg-[var(--cm-bg-hover)] disabled:opacity-50 rounded-lg cursor-pointer"
+            >
+              {loadingHistory
+                ? 'Loading...'
+                : historicalLoadedOnce
+                  ? 'Load Older Orders'
+                  : 'Load Completed & Cancelled Orders'}
+            </button>
           </div>
         )}
       </section>

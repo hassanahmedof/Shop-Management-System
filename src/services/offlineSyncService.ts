@@ -78,6 +78,8 @@ export interface SyncRunResult {
   stoppedDueToOffline: boolean;
 }
 
+const MAX_STAFF_CATALOG_LOCAL_BYTES = 1_500_000;
+
 function readJson<T>(key: string, fallback: T): T {
   try {
     const raw = localStorage.getItem(key);
@@ -88,17 +90,37 @@ function readJson<T>(key: string, fallback: T): T {
   }
 }
 
-function writeJson(key: string, value: unknown): void {
+function writeJson(key: string, value: unknown): boolean {
   try {
     localStorage.setItem(key, JSON.stringify(value));
+    return true;
   } catch {
-    // Ignore storage quota or restricted browser context errors
+    return false;
   }
 }
 
 function removeKey(key: string): void {
   try {
     localStorage.removeItem(key);
+  } catch {
+    // Ignore storage errors
+  }
+}
+
+function evictNonCriticalCaches(): void {
+  try {
+    for (let i = localStorage.length - 1; i >= 0; i -= 1) {
+      const key = localStorage.key(i);
+      if (!key) continue;
+      if (
+        key.startsWith(CATALOG_CACHE_PREFIX) ||
+        key.startsWith(OWNER_CATALOG_CACHE_PREFIX) ||
+        key.startsWith(SALES_CACHE_PREFIX) ||
+        key.startsWith('cm_low_stock_state_v1_')
+      ) {
+        localStorage.removeItem(key);
+      }
+    }
   } catch {
     // Ignore storage errors
   }
@@ -227,6 +249,7 @@ export function saveCachedStaffCatalog(
   items: StaffCatalogItem[]
 ): void {
   if (!shopId || !staffAuthUid) return;
+  const key = catalogCacheKey(shopId, staffAuthUid);
   const sanitized: StaffCatalogItem[] = items.map((item) => ({
     id: item.id,
     ownerUid: item.ownerUid,
@@ -249,7 +272,17 @@ export function saveCachedStaffCatalog(
     isActive: item.isActive,
     allowedStaffUids: Array.isArray(item.allowedStaffUids) ? item.allowedStaffUids : [],
   }));
-  writeJson(catalogCacheKey(shopId, staffAuthUid), sanitized);
+  try {
+    const serialized = JSON.stringify(sanitized);
+    // Reserve localStorage quota for pending offline sales queue; Firestore persistentLocalCache handles large catalogs
+    if (serialized.length > MAX_STAFF_CATALOG_LOCAL_BYTES) {
+      removeKey(key);
+      return;
+    }
+    localStorage.setItem(key, serialized);
+  } catch {
+    removeKey(key);
+  }
 }
 
 export function loadCachedStaffCatalog(
@@ -267,7 +300,8 @@ export function saveCachedStaffSales(
   sales: StaffSale[]
 ): void {
   if (!shopId || !staffAuthUid) return;
-  const trimmed = sales.slice(0, 500).map((s) => ({
+  const key = salesCacheKey(shopId, staffAuthUid);
+  const trimmed = sales.slice(0, 100).map((s) => ({
     id: s.id,
     ownerUid: s.ownerUid,
     shopId: s.shopId,
@@ -288,7 +322,9 @@ export function saveCachedStaffSales(
     status: s.status,
     syncedToLedger: Boolean(s.syncedToLedger),
   }));
-  writeJson(salesCacheKey(shopId, staffAuthUid), trimmed);
+  if (!writeJson(key, trimmed)) {
+    removeKey(key);
+  }
 }
 
 export function loadCachedStaffSales(shopId: string, staffAuthUid: string): StaffSale[] {
@@ -298,11 +334,20 @@ export function loadCachedStaffSales(shopId: string, staffAuthUid: string): Staf
 }
 
 // ---------------------------------------------------------------------------
-// Owner Permanent Catalog Cache (Offline-First Instant Startup & Search)
+// Owner Catalog Cache Metadata (~160 bytes; Firestore persistentLocalCache holds docs in IndexedDB)
 // ---------------------------------------------------------------------------
 export interface CachedOwnerCatalogSnapshot {
+  version?: number;
   shopId: string;
   cachedAtIso: string;
+  hasCategories: boolean;
+  hasBrands: boolean;
+  hasProducts: boolean;
+  hasTemplates: boolean;
+  categoriesCount?: number;
+  brandsCount?: number;
+  productsCount?: number;
+  templatesCount?: number;
   categories: Category[];
   brands: Brand[];
   products: Product[];
@@ -323,96 +368,53 @@ export function saveCachedOwnerCatalog(
   }
 ): void {
   if (!shopId) return;
-  const payload: CachedOwnerCatalogSnapshot = {
+  // Persist compact presence metadata only (~160 bytes) rather than multi-MB catalog arrays
+  // so 10,000+ product catalogs never hit browser localStorage ~5MB QuotaExceededError.
+  const compactMeta = {
+    version: 2,
     shopId,
     cachedAtIso: new Date().toISOString(),
-    categories: snapshot.categories.map((c) => ({
-      id: c.id,
-      ownerUid: c.ownerUid,
-      name: c.name,
-      description: c.description || '',
-    })),
-    brands: snapshot.brands.map((b) => ({
-      id: b.id,
-      ownerUid: b.ownerUid,
-      name: b.name,
-      categoryIds: Array.isArray(b.categoryIds) ? b.categoryIds : [],
-      isActive: b.isActive !== false,
-    })),
-    products: snapshot.products.map((p) => ({
-      id: p.id,
-      ownerUid: p.ownerUid,
-      name: p.name,
-      categoryId: p.categoryId,
-      categoryName: p.categoryName,
-      brandId: p.brandId,
-      brandName: p.brandName,
-      purchasePrice: p.purchasePrice,
-      salePrice: p.salePrice,
-      wholesalePrice: p.wholesalePrice ?? 0,
-      currentStock: p.currentStock,
-      minStockLevel: p.minStockLevel,
-      maxStockLevel: p.maxStockLevel,
-      unit: p.unit,
-      baseUnit: p.baseUnit || p.unit,
-      packagingUnits: Array.isArray(p.packagingUnits) ? p.packagingUnits : [],
-      originType: p.originType || '',
-      bottleSize: p.bottleSize || '',
-      storageLocation: p.storageLocation || '',
-      isReturnable: Boolean(p.isReturnable),
-      returnableUnitName: p.returnableUnitName || '',
-      depositPerReturnable: p.depositPerReturnable ?? 0,
-      emptyContainersOnHand: p.emptyContainersOnHand ?? 0,
-      supplierId: p.supplierId,
-      supplierName: p.supplierName,
-      expiryDate: p.expiryDate || '',
-      profitMarginPct: p.profitMarginPct,
-      isActive: p.isActive !== false,
-    })),
-    productTemplates: snapshot.productTemplates.map((t) => ({
-      id: t.id,
-      ownerUid: t.ownerUid,
-      name: t.name,
-      categoryId: t.categoryId,
-      categoryName: t.categoryName,
-      brandId: t.brandId,
-      brandName: t.brandName,
-      variant: t.variant || '',
-      originType: t.originType || '',
-      baseUnit: t.baseUnit,
-      defaultPurchaseUnit: t.defaultPurchaseUnit,
-      defaultSaleUnit: t.defaultSaleUnit,
-      packagingUnits: Array.isArray(t.packagingUnits) ? t.packagingUnits : [],
-      hasUnconfirmedPackaging: Boolean(t.hasUnconfirmedPackaging),
-      suggestedPurchasePrice: t.suggestedPurchasePrice,
-      suggestedSalePrice: t.suggestedSalePrice,
-      suggestedWholesalePrice: t.suggestedWholesalePrice,
-      priceSource: t.priceSource,
-      priceUpdatedAt: t.priceUpdatedAt,
-      trackExpiry: Boolean(t.trackExpiry),
-      bottleSize: t.bottleSize,
-      storageLocation: t.storageLocation,
-      isReturnable: Boolean(t.isReturnable),
-      returnableUnitName: t.returnableUnitName,
-      searchKeywords: Array.isArray(t.searchKeywords) ? t.searchKeywords : [],
-      isActive: t.isActive !== false,
-      isCustom: Boolean(t.isCustom),
-    })),
+    hasCategories: snapshot.categories.length > 0,
+    hasBrands: snapshot.brands.length > 0,
+    hasProducts: snapshot.products.length > 0,
+    hasTemplates: snapshot.productTemplates.length > 0,
+    categoriesCount: snapshot.categories.length,
+    brandsCount: snapshot.brands.length,
+    productsCount: snapshot.products.length,
+    templatesCount: snapshot.productTemplates.length,
   };
-  writeJson(ownerCatalogCacheKey(shopId), payload);
+  writeJson(ownerCatalogCacheKey(shopId), compactMeta);
 }
 
 export function loadCachedOwnerCatalog(shopId: string): CachedOwnerCatalogSnapshot | null {
   if (!shopId) return null;
-  const data = readJson<CachedOwnerCatalogSnapshot | null>(ownerCatalogCacheKey(shopId), null);
+  const data = readJson<Partial<CachedOwnerCatalogSnapshot> | null>(
+    ownerCatalogCacheKey(shopId),
+    null
+  );
   if (!data || data.shopId !== shopId) return null;
+  const categories = Array.isArray(data.categories) ? data.categories : [];
+  const brands = Array.isArray(data.brands) ? data.brands : [];
+  const products = Array.isArray(data.products) ? data.products : [];
+  const productTemplates = Array.isArray(data.productTemplates) ? data.productTemplates : [];
   return {
+    version: typeof data.version === 'number' ? data.version : 1,
     shopId: data.shopId,
     cachedAtIso: data.cachedAtIso || '',
-    categories: Array.isArray(data.categories) ? data.categories : [],
-    brands: Array.isArray(data.brands) ? data.brands : [],
-    products: Array.isArray(data.products) ? data.products : [],
-    productTemplates: Array.isArray(data.productTemplates) ? data.productTemplates : [],
+    hasCategories: typeof data.hasCategories === 'boolean' ? data.hasCategories : categories.length > 0,
+    hasBrands: typeof data.hasBrands === 'boolean' ? data.hasBrands : brands.length > 0,
+    hasProducts: typeof data.hasProducts === 'boolean' ? data.hasProducts : products.length > 0,
+    hasTemplates:
+      typeof data.hasTemplates === 'boolean' ? data.hasTemplates : productTemplates.length > 0,
+    categoriesCount: typeof data.categoriesCount === 'number' ? data.categoriesCount : categories.length,
+    brandsCount: typeof data.brandsCount === 'number' ? data.brandsCount : brands.length,
+    productsCount: typeof data.productsCount === 'number' ? data.productsCount : products.length,
+    templatesCount:
+      typeof data.templatesCount === 'number' ? data.templatesCount : productTemplates.length,
+    categories,
+    brands,
+    products,
+    productTemplates,
   };
 }
 
@@ -448,7 +450,11 @@ function saveQueuedOfflineSales(
   staffAuthUid: string,
   queue: OfflineQueuedSale[]
 ): void {
-  writeJson(queueCacheKey(shopId, staffAuthUid), queue);
+  const key = queueCacheKey(shopId, staffAuthUid);
+  if (!writeJson(key, queue)) {
+    evictNonCriticalCaches();
+    writeJson(key, queue);
+  }
 }
 
 export function createAndEnqueueOfflineSale(

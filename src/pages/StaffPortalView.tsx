@@ -1,5 +1,6 @@
+import type { QueryDocumentSnapshot } from 'firebase/firestore';
 import { CheckCircle2, ChevronDown, ChevronRight, Filter, RefreshCw, Search, ShoppingBag } from 'lucide-react';
-import { Fragment, useCallback, useMemo, useRef, useState } from 'react';
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Bar,
   BarChart,
@@ -20,14 +21,18 @@ import { useAuth } from '../contexts/AuthContext';
 import { useOfflineSync } from '../contexts/OfflineSyncContext';
 import { useToast } from '../contexts/ToastContext';
 import { useSalesAssistant } from '../hooks/useSalesAssistant';
-import { isNetworkOrOfflineError } from '../services/offlineSyncService';
+import {
+  fetchStaffCompletedSalesSummary,
+  fetchStaffSalesPage,
+} from '../services/historyPaginationService';
+import { isNetworkOrOfflineError, type DisplayStaffSale } from '../services/offlineSyncService';
 import {
   mapStaffCatalogToSearchable,
   queryProductsFromDatabase,
   type SearchableProductItem,
 } from '../services/productSearchService';
 import { createStaffSale } from '../services/staffService';
-import type { PaymentMethod, StaffCatalogItem, StaffPortalSection } from '../types/shop';
+import type { PaymentMethod, StaffCatalogItem, StaffPortalSection, StaffSale } from '../types/shop';
 import { WebsiteOrdersView } from './WebsiteOrdersPage';
 import {
   addDaysToIso,
@@ -79,6 +84,8 @@ export function StaffPortalView({ activeSection, onNavigate }: StaffPortalViewPr
     isSyncing,
     effectiveCatalog,
     mergedStaffSales,
+    staffSalesHasMore,
+    staffSalesLastDoc,
     queueOfflineSale,
     syncNow,
     retryQueuedSale,
@@ -107,13 +114,36 @@ export function StaffPortalView({ activeSection, onNavigate }: StaffPortalViewPr
   const [keypadRowKey, setKeypadRowKey] = useState<string | null>(null);
   const [dbFallbackCatalog, setDbFallbackCatalog] = useState<SearchableProductItem[] | null>(null);
 
-  // Own Sales Filters
+  // Own Sales Filters & On-Demand Historical Pagination
   const [searchTerm, setSearchTerm] = useState('');
   const [filterFrom, setFilterFrom] = useState('');
   const [filterTo, setFilterTo] = useState('');
   const [filterPayment, setFilterPayment] = useState<'' | PaymentMethod>('');
   const [showMobileFilters, setShowMobileFilters] = useState(false);
   const [expandedSaleId, setExpandedSaleId] = useState<string | null>(null);
+  const [olderStaffSales, setOlderStaffSales] = useState<StaffSale[]>([]);
+  const [olderSalesCursor, setOlderSalesCursor] = useState<QueryDocumentSnapshot | null>(null);
+  const [olderSalesHasMore, setOlderSalesHasMore] = useState<boolean | null>(null);
+  const [loadingOlderSales, setLoadingOlderSales] = useState(false);
+  const [remoteCompletedSummary, setRemoteCompletedSummary] = useState<{
+    totalCount: number | null;
+    totalAmount: number | null;
+  }>({ totalCount: null, totalAmount: null });
+
+  useEffect(() => {
+    setOlderStaffSales([]);
+    setOlderSalesCursor(null);
+    setOlderSalesHasMore(null);
+    setRemoteCompletedSummary({ totalCount: null, totalAmount: null });
+    if (!shopId || !user?.uid) return;
+    let active = true;
+    void fetchStaffCompletedSalesSummary(shopId, user.uid).then((summary) => {
+      if (active) setRemoteCompletedSummary(summary);
+    });
+    return () => {
+      active = false;
+    };
+  }, [shopId, user?.uid]);
 
   // Stock Search
   const [stockSearch, setStockSearch] = useState('');
@@ -170,9 +200,54 @@ export function StaffPortalView({ activeSection, onNavigate }: StaffPortalViewPr
     }
   };
 
+  const allOwnDisplaySales = useMemo<DisplayStaffSale[]>(() => {
+    if (olderStaffSales.length === 0) return mergedStaffSales;
+    const seenIds = new Set(mergedStaffSales.map((s) => s.id));
+    const seenSaleNumbers = new Set(mergedStaffSales.map((s) => s.saleNumber));
+    const extra = olderStaffSales.filter(
+      (s) => !seenIds.has(s.id) && !seenSaleNumbers.has(s.saleNumber)
+    );
+    if (extra.length === 0) return mergedStaffSales;
+    return [...mergedStaffSales, ...extra].sort((a, b) => {
+      const dateCmp = b.saleDate.localeCompare(a.saleDate);
+      if (dateCmp !== 0) return dateCmp;
+      return (b.saleDateTime || '').localeCompare(a.saleDateTime || '');
+    });
+  }, [mergedStaffSales, olderStaffSales]);
+
+  const canLoadMoreStaffSales = olderSalesHasMore ?? Boolean(staffSalesHasMore);
+
+  const handleLoadOlderStaffSales = async () => {
+    if (!shopId || !user?.uid || loadingOlderSales || !canLoadMoreStaffSales) return;
+    setLoadingOlderSales(true);
+    try {
+      const remoteOnly = allOwnDisplaySales.filter((s) => !s.isOfflinePending);
+      const oldestRemote = remoteOnly[remoteOnly.length - 1];
+      const page = await fetchStaffSalesPage(shopId, user.uid, {
+        pageSize: 50,
+        afterDoc: olderSalesCursor ?? staffSalesLastDoc ?? null,
+        afterValue: oldestRemote?.saleDate,
+      });
+      setOlderStaffSales((prev) => {
+        const seen = new Set(prev.map((x) => x.id));
+        return [...prev, ...page.items.filter((x) => !seen.has(x.id))];
+      });
+      setOlderSalesCursor(page.lastDoc);
+      setOlderSalesHasMore(page.hasMore);
+    } catch (err) {
+      showToast({
+        title: 'Load Failed',
+        message: err instanceof Error ? err.message : 'Unable to load older bills.',
+        tone: 'error',
+      });
+    } finally {
+      setLoadingOlderSales(false);
+    }
+  };
+
   const completedOwnSales = useMemo(
-    () => mergedStaffSales.filter((s) => s.status !== 'cancelled'),
-    [mergedStaffSales]
+    () => allOwnDisplaySales.filter((s) => s.status !== 'cancelled'),
+    [allOwnDisplaySales]
   );
 
   // Own Sales KPIs (zero profit/cost/business expense numbers)
@@ -181,12 +256,18 @@ export function StaffPortalView({ activeSection, onNavigate }: StaffPortalViewPr
     let todayCount = 0;
     let monthTotal = 0;
     let monthCount = 0;
-    let allTotal = 0;
+    let loadedAllTotal = 0;
     let cashTotal = 0;
     let onlineTotal = 0;
+    let pendingLocalAmount = 0;
+    let pendingLocalCount = 0;
 
     for (const s of completedOwnSales) {
-      allTotal = roundMoney(allTotal + s.totalAmount);
+      loadedAllTotal = roundMoney(loadedAllTotal + s.totalAmount);
+      if (s.isOfflinePending) {
+        pendingLocalAmount = roundMoney(pendingLocalAmount + s.totalAmount);
+        pendingLocalCount += 1;
+      }
       if (s.paymentMethod === 'Cash') cashTotal = roundMoney(cashTotal + s.totalAmount);
       if (s.paymentMethod === 'Online') onlineTotal = roundMoney(onlineTotal + s.totalAmount);
 
@@ -200,17 +281,26 @@ export function StaffPortalView({ activeSection, onNavigate }: StaffPortalViewPr
       }
     }
 
+    const remoteTotalWithPending =
+      remoteCompletedSummary.totalAmount !== null
+        ? roundMoney(remoteCompletedSummary.totalAmount + pendingLocalAmount)
+        : loadedAllTotal;
+    const remoteCountWithPending =
+      remoteCompletedSummary.totalCount !== null
+        ? remoteCompletedSummary.totalCount + pendingLocalCount
+        : completedOwnSales.length;
+
     return {
       todayTotal,
       todayCount,
       monthTotal,
       monthCount,
-      allTotal,
-      allCount: completedOwnSales.length,
+      allTotal: Math.max(loadedAllTotal, remoteTotalWithPending),
+      allCount: Math.max(completedOwnSales.length, remoteCountWithPending),
       cashTotal,
       onlineTotal,
     };
-  }, [completedOwnSales, todayIso, currentMonth]);
+  }, [completedOwnSales, todayIso, currentMonth, remoteCompletedSummary]);
 
   // Last 14 Days Own Sales Chart
   const dailyChartData = useMemo(() => {
@@ -304,7 +394,7 @@ export function StaffPortalView({ activeSection, onNavigate }: StaffPortalViewPr
   const filteredOwnSales = useMemo(() => {
     const q = searchTerm.trim().toLowerCase();
     const qDigits = q.replace(/\D/g, '');
-    return mergedStaffSales.filter((s) => {
+    return allOwnDisplaySales.filter((s) => {
       if (filterFrom && s.saleDate < filterFrom) return false;
       if (filterTo && s.saleDate > filterTo) return false;
       if (filterPayment && s.paymentMethod !== filterPayment) return false;
@@ -320,7 +410,7 @@ export function StaffPortalView({ activeSection, onNavigate }: StaffPortalViewPr
       }
       return true;
     });
-  }, [mergedStaffSales, searchTerm, filterFrom, filterTo, filterPayment]);
+  }, [allOwnDisplaySales, searchTerm, filterFrom, filterTo, filterPayment]);
 
   const filteredCatalog = useMemo(() => {
     const q = stockSearch.trim().toLowerCase();
@@ -1404,6 +1494,25 @@ export function StaffPortalView({ activeSection, onNavigate }: StaffPortalViewPr
                   </tbody>
                 </table>
               </div>
+
+              {canLoadMoreStaffSales && (
+                <div className="px-4 py-3 border-t border-[var(--cm-border)] bg-[var(--cm-bg-subtle)] flex flex-wrap items-center justify-between gap-2 text-xs">
+                  <span className="text-[var(--cm-text-muted)] font-mono-num">
+                    Showing {formatNumber(allOwnDisplaySales.length)} loaded bills
+                    {remoteCompletedSummary.totalCount !== null
+                      ? ` · ${formatNumber(ownStats.allCount)} completed total`
+                      : ''}
+                  </span>
+                  <button
+                    type="button"
+                    disabled={loadingOlderSales}
+                    onClick={() => void handleLoadOlderStaffSales()}
+                    className="min-h-[34px] px-3 py-1 font-semibold text-[var(--cm-accent-text)] cm-surface border border-[var(--cm-border)] hover:bg-[var(--cm-bg-hover)] disabled:opacity-50 rounded-lg cursor-pointer"
+                  >
+                    {loadingOlderSales ? 'Loading...' : 'Load Older Bills'}
+                  </button>
+                </div>
+              )}
             </>
           )}
         </section>

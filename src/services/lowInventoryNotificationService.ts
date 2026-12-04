@@ -301,16 +301,10 @@ export function evaluateLowInventoryStateTransitions(
     const currentlyLow = eligible && isProductAtOrBelowMinStock(product);
 
     if (!prev.initialized && !options?.allowInitialAlert) {
-      const initialStatus: ProductLowStockStatus = currentlyLow ? 'low' : 'ok';
-      nextProductsState[product.id] = {
-        status: initialStatus,
-        episodeSeq: currentlyLow ? 1 : 0,
-      };
-      if (
-        !prevRec ||
-        prevRec.status !== initialStatus ||
-        prevRec.episodeSeq !== nextProductsState[product.id].episodeSeq
-      ) {
+      if (currentlyLow) {
+        nextProductsState[product.id] = { status: 'low', episodeSeq: 1 };
+        stateChanged = true;
+      } else if (prevRec) {
         stateChanged = true;
       }
       continue;
@@ -318,12 +312,16 @@ export function evaluateLowInventoryStateTransitions(
 
     if (!eligible) {
       if (prevRec) {
-        const nextStatus: ProductLowStockStatus = 'ok';
-        nextProductsState[product.id] = {
-          status: nextStatus,
-          episodeSeq: prevRec.episodeSeq,
-        };
-        if (prevRec.status !== nextStatus) {
+        if (prevRec.episodeSeq > 0) {
+          nextProductsState[product.id] = {
+            status: 'ok',
+            episodeSeq: prevRec.episodeSeq,
+          };
+          if (prevRec.status !== 'ok') {
+            stateChanged = true;
+          }
+        } else {
+          // Prune legacy untripped healthy record
           stateChanged = true;
         }
       }
@@ -335,10 +333,9 @@ export function evaluateLowInventoryStateTransitions(
         const nextSeq = 1;
         nextProductsState[product.id] = { status: 'low', episodeSeq: nextSeq };
         newlyTriggered.push({ productId: product.id, episodeSeq: nextSeq });
-      } else {
-        nextProductsState[product.id] = { status: 'ok', episodeSeq: 0 };
+        stateChanged = true;
       }
-      stateChanged = true;
+      // Healthy untripped products stay omitted from localStorage (equivalent to ok/episodeSeq 0)
       continue;
     }
 
@@ -349,6 +346,9 @@ export function evaluateLowInventoryStateTransitions(
       stateChanged = true;
     } else if (prevRec.status === 'low' && !currentlyLow) {
       nextProductsState[product.id] = { status: 'ok', episodeSeq: prevRec.episodeSeq };
+      stateChanged = true;
+    } else if (prevRec.status === 'ok' && prevRec.episodeSeq === 0) {
+      // Prune legacy untripped healthy entry on sight
       stateChanged = true;
     } else {
       nextProductsState[product.id] = prevRec;

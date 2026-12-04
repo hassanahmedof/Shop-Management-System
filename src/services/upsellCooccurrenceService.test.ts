@@ -489,5 +489,106 @@ describe('upsellCooccurrenceService P0-1 persistence optimization & batching saf
     expect(fsMock.runTransactionCalls).toBe(0);
     expect(fsMock.docs.get(CACHE_DOC_PATH)?.processedSaleIds).toEqual(['sale_A', 'sale_B']);
   });
+
+  it('prevents infinite /rebuild loops past 2,000 completed sales while still ingesting new sales and clean resets', async () => {
+    vi.useRealTimers();
+    const totalSales = 2150;
+    const allSales = Array.from({ length: totalSales }, (_, idx) => ({
+      saleId: `sale_${String(idx + 1).padStart(4, '0')}`,
+      status: 'completed' as const,
+      productIds: ['p_main', `p_alt_${(idx % 5) + 1}`],
+    }));
+
+    const serverState = {
+      version: COOCCURRENCE_CACHE_VERSION,
+      shopId: SHOP_ID,
+      revision: 50,
+      totalCompletedSales: totalSales,
+      saleCountsByProduct: { p_main: totalSales } as Record<string, number>,
+      pairCounts: { p_main: { p_alt_1: 430 } } as Record<string, Record<string, number>>,
+      processedSaleIds: allSales.slice(-2000).map((s) => s.saleId),
+      updatedAt: Date.now(),
+    };
+    fsMock.docs.set(CACHE_DOC_PATH, { ...structuredClone(serverState), ownerUid: SHOP_ID });
+
+    let rebuildCalls = 0;
+    const rebuiltBatches: string[][] = [];
+
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      if (url.includes('/api/upsell/cooccurrence/rebuild')) {
+        rebuildCalls += 1;
+        const body = JSON.parse(String(init?.body || '{}')) as {
+          resetFirst?: boolean;
+          sales?: Array<{ saleId: string; productIds: string[] }>;
+        };
+        const batch = body.sales || [];
+        rebuiltBatches.push(batch.map((s) => s.saleId));
+        if (body.resetFirst) {
+          serverState.totalCompletedSales = 0;
+          serverState.processedSaleIds = [];
+        }
+        for (const s of batch) {
+          if (!serverState.processedSaleIds.includes(s.saleId)) {
+            serverState.totalCompletedSales += 1;
+            serverState.processedSaleIds.push(s.saleId);
+            if (serverState.processedSaleIds.length > 2000) {
+              serverState.processedSaleIds = serverState.processedSaleIds.slice(-2000);
+            }
+          }
+        }
+        serverState.revision += 1;
+        return new Response(
+          JSON.stringify({ ok: true, revision: serverState.revision }),
+          { status: 200 }
+        );
+      }
+      return new Response(
+        JSON.stringify({ ok: true, unchanged: false, snapshot: structuredClone(serverState) }),
+        { status: 200 }
+      );
+    });
+
+    // 1. Cold boot / reload with 2,150 chronological sales -> 0 rebuild calls!
+    await syncCooccurrenceWithBackend({
+      shopId: SHOP_ID,
+      isOwner: true,
+      getIdToken: async () => 'tok',
+      completedSales: allSales,
+      fetchImpl: fetchMock as unknown as typeof fetch,
+    });
+    expect(rebuildCalls).toBe(0);
+    expect(getCooccurrenceStatsSnapshot(SHOP_ID).totalCompletedSales).toBe(2150);
+
+    // 2. Simulate brand-new 2,151st sale arriving from another device -> ingests ONLY sale_2151
+    evictCooccurrenceMemoryStateForTest(SHOP_ID);
+    const salesWith2151 = [
+      ...allSales,
+      { saleId: 'sale_2151', status: 'completed' as const, productIds: ['p_main', 'p_alt_1'] },
+    ];
+    await syncCooccurrenceWithBackend({
+      shopId: SHOP_ID,
+      isOwner: true,
+      getIdToken: async () => 'tok',
+      completedSales: salesWith2151,
+      fetchImpl: fetchMock as unknown as typeof fetch,
+    });
+    expect(rebuildCalls).toBe(1);
+    expect(rebuiltBatches[0]).toEqual(['sale_2151']);
+    expect(getCooccurrenceStatsSnapshot(SHOP_ID).totalCompletedSales).toBe(2151);
+
+    // 3. Explicit edit/cancel reset rebuild still performs full chunked reset rebuild cleanly
+    rebuildCalls = 0;
+    await syncCooccurrenceWithBackend({
+      shopId: SHOP_ID,
+      isOwner: true,
+      getIdToken: async () => 'tok',
+      completedSales: allSales.slice(0, 2100),
+      forceResetRebuild: true,
+      fetchImpl: fetchMock as unknown as typeof fetch,
+    });
+    expect(rebuildCalls).toBeGreaterThan(0);
+    expect(getCooccurrenceStatsSnapshot(SHOP_ID).totalCompletedSales).toBe(2100);
+  });
 });
 

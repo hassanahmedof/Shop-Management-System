@@ -3,6 +3,7 @@ import {
   doc,
   getDoc,
   getDocs,
+  limit,
   query,
   serverTimestamp,
   setDoc,
@@ -11,7 +12,7 @@ import {
   writeBatch,
 } from 'firebase/firestore';
 import { db, handleFirestoreError, OperationType } from '../lib/firebase';
-import type { Product, Purchase, Supplier } from '../types/shop';
+import type { Supplier } from '../types/shop';
 import { roundMoney } from '../utils/formatters';
 import { clip, shopCol, shopDoc } from './shopBase';
 
@@ -245,18 +246,28 @@ export async function deleteSupplier(
       );
     }
 
-    if (options?.hasLinkedRecords === undefined) {
-      const [prodSnap, purchSnap] = await Promise.all([
-        getDocs(query(shopCol(uid, 'products'), where('ownerUid', '==', uid))),
-        getDocs(query(shopCol(uid, 'purchases'), where('ownerUid', '==', uid))),
-      ]);
-      const linkedProduct = prodSnap.docs.some((d) => (d.data() as Product).supplierId === id);
-      const linkedPurchase = purchSnap.docs.some((d) => (d.data() as Purchase).supplierId === id);
-      if (linkedProduct || linkedPurchase) {
-        throw new Error(
-          `Cannot delete supplier "${sup.name || 'Supplier'}" because existing products or purchases reference it.`
-        );
-      }
+    const [prodSnap, purchSnap] = await Promise.all([
+      getDocs(
+        query(
+          shopCol(uid, 'products'),
+          where('ownerUid', '==', uid),
+          where('supplierId', '==', id),
+          limit(1)
+        )
+      ),
+      getDocs(
+        query(
+          shopCol(uid, 'purchases'),
+          where('ownerUid', '==', uid),
+          where('supplierId', '==', id),
+          limit(1)
+        )
+      ),
+    ]);
+    if (!prodSnap.empty || !purchSnap.empty) {
+      throw new Error(
+        `Cannot delete supplier "${sup.name || 'Supplier'}" because existing products or purchases reference it.`
+      );
     }
 
     await deleteDoc(ref);

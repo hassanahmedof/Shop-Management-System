@@ -1,9 +1,12 @@
 import {
   collection,
   doc,
+  limit,
   onSnapshot,
+  orderBy,
   query,
   type QueryConstraint,
+  type QueryDocumentSnapshot,
   type Timestamp,
   where,
 } from 'firebase/firestore';
@@ -58,6 +61,13 @@ import {
   scheduleLowInventoryEvaluation,
 } from '../services/lowInventoryNotificationService';
 import { syncFeedbackWithBackend } from '../services/upsellFeedbackService';
+import {
+  ACTIVE_WEBSITE_ORDER_STATUSES,
+  AUDIT_LOGS_LIVE_LIMIT,
+  BACKUPS_LIVE_LIMIT,
+  STAFF_SALES_LIVE_LIMIT,
+  STOCK_ADJUSTMENTS_LIVE_LIMIT,
+} from '../services/historyPaginationService';
 import type {
   AdminMember,
   AuditLog,
@@ -125,6 +135,14 @@ interface ShopDataContextValue {
   storefrontCatalog: StorefrontCatalogItem[];
   websiteOrders: WebsiteOrder[];
   loading: boolean;
+  auditLogsHasMore?: boolean;
+  auditLogsLastDoc?: QueryDocumentSnapshot | null;
+  backupsHasMore?: boolean;
+  backupsLastDoc?: QueryDocumentSnapshot | null;
+  stockAdjustmentsHasMore?: boolean;
+  stockAdjustmentsLastDoc?: QueryDocumentSnapshot | null;
+  staffSalesHasMore?: boolean;
+  staffSalesLastDoc?: QueryDocumentSnapshot | null;
 }
 
 const ShopDataContext = createContext<ShopDataContextValue | null>(null);
@@ -166,6 +184,15 @@ export function ShopDataProvider({ children }: { children: ReactNode }) {
   const [websiteOrderItemsMap, setWebsiteOrderItemsMap] = useState<
     Record<string, WebsiteOrderItem[]>
   >({});
+  const [auditLogsHasMore, setAuditLogsHasMore] = useState(false);
+  const [auditLogsLastDoc, setAuditLogsLastDoc] = useState<QueryDocumentSnapshot | null>(null);
+  const [backupsHasMore, setBackupsHasMore] = useState(false);
+  const [backupsLastDoc, setBackupsLastDoc] = useState<QueryDocumentSnapshot | null>(null);
+  const [stockAdjustmentsHasMore, setStockAdjustmentsHasMore] = useState(false);
+  const [stockAdjustmentsLastDoc, setStockAdjustmentsLastDoc] =
+    useState<QueryDocumentSnapshot | null>(null);
+  const [staffSalesHasMore, setStaffSalesHasMore] = useState(false);
+  const [staffSalesLastDoc, setStaffSalesLastDoc] = useState<QueryDocumentSnapshot | null>(null);
   const [loading, setLoading] = useState(true);
   const [liveListenersSettled, setLiveListenersSettled] = useState(false);
 
@@ -428,6 +455,14 @@ function isStorefrontCatalogEntryInSync(
     if (!user || !shopId || !sessionRole || initializingShop || !shopReady) {
       setLoading(true);
       setLiveListenersSettled(false);
+      setAuditLogsHasMore(false);
+      setAuditLogsLastDoc(null);
+      setBackupsHasMore(false);
+      setBackupsLastDoc(null);
+      setStockAdjustmentsHasMore(false);
+      setStockAdjustmentsLastDoc(null);
+      setStaffSalesHasMore(false);
+      setStaffSalesLastDoc(null);
       return;
     }
 
@@ -453,6 +488,14 @@ function isStorefrontCatalogEntryInSync(
       setStaffMembers([]);
       setAdminMembers([]);
       setStorefrontCatalog([]);
+      setAuditLogsHasMore(false);
+      setAuditLogsLastDoc(null);
+      setBackupsHasMore(false);
+      setBackupsLastDoc(null);
+      setStockAdjustmentsHasMore(false);
+      setStockAdjustmentsLastDoc(null);
+      setStaffSalesHasMore(false);
+      setStaffSalesLastDoc(null);
 
       const canReadCatalog =
         Boolean(staffProfile?.isActive) &&
@@ -554,7 +597,9 @@ function isStorefrontCatalogEntryInSync(
         const salesPath = `shops/${shopId}/staffSales`;
         const salesQ = query(
           collection(db, 'shops', shopId, 'staffSales'),
-          where('staffAuthUid', '==', user.uid)
+          where('staffAuthUid', '==', user.uid),
+          orderBy('saleDate', 'desc'),
+          limit(STAFF_SALES_LIVE_LIMIT)
         );
         let first = true;
         unsubs.push(
@@ -573,6 +618,10 @@ function isStorefrontCatalogEntryInSync(
                 cachedSales.length > 0;
               if (!isEmptyOfflineCache) {
                 setStaffSales(list);
+                setStaffSalesHasMore(snap.docs.length >= STAFF_SALES_LIVE_LIMIT);
+                setStaffSalesLastDoc(
+                  snap.docs.length > 0 ? snap.docs[snap.docs.length - 1] : null
+                );
                 saveCachedStaffSales(shopId, user.uid, list);
               }
               if (first) {
@@ -595,7 +644,9 @@ function isStorefrontCatalogEntryInSync(
         const ordersPath = `shops/${shopId}/websiteOrders`;
         const ordersQ = query(
           collection(db, 'shops', shopId, 'websiteOrders'),
-          where('ownerUid', '==', shopId)
+          where('ownerUid', '==', shopId),
+          where('status', 'in', ACTIVE_WEBSITE_ORDER_STATUSES),
+          orderBy('createdAt', 'desc')
         );
         let first = true;
         unsubs.push(
@@ -643,10 +694,10 @@ function isStorefrontCatalogEntryInSync(
     cachedOwnerCatalogRef.current = cachedCatalog
       ? {
           shopId: uid,
-          hasCategories: cachedCatalog.categories.length > 0,
-          hasBrands: cachedCatalog.brands.length > 0,
-          hasProducts: cachedCatalog.products.length > 0,
-          hasTemplates: cachedCatalog.productTemplates.length > 0,
+          hasCategories: cachedCatalog.hasCategories,
+          hasBrands: cachedCatalog.hasBrands,
+          hasProducts: cachedCatalog.hasProducts,
+          hasTemplates: cachedCatalog.hasTemplates,
         }
       : null;
 
@@ -665,9 +716,9 @@ function isStorefrontCatalogEntryInSync(
       }
       // Instant UI readiness when permanent catalog cache exists (live listeners keep syncing)
       if (
-        cachedCatalog.categories.length > 0 ||
-        cachedCatalog.brands.length > 0 ||
-        cachedCatalog.products.length > 0
+        cachedCatalog.hasCategories ||
+        cachedCatalog.hasBrands ||
+        cachedCatalog.hasProducts
       ) {
         setLoading(false);
       }
@@ -694,6 +745,8 @@ function isStorefrontCatalogEntryInSync(
         protectEmptyOfflineCache?: boolean;
         transitionOnUpdates?: boolean;
         extraConstraints?: QueryConstraint[];
+        pageLimit?: number;
+        onPageMeta?: (hasMore: boolean, lastDoc: QueryDocumentSnapshot | null) => void;
       }
     ) => {
       const path = `shops/${uid}/${colName}`;
@@ -717,12 +770,16 @@ function isStorefrontCatalogEntryInSync(
             const nextList = snap.docs.map(
               (d) => ({ ...(d.data() as Omit<T, 'id'>), id: d.id }) as T
             );
+            const hasMore = Boolean(options?.pageLimit && snap.docs.length >= options.pageLimit);
+            const lastDoc = snap.docs.length > 0 ? snap.docs[snap.docs.length - 1] : null;
             if (!wasFirst && options?.transitionOnUpdates) {
               startTransition(() => {
                 setter(nextList);
+                options?.onPageMeta?.(hasMore, lastDoc);
               });
             } else {
               setter(nextList);
+              options?.onPageMeta?.(hasMore, lastDoc);
             }
           }
           if (first) {
@@ -788,21 +845,52 @@ function isStorefrontCatalogEntryInSync(
       listenList<ExpenseCategory>('expenseCategories', setExpenseCategories),
       listenList<Expense>('expenses', setExpenses),
       listenList<StockMovement>('stockMovements', setStockMovements, { transitionOnUpdates: true }),
-      listenList<StockAdjustment>('stockAdjustments', setStockAdjustments),
+      listenList<StockAdjustment>('stockAdjustments', setStockAdjustments, {
+        transitionOnUpdates: true,
+        extraConstraints: [orderBy('createdAt', 'desc'), limit(STOCK_ADJUSTMENTS_LIVE_LIMIT)],
+        pageLimit: STOCK_ADJUSTMENTS_LIVE_LIMIT,
+        onPageMeta: (hasMore, lastDoc) => {
+          setStockAdjustmentsHasMore(hasMore);
+          setStockAdjustmentsLastDoc(lastDoc);
+        },
+      }),
       listenList<InventoryBatch>('inventoryBatches', setInventoryBatches, {
         transitionOnUpdates: true,
         extraConstraints: [where('status', '==', 'active')],
       }),
-      listenList<AuditLog>('auditLogs', setAuditLogs, { transitionOnUpdates: true }),
-      listenList<BackupRecord>('backups', setBackups),
+      listenList<AuditLog>('auditLogs', setAuditLogs, {
+        transitionOnUpdates: true,
+        extraConstraints: [orderBy('createdAt', 'desc'), limit(AUDIT_LOGS_LIVE_LIMIT)],
+        pageLimit: AUDIT_LOGS_LIVE_LIMIT,
+        onPageMeta: (hasMore, lastDoc) => {
+          setAuditLogsHasMore(hasMore);
+          setAuditLogsLastDoc(lastDoc);
+        },
+      }),
+      listenList<BackupRecord>('backups', setBackups, {
+        extraConstraints: [orderBy('createdAt', 'desc'), limit(BACKUPS_LIVE_LIMIT)],
+        pageLimit: BACKUPS_LIVE_LIMIT,
+        onPageMeta: (hasMore, lastDoc) => {
+          setBackupsHasMore(hasMore);
+          setBackupsLastDoc(lastDoc);
+        },
+      }),
       listenList<StaffMember>('staff', setStaffMembers),
       listenList<AdminMember>('adminMembers', setAdminMembers),
       listenList<StaffCatalogItem>('staffCatalog', setStaffCatalog),
-      listenList<StaffSale>('staffSales', setStaffSales),
+      listenList<StaffSale>('staffSales', setStaffSales, {
+        extraConstraints: [where('syncedToLedger', '==', false)],
+      }),
       listenList<StorefrontCatalogItem>('storefrontCatalog', setStorefrontCatalog),
       listenList<WebsiteOrderHeader & { items?: WebsiteOrderItem[] }>(
         'websiteOrders',
-        setRawWebsiteOrders
+        setRawWebsiteOrders,
+        {
+          extraConstraints: [
+            where('status', 'in', ACTIVE_WEBSITE_ORDER_STATUSES),
+            orderBy('createdAt', 'desc'),
+          ],
+        }
       ),
     ];
 
@@ -1312,11 +1400,22 @@ function isStorefrontCatalogEntryInSync(
         }
       }
 
+      const orderedOwnerSales = [...sales].sort((a, b) => {
+        const dateCmp = (a.saleDate || '').localeCompare(b.saleDate || '');
+        if (dateCmp !== 0) return dateCmp;
+        const aSec = (a.createdAt as { seconds?: number } | undefined)?.seconds ?? 0;
+        const bSec = (b.createdAt as { seconds?: number } | undefined)?.seconds ?? 0;
+        if (aSec !== bSec) return aSec - bSec;
+        const timeCmp = (a.saleDateTime || '').localeCompare(b.saleDateTime || '');
+        if (timeCmp !== 0) return timeCmp;
+        return (a.id || '').localeCompare(b.id || '');
+      });
+
       const nextCompletedMap = new Map<string, string>();
       let cancelledCount = 0;
       let rollingHash = 2166136261;
 
-      for (const sale of sales) {
+      for (const sale of orderedOwnerSales) {
         if (!sale.id) continue;
         if (sale.status === 'cancelled') {
           cancelledCount += 1;
@@ -1339,7 +1438,15 @@ function isStorefrontCatalogEntryInSync(
         }
       }
 
-      for (const ss of staffSales) {
+      const orderedStaffSales = [...staffSales].sort((a, b) => {
+        const dateCmp = (a.saleDate || '').localeCompare(b.saleDate || '');
+        if (dateCmp !== 0) return dateCmp;
+        const timeCmp = (a.saleDateTime || '').localeCompare(b.saleDateTime || '');
+        if (timeCmp !== 0) return timeCmp;
+        return (a.id || '').localeCompare(b.id || '');
+      });
+
+      for (const ss of orderedStaffSales) {
         if (ss.status === 'cancelled' || !ss.id || ss.syncedToLedger) continue;
         const staffPids = (ss.items || []).map((i) => i.productId).filter(Boolean);
         completedSales.push({
@@ -1583,6 +1690,14 @@ function isStorefrontCatalogEntryInSync(
       storefrontCatalog: sortedStorefrontCatalog,
       websiteOrders: sortedWebsiteOrders,
       loading,
+      auditLogsHasMore,
+      auditLogsLastDoc,
+      backupsHasMore,
+      backupsLastDoc,
+      stockAdjustmentsHasMore,
+      stockAdjustmentsLastDoc,
+      staffSalesHasMore,
+      staffSalesLastDoc,
     }),
     [
       settings,
@@ -1609,6 +1724,14 @@ function isStorefrontCatalogEntryInSync(
       sortedStorefrontCatalog,
       sortedWebsiteOrders,
       loading,
+      auditLogsHasMore,
+      auditLogsLastDoc,
+      backupsHasMore,
+      backupsLastDoc,
+      stockAdjustmentsHasMore,
+      stockAdjustmentsLastDoc,
+      staffSalesHasMore,
+      staffSalesLastDoc,
     ]
   );
 

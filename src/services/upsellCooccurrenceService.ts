@@ -1197,7 +1197,14 @@ export async function syncCooccurrenceWithBackend(params: {
           scheduleFirestorePersistence(shopId, state);
         }
       } else if (validCompletedSales.length > 0) {
-        const missingSales = validCompletedSales.filter((sale) => !state.processedSet.has(sale.saleId));
+        const bufferSaturated =
+          state.store.processedSaleIds.length >= MAX_PROCESSED_SALE_IDS &&
+          state.store.totalCompletedSales >= MAX_PROCESSED_SALE_IDS;
+        const candidateSales =
+          bufferSaturated && validCompletedSales.length > MAX_PROCESSED_SALE_IDS
+            ? validCompletedSales.slice(-MAX_PROCESSED_SALE_IDS)
+            : validCompletedSales;
+        const missingSales = candidateSales.filter((sale) => !state.processedSet.has(sale.saleId));
         if (missingSales.length > 0) {
           let rebuiltAny = false;
           for (let i = 0; i < missingSales.length; i += SERVER_REBUILD_BATCH_SIZE) {
@@ -1284,8 +1291,16 @@ export function scheduleCooccurrenceBackfill(
   state.backfillGeneration += 1;
   const generation = state.backfillGeneration;
 
+  const bufferSaturated =
+    state.store.processedSaleIds.length >= MAX_PROCESSED_SALE_IDS &&
+    state.store.totalCompletedSales >= MAX_PROCESSED_SALE_IDS;
+  const startIdx =
+    bufferSaturated && completedSales.length > MAX_PROCESSED_SALE_IDS
+      ? completedSales.length - MAX_PROCESSED_SALE_IDS
+      : 0;
+
   const pending: CooccurrenceSaleInput[] = [];
-  for (let i = 0; i < completedSales.length; i += 1) {
+  for (let i = startIdx; i < completedSales.length; i += 1) {
     const sale = completedSales[i];
     if (!sale || sale.status === 'cancelled' || !sale.saleId) continue;
     if (!state.processedSet.has(sale.saleId)) {

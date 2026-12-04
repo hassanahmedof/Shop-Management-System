@@ -25,12 +25,13 @@ import {
   Wrench,
   X,
 } from 'lucide-react';
-import { useEffect, useRef, useState } from 'react';
+import type { QueryDocumentSnapshot } from 'firebase/firestore';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { BrandManagerSection } from '../components/BrandManagerSection';
 import { CatalogTemplateManagerSection } from '../components/CatalogTemplateManagerSection';
 import { CompactSection } from '../components/CompactSection';
 import { SupplierEditModal } from '../components/SupplierEditModal';
-import type { Supplier } from '../types/shop';
+import type { BackupRecord, Supplier } from '../types/shop';
 import { useAuth } from '../contexts/AuthContext';
 import { useGoogleSheetsSync } from '../contexts/GoogleSheetsSyncContext';
 import { useShopData } from '../contexts/ShopDataContext';
@@ -59,10 +60,21 @@ import {
   updateShopSettings,
 } from '../services/shopInitService';
 import {
+  fetchAllStockAdjustmentsForExport,
+  fetchBackupsCount,
+  fetchBackupsPage,
+  mergeByIdKeepingPrimary,
+} from '../services/historyPaginationService';
+import {
   createSupplier,
   deleteSupplier,
 } from '../services/supplierService';
-import { formatDateDDMMYYYY, formatDateTimeKarachi, getKarachiDateIso } from '../utils/formatters';
+import {
+  formatDateDDMMYYYY,
+  formatDateTimeKarachi,
+  formatNumber,
+  getKarachiDateIso,
+} from '../utils/formatters';
 
 export function SettingsPage() {
   const { user, shopId } = useAuth();
@@ -84,9 +96,63 @@ export function SettingsPage() {
     expenses,
     stockMovements,
     stockAdjustments,
+    stockAdjustmentsHasMore,
     auditLogs,
     backups,
+    backupsHasMore,
+    backupsLastDoc,
   } = useShopData();
+
+  const [olderBackups, setOlderBackups] = useState<BackupRecord[]>([]);
+  const [olderBackupsCursor, setOlderBackupsCursor] = useState<QueryDocumentSnapshot | null>(null);
+  const [olderBackupsHasMore, setOlderBackupsHasMore] = useState<boolean | null>(null);
+  const [loadingOlderBackups, setLoadingOlderBackups] = useState(false);
+  const [backupsTotalCount, setBackupsTotalCount] = useState<number | null>(null);
+
+  useEffect(() => {
+    setOlderBackups([]);
+    setOlderBackupsCursor(null);
+    setOlderBackupsHasMore(null);
+    setBackupsTotalCount(null);
+    if (!activeShopId) return;
+    let active = true;
+    void fetchBackupsCount(activeShopId).then((cnt) => {
+      if (active && cnt !== null) setBackupsTotalCount(cnt);
+    });
+    return () => {
+      active = false;
+    };
+  }, [activeShopId]);
+
+  const displayedBackups = useMemo(
+    () => mergeByIdKeepingPrimary(backups, olderBackups),
+    [backups, olderBackups]
+  );
+  const canLoadMoreBackups = olderBackupsHasMore ?? Boolean(backupsHasMore);
+
+  const handleLoadOlderBackups = async () => {
+    if (!activeShopId || loadingOlderBackups || !canLoadMoreBackups) return;
+    setLoadingOlderBackups(true);
+    try {
+      const oldest = displayedBackups[displayedBackups.length - 1];
+      const page = await fetchBackupsPage(activeShopId, {
+        pageSize: 50,
+        afterDoc: olderBackupsCursor ?? backupsLastDoc ?? null,
+        afterValue: oldest?.createdAt,
+      });
+      setOlderBackups((prev) => mergeByIdKeepingPrimary(prev, page.items));
+      setOlderBackupsCursor(page.lastDoc);
+      setOlderBackupsHasMore(page.hasMore);
+    } catch (err) {
+      showToast({
+        title: 'Failed to Load Backups',
+        message: err instanceof Error ? err.message : 'Unable to fetch older backup snapshots.',
+        tone: 'error',
+      });
+    } finally {
+      setLoadingOlderBackups(false);
+    }
+  };
 
   const [shopName, setShopName] = useState('');
   const [ownerName, setOwnerName] = useState('');
@@ -260,6 +326,16 @@ export function SettingsPage() {
     exportingBackupLockRef.current = true;
     setExportingBackup(true);
     try {
+      let exportStockAdjustments = stockAdjustments;
+      if (stockAdjustmentsHasMore) {
+        try {
+          const allAdjustments = await fetchAllStockAdjustmentsForExport(activeShopId);
+          exportStockAdjustments = mergeByIdKeepingPrimary(stockAdjustments, allAdjustments);
+        } catch {
+          // Fall back to loaded window if offline
+        }
+      }
+
       const payload = {
         exportedAt: new Date().toISOString(),
         timezone: 'Asia/Karachi',
@@ -277,7 +353,7 @@ export function SettingsPage() {
         expenseCategories,
         expenses,
         stockMovements,
-        stockAdjustments,
+        stockAdjustments: exportStockAdjustments,
       };
 
       const json = JSON.stringify(payload, null, 2);
@@ -290,8 +366,9 @@ export function SettingsPage() {
       URL.revokeObjectURL(url);
 
       const totalCount =
-        products.length + sales.length + purchases.length + expenses.length + stockAdjustments.length;
+        products.length + sales.length + purchases.length + expenses.length + exportStockAdjustments.length;
       await recordBackupSnapshot(activeShopId, 'manual', totalCount, 'Manual JSON backup downloaded');
+      setBackupsTotalCount((prev) => (prev !== null ? prev + 1 : null));
       showToast({
         title: 'Backup Exported',
         message: 'Downloaded JSON snapshot for all shop records.',
@@ -1842,7 +1919,11 @@ export function SettingsPage() {
                           products.some((p) => p.supplierId === s.id) ||
                           purchases.some((p) => p.supplierId === s.id);
                         try {
-                          await deleteSupplier(activeShopId, s.id, { hasLinkedRecords });
+                          await deleteSupplier(
+                            activeShopId,
+                            s.id,
+                            hasLinkedRecords ? { hasLinkedRecords: true } : undefined
+                          );
                           showToast({
                             title: 'Supplier Deleted',
                             message: `"${s.name}" removed.`,
@@ -1982,7 +2063,7 @@ export function SettingsPage() {
         <CompactSection
           title="Data Backups"
           subtitle={`Last: ${settings?.lastBackupAt ? formatDateDDMMYYYY(settings.lastBackupAt) : 'Not recorded'}`}
-          summary={`${backups.length} snapshots`}
+          summary={`${formatNumber(backupsTotalCount ?? displayedBackups.length)} snapshots`}
           collapsible
           defaultOpen={false}
           actions={
@@ -1999,10 +2080,10 @@ export function SettingsPage() {
           bodyClassName="p-3.5 sm:p-4"
         >
           <div className="divide-y divide-[var(--cm-border)] max-h-52 overflow-y-auto">
-            {backups.length === 0 ? (
+            {displayedBackups.length === 0 ? (
               <div className="py-3 text-xs text-[var(--cm-text-muted)]">No backup snapshots recorded yet.</div>
             ) : (
-              backups.slice(0, 15).map((b) => (
+              displayedBackups.map((b) => (
                 <div key={b.id} className="py-2 flex items-center justify-between gap-2 text-xs">
                   <div className="min-w-0 truncate">
                     <span className="font-semibold capitalize text-[var(--cm-text-primary)]">{b.backupType}</span>
@@ -2015,6 +2096,22 @@ export function SettingsPage() {
               ))
             )}
           </div>
+          {canLoadMoreBackups && (
+            <div className="pt-2.5 mt-2 border-t border-[var(--cm-border)] flex items-center justify-between gap-2 text-xs">
+              <span className="text-[var(--cm-text-muted)] font-mono-num">
+                Showing {formatNumber(displayedBackups.length)}
+                {backupsTotalCount !== null ? ` of ${formatNumber(backupsTotalCount)}` : ''} snapshots
+              </span>
+              <button
+                type="button"
+                disabled={loadingOlderBackups}
+                onClick={() => void handleLoadOlderBackups()}
+                className="px-2.5 py-1 text-xs font-semibold text-[var(--cm-accent-text)] bg-[var(--cm-bg-surface)] border border-[var(--cm-border)] hover:bg-[var(--cm-bg-hover)] disabled:opacity-50 rounded-lg cursor-pointer"
+              >
+                {loadingOlderBackups ? 'Loading...' : 'Load Older Backups'}
+              </button>
+            </div>
+          )}
         </CompactSection>
 
         <CompactSection

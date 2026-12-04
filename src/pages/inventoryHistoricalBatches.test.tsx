@@ -53,8 +53,8 @@ vi.mock('../contexts/ShopDataContext', () => ({
   }),
 }));
 
-vi.mock('../services/shopService', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('../services/shopService')>();
+vi.mock('../services/stockAdjustmentService', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../services/stockAdjustmentService')>();
   return {
     ...actual,
     createStockAdjustment: vi.fn(),

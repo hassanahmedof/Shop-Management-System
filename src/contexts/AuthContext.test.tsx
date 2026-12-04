@@ -58,7 +58,7 @@ vi.mock('firebase/firestore', () => ({
   ),
 }));
 
-vi.mock('../services/shopService', () => ({
+vi.mock('../services/shopInitService', () => ({
   ensureShopInitialized: vi.fn(async () => undefined),
   recordOwnerLoginAudit: vi.fn(async () => undefined),
 }));

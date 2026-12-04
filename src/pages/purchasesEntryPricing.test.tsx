@@ -100,11 +100,14 @@ vi.mock('../contexts/ShopDataContext', () => ({
   }),
 }));
 
-vi.mock('../services/shopService', () => ({
+vi.mock('../services/purchasesService', () => ({
   createPurchase: mockState.createPurchase,
-  createSupplier: mockState.createSupplier,
   cancelPurchase: mockState.cancelPurchase,
   settlePurchaseBalance: mockState.settlePurchaseBalance,
+}));
+
+vi.mock('../services/supplierService', () => ({
+  createSupplier: mockState.createSupplier,
   updateSupplier: mockState.updateSupplier,
 }));
 

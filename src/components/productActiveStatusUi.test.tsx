@@ -81,14 +81,26 @@ vi.mock('../contexts/ShopDataContext', () => ({
   }),
 }));
 
-vi.mock('../services/shopService', () => ({
+vi.mock('../services/productService', () => ({
   createProduct: (...args: unknown[]) => mockState.createProduct(...(args as [])),
   updateProduct: (...args: unknown[]) => mockState.updateProduct(...(args as [])),
   deleteProduct: vi.fn(),
+}));
+
+vi.mock('../services/categoryBrandService', () => ({
   createBrand: vi.fn(),
   createCategory: vi.fn(),
+}));
+
+vi.mock('../services/supplierService', () => ({
   createSupplier: vi.fn(),
+}));
+
+vi.mock('../services/catalogTemplateService', () => ({
   createProductTemplate: vi.fn(),
+}));
+
+vi.mock('../services/salesService', () => ({
   createSale: (...args: unknown[]) => mockState.createSale(...(args as [])),
   editSale: vi.fn(),
   cancelSale: vi.fn(),

@@ -48,14 +48,20 @@ import {
 } from '../services/discordNotificationService';
 import {
   createCategory,
-  createExpenseCategory,
-  createSupplier,
   deleteCategory,
+} from '../services/categoryBrandService';
+import {
+  createExpenseCategory,
   deleteExpenseCategory,
-  deleteSupplier,
+} from '../services/expensesService';
+import {
   recordBackupSnapshot,
   updateShopSettings,
-} from '../services/shopService';
+} from '../services/shopInitService';
+import {
+  createSupplier,
+  deleteSupplier,
+} from '../services/supplierService';
 import { formatDateDDMMYYYY, formatDateTimeKarachi, getKarachiDateIso } from '../utils/formatters';
 
 export function SettingsPage() {

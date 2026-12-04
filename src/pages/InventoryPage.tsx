@@ -10,7 +10,7 @@ import {
   createStockAdjustment,
   fetchHistoricalInventoryBatches,
   mergeInventoryBatches,
-} from '../services/shopService';
+} from '../services/stockAdjustmentService';
 import type { InventoryBatch, Product } from '../types/shop';
 import {
   formatDateDDMMYYYY,

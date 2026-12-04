@@ -1,7 +1,7 @@
 import { AlertCircle, Save, X } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import { useToast } from '../contexts/ToastContext';
-import { updateSupplier } from '../services/shopService';
+import { updateSupplier } from '../services/supplierService';
 import type { Supplier } from '../types/shop';
 import { formatPKR } from '../utils/formatters';
 

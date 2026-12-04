@@ -21,7 +21,7 @@ import {
   loadCachedStaffSession,
   saveCachedStaffSession,
 } from '../services/offlineSyncService';
-import { ensureShopInitialized, recordOwnerLoginAudit } from '../services/shopService';
+import { ensureShopInitialized, recordOwnerLoginAudit } from '../services/shopInitService';
 import { lookupStaffLogin, recordStaffLoginAudit } from '../services/staffService';
 import type { AdminAuthMap, SessionRole, StaffAuthMap, StaffMember } from '../types/shop';
 import {

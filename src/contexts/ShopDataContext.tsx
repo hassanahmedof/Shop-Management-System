@@ -27,14 +27,16 @@ import {
   saveCachedStaffCatalog,
   saveCachedStaffSales,
 } from '../services/offlineSyncService';
+import { ensureProductsActiveStatus } from '../services/shopBase';
+import {
+  recordBackupSnapshot,
+  resetShopInitializationCache,
+} from '../services/shopInitService';
 import {
   ensureDefaultBrands,
   ensureDefaultCategories,
   ensureDefaultProductTemplates,
-  ensureProductsActiveStatus,
-  recordBackupSnapshot,
-  resetShopInitializationCache,
-} from '../services/shopService';
+} from '../services/catalogBackfillService';
 import {
   ensureUsernameStaffLookupIndexes,
   getCatalogAllowedUids,

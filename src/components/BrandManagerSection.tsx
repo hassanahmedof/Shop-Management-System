@@ -6,7 +6,7 @@ import {
   deleteBrand,
   toggleBrandStatus,
   updateBrand,
-} from '../services/shopService';
+} from '../services/categoryBrandService';
 import type { Brand, Category, Product } from '../types/shop';
 import {
   findExactBrandMatch,

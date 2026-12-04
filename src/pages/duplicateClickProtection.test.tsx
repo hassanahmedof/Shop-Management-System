@@ -199,25 +199,67 @@ vi.mock('../hooks/useSalesAssistant', () => ({
   }),
 }));
 
-vi.mock('../services/shopService', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('../services/shopService')>();
+vi.mock('../services/purchasesService', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../services/purchasesService')>();
   return {
     ...actual,
     cancelPurchase: (...args: unknown[]) => mockStore.cancelPurchase(...(args as [])),
     settlePurchaseBalance: (...args: unknown[]) => mockStore.settlePurchaseBalance(...(args as [])),
+  };
+});
+
+vi.mock('../services/supplierService', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../services/supplierService')>();
+  return {
+    ...actual,
     createSupplier: (...args: unknown[]) => mockStore.createSupplier(...(args as [])),
     updateSupplier: (...args: unknown[]) => mockStore.updateSupplier(...(args as [])),
+  };
+});
+
+vi.mock('../services/salesService', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../services/salesService')>();
+  return {
+    ...actual,
     cancelSale: (...args: unknown[]) => mockStore.cancelSale(...(args as [])),
     editSale: (...args: unknown[]) => mockStore.editSale(...(args as [])),
+  };
+});
+
+vi.mock('../services/expensesService', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../services/expensesService')>();
+  return {
+    ...actual,
     createExpense: (...args: unknown[]) => mockStore.createExpense(...(args as [])),
     deleteExpense: (...args: unknown[]) => mockStore.deleteExpense(...(args as [])),
     createExpenseCategory: (...args: unknown[]) => mockStore.createExpenseCategory(...(args as [])),
+  };
+});
+
+vi.mock('../services/productService', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../services/productService')>();
+  return {
+    ...actual,
     deleteProduct: (...args: unknown[]) => mockStore.deleteProduct(...(args as [])),
+  };
+});
+
+vi.mock('../services/categoryBrandService', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../services/categoryBrandService')>();
+  return {
+    ...actual,
     createCategory: (...args: unknown[]) => mockStore.createCategory(...(args as [])),
     deleteCategory: (...args: unknown[]) => mockStore.deleteCategory(...(args as [])),
+    toggleBrandStatus: (...args: unknown[]) => mockStore.toggleBrandStatus(...(args as [])),
+  };
+});
+
+vi.mock('../services/shopInitService', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../services/shopInitService')>();
+  return {
+    ...actual,
     updateShopSettings: (...args: unknown[]) => mockStore.updateShopSettings(...(args as [])),
     recordBackupSnapshot: (...args: unknown[]) => mockStore.recordBackupSnapshot(...(args as [])),
-    toggleBrandStatus: (...args: unknown[]) => mockStore.toggleBrandStatus(...(args as [])),
   };
 });
 

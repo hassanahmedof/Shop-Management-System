@@ -21,13 +21,13 @@ import {
   type SearchableProductItem,
 } from '../services/productSearchService';
 import { computeTopActivityValues } from '../services/recordSearchService';
+import { selectMinimalFifoBatchPrefix } from '../services/inventoryBatchService';
 import {
   cancelSale,
   createSale,
   editSale,
   type SaleLineDraft,
-  selectMinimalFifoBatchPrefix,
-} from '../services/shopService';
+} from '../services/salesService';
 import type { InventoryBatch, PaymentMethod, Product, Sale, SaleItem } from '../types/shop';
 import {
   csvSafe,

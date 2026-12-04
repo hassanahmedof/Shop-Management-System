@@ -25,12 +25,14 @@ import { computeTopActivityValues } from '../services/recordSearchService';
 import {
   createBrand,
   createCategory,
+} from '../services/categoryBrandService';
+import { createProductTemplate } from '../services/catalogTemplateService';
+import {
   createProduct,
-  createProductTemplate,
-  createSupplier,
   deleteProduct,
   updateProduct,
-} from '../services/shopService';
+} from '../services/productService';
+import { createSupplier } from '../services/supplierService';
 import type { OriginType, Product, ProductPackagingUnit, ProductTemplate } from '../types/shop';
 import {
   calcProfitMarginPct,

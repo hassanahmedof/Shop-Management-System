@@ -19,7 +19,7 @@ import {
   runLiveCatalogAuditAndSync,
   toggleProductTemplateStatus,
   updateProductTemplate,
-} from '../services/shopService';
+} from '../services/catalogTemplateService';
 import type {
   Brand,
   Category,

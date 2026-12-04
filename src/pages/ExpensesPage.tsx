@@ -20,7 +20,7 @@ import {
   createExpenseCategory,
   deleteExpense,
   updateExpense,
-} from '../services/shopService';
+} from '../services/expensesService';
 import type { Expense, PaymentMethod } from '../types/shop';
 import {
   formatDateDDMMYYYY,

@@ -13,10 +13,10 @@ import {
 import {
   cancelPurchase,
   createPurchase,
-  createSupplier,
   settlePurchaseBalance,
   type PurchaseLineDraft,
-} from '../services/shopService';
+} from '../services/purchasesService';
+import { createSupplier } from '../services/supplierService';
 import type { PaymentMethod, Product, Purchase, PurchaseItem, Supplier } from '../types/shop';
 import {
   formatDateDDMMYYYY,

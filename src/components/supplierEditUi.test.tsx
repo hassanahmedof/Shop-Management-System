@@ -91,16 +91,28 @@ vi.mock('../contexts/ShopDataContext', () => ({
   }),
 }));
 
-vi.mock('../services/shopService', () => ({
+vi.mock('../services/categoryBrandService', () => ({
   createCategory: vi.fn(),
+  deleteCategory: vi.fn(),
+}));
+
+vi.mock('../services/expensesService', () => ({
   createExpenseCategory: vi.fn(),
+  deleteExpenseCategory: vi.fn(),
+}));
+
+vi.mock('../services/supplierService', () => ({
   createSupplier: (...args: unknown[]) => mockState.createSupplier(...(args as [])),
   updateSupplier: (...args: unknown[]) => mockState.updateSupplier(...(args as [])),
   deleteSupplier: (...args: unknown[]) => mockState.deleteSupplier(...(args as [])),
-  deleteCategory: vi.fn(),
-  deleteExpenseCategory: vi.fn(),
+}));
+
+vi.mock('../services/shopInitService', () => ({
   recordBackupSnapshot: vi.fn(),
   updateShopSettings: vi.fn(),
+}));
+
+vi.mock('../services/purchasesService', () => ({
   createPurchase: vi.fn(),
   cancelPurchase: vi.fn(),
   settlePurchaseBalance: vi.fn(),

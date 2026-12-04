@@ -9,7 +9,7 @@ import {
   computeTopActivityValues,
   queryOwnerCollectionSlice,
 } from '../services/recordSearchService';
-import { createStockAdjustment } from '../services/shopService';
+import { createStockAdjustment } from '../services/stockAdjustmentService';
 import type { AdjustmentType, Product } from '../types/shop';
 import { formatDateDDMMYYYY, formatNumber, getKarachiDateIso } from '../utils/formatters';
 import {

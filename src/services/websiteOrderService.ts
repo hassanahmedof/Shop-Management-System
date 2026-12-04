@@ -33,14 +33,14 @@ import { recordPerfMetric, startPerfTimer } from '../utils/perfMonitor';
 import { WEBSITE_STOREFRONT_ID, WEBSITE_STOREFRONT_LABEL } from '../utils/sellerAttribution';
 import { enqueueSheetsBackgroundTask } from './backgroundTaskQueue';
 import { notifyDiscordTransaction } from './discordNotificationService';
+import { generateTxnNumber } from './shopBase';
+import { fetchCandidateActiveBatchIds } from './inventoryBatchService';
 import {
-  fetchCandidateActiveBatchIds,
   fetchSaleItemsAndReferencedBatches,
-  generateTxnNumber,
   normalizeAndMergeSaleLines,
   stageCancelSaleLedgerWrites,
   stageValidatedSaleLedgerWrites,
-} from './shopService';
+} from './saleLedgerService';
 import {
   enqueueCooccurrenceMutationReconcile,
   enqueueSaleCooccurrenceUpdate,

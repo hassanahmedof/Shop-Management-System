@@ -18,13 +18,15 @@
     - **Region:** `asia-southeast1`
     - **Config Artifact Written:** `firebase-applet-config.json` *(all secrets/tokens omitted from reports)*.
 - **Firebase CLI & Runtime Access Check:**
-  - `firebase --version`: `15.37.0`
+  - `firebase --version`: `15.37.0` (`gcloud` CLI: not installed)
   - `firebase login:list`: `No authorized accounts, run "firebase login"`
   - `firebase projects:list`: Failed (`Failed to list Firebase projects` — unauthenticated CLI)
-  - `GOOGLE_APPLICATION_CREDENTIALS`, `FIREBASE_TOKEN`, `OWNER_EMAIL`, `OWNER_GATE_SECRET`, `SESSION_SECRET`, `SERVICE_ACCOUNT_ENCRYPTION_KEY`: All **`UNSET`** in container environment
+  - `firebase.json` & `.firebaserc`: **Absent** from repository root (not created without explicit approval)
+  - `firestore.indexes.json`: **Present** at repository root (`25` composite index definitions total: `14` baseline + `11` Group 1)
+  - `GOOGLE_APPLICATION_CREDENTIALS`, `FIREBASE_TOKEN`, `FIREBASE_PROJECT_ID`, `FIREBASE_DATABASE_ID`, `VITE_FIREBASE_PROJECT_ID`, `VITE_FIREBASE_DATABASE_ID`, `OWNER_EMAIL`, `OWNER_GATE_SECRET`, `SESSION_SECRET`, `SERVICE_ACCOUNT_ENCRYPTION_KEY`: All **`UNSET`** in container environment
   - Local Emulator Suite / `java`: Not installed (`~/.cache/firebase/emulators` absent, `which java` empty)
 
-> **Rollout Gate Decision:** Because the Firebase CLI is unauthenticated, `.firebaserc` / `firebase.json` are absent, and no live Firestore admin/CLI access is available in this sandbox, **live index verification, index deployment, staging data testing, and production deployment were NOT performed**.
+> **Rollout Gate Decision (Stopped at Step 1):** Because the Firebase CLI is unauthenticated, `firebase.json` and `.firebaserc` are absent, and no live Firestore admin/CLI credentials are available in this sandbox, **Step 2 (staging index deployment) and Step 3 (live staging verification) were NOT executed**, and production deployment remains strictly blocked.
 
 ---
 
@@ -109,14 +111,14 @@ All **11 Group 1 composite indexes** in `firestore.indexes.json` were cross-chec
 
 ## 6. Remaining Risks & Required Access / Steps to Proceed
 
-1. **Required Access to Deploy & Verify Indexes on Staging (`gen-lang-client-0942179409`):**
-   - Authenticate Firebase CLI (`firebase login` or `FIREBASE_TOKEN` / CI service account with Cloud Datastore Index Admin / Firebase Admin permissions on `gen-lang-client-0942179409`).
-   - Add or configure `firebase.json` (referencing `"firestore": { "rules": "firestore.rules", "indexes": "firestore.indexes.json" }`) and `.firebaserc` pointing explicitly to the verified staging target (`gen-lang-client-0942179409`, database `ai-studio-36596f53-ce10-4ba0-aae2-9d7f9051d6fe`).
-   - Deploy **indexes only**:
+1. **Required Access & Configuration to Deploy & Verify Indexes on Staging (`gen-lang-client-0942179409`):**
+   - Authenticate Firebase CLI (`firebase login` or `FIREBASE_TOKEN` / `GOOGLE_APPLICATION_CREDENTIALS` service account with Cloud Datastore Index Admin / Firebase Admin permissions on `gen-lang-client-0942179409`).
+   - With explicit approval, add `firebase.json` targeting the exact named staging database (`"firestore": { "database": "ai-studio-36596f53-ce10-4ba0-aae2-9d7f9051d6fe", "rules": "firestore.rules", "indexes": "firestore.indexes.json" }`) and `.firebaserc` mapping the staging alias to `gen-lang-client-0942179409` (Confirm first whether `gen-lang-client-0942179409` / `ai-studio-36596f53-ce10-4ba0-aae2-9d7f9051d6fe` is strictly your intended staging target and not production).
+   - Deploy **indexes only** (never rules/hosting/functions):
      ```bash
      firebase deploy --only firestore:indexes --project gen-lang-client-0942179409
      ```
-   - Confirm all 11 composite indexes reach **`Enabled`** status in Firebase Console → Firestore (`ai-studio-36596f53-ce10-4ba0-aae2-9d7f9051d6fe`) → Indexes.
+   - Confirm all 11 Group 1 composite indexes reach **`Enabled`** status in Firebase Console → Firestore (`ai-studio-36596f53-ce10-4ba0-aae2-9d7f9051d6fe`) → Indexes.
 2. **Required Runtime Configuration for Live Staging Testing:**
    - Configure staging server environment secrets (`OWNER_EMAIL`, `OWNER_GATE_SECRET`, `SESSION_SECRET`, `SERVICE_ACCOUNT_ENCRYPTION_KEY`, and optional `GOOGLE_SERVICE_ACCOUNT_JSON` / staging `GOOGLE_SPREADSHEET_ID`) before running `npm start` or `npm run dev`.
    - Execute Staging Verification Tests 1–9 against staging test data only, confirm zero `FAILED_PRECONDITION` or `permission-denied` errors in browser/server logs, and update this report with observed results.

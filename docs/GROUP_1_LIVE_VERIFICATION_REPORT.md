@@ -62,25 +62,29 @@ All **11 Group 1 composite indexes** in `firestore.indexes.json` were cross-chec
 | 2 | **Stock Adjustments** (`limit(100)` + Load Older + lossless export) | **NOT TESTED** | **NOT TESTED** | `mergeByIdKeepingPrimary` + `150`-row lossless merge unit test passes | Seed `>120` `stockAdjustments`; verify initial 100, Inventory Damaged tab pagination, and JSON backup completeness |
 | 3 | **Backups** (`limit(50)` + Load Older + server total count) | **NOT TESTED** | **NOT TESTED** | `BACKUPS_LIVE_LIMIT === 50` & merge helper verified | Seed `>60` `backups` snapshots; verify initial 50, total KPI badge (`getCountFromServer`), and `"Load Older Backups"` |
 | 4 | **Website Orders** (Active live queue + Delivered/Cancelled historical pagination) | **NOT TESTED** | **NOT TESTED** | `ACTIVE_WEBSITE_ORDER_STATUSES` & `HISTORICAL_WEBSITE_ORDER_STATUSES` verified | Verify active queue updates live and `Delivered` / `Cancelled/Rejected` load via `50`-row pages + server counts |
-| 5 | **Staff Sales** (Owner unsynced-only reconciliation + Staff Load Older + live `allTotal`/`allCount`) | **NOT TESTED** | **NOT TESTED** | `STAFF_SALES_LIVE_LIMIT === 100` & offline queue regression tests pass | Seed `>105` staff bills; verify owner loads only `syncedToLedger == false`, staff paginates older bills, and new sale #106 updates `allCount`/`allTotal` live |
+| 5 | **Staff Sales** (Owner unsynced-only reconciliation + Staff Load Older + live `allTotal`/`allCount`) | **NOT TESTED** | **NOT TESTED** | `STAFF_SALES_LIVE_LIMIT === 100`, offline queue, and `StaffPortalView.test.tsx` (6 tests: initial load, `<100`, `>=100`, backdated offline sync, out-of-order race, cancelled filtering) pass | Seed `>105` staff bills; verify owner loads only `syncedToLedger == false`, staff paginates older bills, and new sale #106 updates `allCount`/`allTotal` live |
 | 6 | **Delete Protection** (Historical `saleItems`/`purchaseItems`/`products`/`purchases` blocks delete) | **NOT TESTED** | **NOT TESTED** | Mocked `deleteProduct` & `deleteSupplier` tests pass even with `{ hasHistoricalTransactions: false }` / `{ hasLinkedRecords: false }` | Attempt delete in staging UI on product/supplier linked only to historical records; confirm `limit(1)` query blocks deletion |
 | 7 | **Offline Storage** (Compact owner cache, 1.5 MB staff cap, `QuotaExceededError` sale queue recovery) | **NOT TESTED** | **NOT TESTED** | `10,000`-product jsdom `localStorage` test passes (`<500B` owner meta, 1.5 MB cap, queue eviction retry, low-stock pruning) | Verify in real browser DevTools with 10k SKUs / simulated storage cap during offline checkout & reconnect sync |
 | 8 | **Upsell Co-occurrence** (`>2,000` sales: zero auto `/rebuild` loops on boot + new sale ingestion) | **NOT TESTED** | **NOT TESTED** | `2,150`-sale `upsellCooccurrenceService.test.ts` regression passes | Seed `>2,050` completed sales in staging + running Express server; verify 0 `/rebuild` calls on reload and 2,051st sale ingests cleanly |
 | 9 | **Google Sheets** (`Stock Adjustments` sync exports `>100` rows without duplicates) | **NOT TESTED** | **NOT TESTED** | `150`-row `mergeByIdKeepingPrimary` + `mapStockAdjustmentsRows` unit test passes | Connect staging Google Sheet + `>100` adjustments; run manual/auto sync and inspect target sheet row count & IDs |
 
 ### Existing Core Functionality Regression Status
-- **Automated Regression Verification (`PASS` in mocked unit suite):** Existing Vitest suites covering FIFO batch costing, sales/purchase create/edit/cancel, supplier editing, inventory batch loading, startup TTL optimization, Firestore rules security specs, Google Sheets sync queue, and AuthContext listener stability all passed (`36` files, `176` tests).
+- **Automated Regression Verification (`PASS` in mocked unit suite):** Existing Vitest suites covering FIFO batch costing, sales/purchase create/edit/cancel, supplier editing, inventory batch loading, startup TTL optimization, Firestore rules security specs, Google Sheets sync queue, AuthContext listener stability, and `StaffPortalView` summary refresh guards all passed (`37` files, `182` tests).
 - **Live Staging Core Regression Verification (`NOT TESTED`):** Browser console/network logs and live Express server logs could not be inspected against a running staging Firebase + Express instance due to missing CLI/server credentials.
 
 ---
 
 ## 4. Bugs Found & Fixes Applied During Verification Audit
 
-1. **Stale Staff Lifetime KPIs Past 100 Bills (`src/pages/StaffPortalView.tsx`):**
-   - **Issue Found:** When a staff user already had `>= 100` bills (`staffSalesHasMore === true`), `remoteCompletedSummary` (`fetchStaffCompletedSalesSummary`) only fetched on `[shopId, user?.uid]` mount. Creating a new online bill or draining an offline queued bill pushed the 100th bill out of the bounded `limit(100)` listener, leaving `ownStats.allCount` and `ownStats.allTotal` stale until page refresh.
-   - **Fix Applied:** Added `refreshRemoteCompletedSummary` in `src/pages/StaffPortalView.tsx`, invoked directly on online `createStaffSale(...)` completion and automatically when `headRemoteSaleId` updates while `staffSalesHasMore` is `true` (costing `0` extra reads on initial mount or `<100`-bill accounts).
-2. **Additional Automated Coverage (`src/services/group1Scalability.test.ts`):**
+1. **Stale Staff Lifetime KPIs & Redundant Summary Refreshes (`src/pages/StaffPortalView.tsx`):**
+   - **Initial Issue Found:** When a staff user already had `>= 100` bills (`staffSalesHasMore === true`), `remoteCompletedSummary` (`fetchStaffCompletedSalesSummary`) only fetched on `[shopId, user?.uid]` mount, leaving `ownStats.allCount`/`allTotal` stale after new bills until refresh.
+   - **Follow-up Fix Applied:**
+     - Removed the redundant direct `refreshRemoteCompletedSummary()` call inside `handleSaveStaffSale` (`createStaffSale(...)`), preventing extra aggregation queries below 100 bills and preventing double aggregation requests when `>= 100` bills exist.
+     - Replaced `headRemoteSaleId` tracking with `remoteSalesFingerprint` (keyed by remote `id:status:totalAmount`, ignoring `syncedToLedger` metadata changes) so initial snapshot hydration triggers `0` duplicate requests, `< 100`-bill accounts stay exact from live listener + local pending sales with `0` post-sale aggregation calls, and `>= 100`-bill accounts trigger exactly `1` refresh per remote change (including backdated offline-to-Firestore syncs and status changes).
+     - Added monotonic `summaryRequestSeqRef` + unmount protection so slower out-of-order `fetchStaffCompletedSalesSummary` responses never overwrite newer results.
+2. **Additional Automated Coverage (`src/services/group1Scalability.test.ts`, `src/pages/StaffPortalView.test.tsx`):**
    - Added a regression test verifying lossless merging of a `100`-row live `stockAdjustments` window with a `150`-row historical export and `mapStockAdjustmentsRows` output (`150` unique rows, zero duplicates).
+   - Added `src/pages/StaffPortalView.test.tsx` (`6` tests) verifying initial load, `<100` bills, `>=100` bills, backdated offline-to-Firestore sync, rapid consecutive / out-of-order responses, and cancelled-sale exclusion.
 
 ---
 
@@ -90,7 +94,7 @@ All **11 Group 1 composite indexes** in `firestore.indexes.json` were cross-chec
 
 | Check | Command | Outcome | Notes |
 |---|---|---|---|
-| **Full Unit & Regression Test Suite** | `npx vitest run` | **PASS** (`36` test files, `176` tests) | Mocked Firestore / jsdom `localStorage`; verifies logic invariants & edge cases |
+| **Full Unit & Regression Test Suite** | `npx vitest run` | **PASS** (`37` test files, `182` tests) | Mocked Firestore / jsdom `localStorage`; verifies logic invariants & edge cases |
 | **Firestore Security Rules Lint** | `npx eslint firestore.rules` | **PASS** (`exit code 0`) | Zero errors/warnings from `@firebase/eslint-plugin-security-rules` |
 | **TypeScript Type Check** | `npm run lint` (`tsc --noEmit`) | **PASS** (`exit code 0`) | Zero type errors across client, shared, and server bundles |
 | **Production Build** | `npm run build` | **PASS** (`exit code 0`) | Clean Vite client (`dist/`) + esbuild server (`dist-server/server.js`) |

@@ -129,49 +129,73 @@ export function StaffPortalView({ activeSection, onNavigate }: StaffPortalViewPr
     totalCount: number | null;
     totalAmount: number | null;
   }>({ totalCount: null, totalAmount: null });
-  const prevRemoteHeadRef = useRef<string | null>(null);
+  const prevRemoteSalesFingerprintRef = useRef<string | null>(null);
+  const summaryRequestSeqRef = useRef(0);
+  const isMountedRef = useRef(true);
+
+  useEffect(() => {
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+      summaryRequestSeqRef.current += 1;
+    };
+  }, []);
 
   const refreshRemoteCompletedSummary = useCallback(() => {
     if (!shopId || !user?.uid) return;
-    void fetchStaffCompletedSalesSummary(shopId, user.uid).then((summary) => {
-      setRemoteCompletedSummary(summary);
-    });
+    const requestId = ++summaryRequestSeqRef.current;
+    void fetchStaffCompletedSalesSummary(shopId, user.uid)
+      .then((summary) => {
+        if (!isMountedRef.current || summaryRequestSeqRef.current !== requestId) return;
+        setRemoteCompletedSummary((prev) => {
+          if (
+            summary.totalCount === null &&
+            summary.totalAmount === null &&
+            prev.totalCount !== null
+          ) {
+            return prev;
+          }
+          return summary;
+        });
+      })
+      .catch(() => {
+        // Keep last known summary if a transient aggregation request fails
+      });
   }, [shopId, user?.uid]);
 
   useEffect(() => {
+    summaryRequestSeqRef.current += 1;
     setOlderStaffSales([]);
     setOlderSalesCursor(null);
     setOlderSalesHasMore(null);
-    prevRemoteHeadRef.current = null;
+    prevRemoteSalesFingerprintRef.current = null;
     setRemoteCompletedSummary({ totalCount: null, totalAmount: null });
     if (!shopId || !user?.uid) return;
-    let active = true;
-    void fetchStaffCompletedSalesSummary(shopId, user.uid).then((summary) => {
-      if (active) setRemoteCompletedSummary(summary);
-    });
-    return () => {
-      active = false;
-    };
-  }, [shopId, user?.uid]);
+    refreshRemoteCompletedSummary();
+  }, [shopId, user?.uid, refreshRemoteCompletedSummary]);
 
-  const headRemoteSaleId = useMemo(
-    () => mergedStaffSales.find((s) => !s.isOfflinePending)?.id ?? null,
+  const remoteSalesFingerprint = useMemo(
+    () =>
+      mergedStaffSales
+        .filter((s) => !s.isOfflinePending)
+        .map((s) => `${s.id}:${s.status}:${s.totalAmount}`)
+        .join('|'),
     [mergedStaffSales]
   );
 
   useEffect(() => {
-    if (!headRemoteSaleId) return;
-    if (prevRemoteHeadRef.current === null) {
-      prevRemoteHeadRef.current = headRemoteSaleId;
+    if (!remoteSalesFingerprint) return;
+    if (prevRemoteSalesFingerprintRef.current === null) {
+      prevRemoteSalesFingerprintRef.current = remoteSalesFingerprint;
       return;
     }
-    if (prevRemoteHeadRef.current !== headRemoteSaleId) {
-      prevRemoteHeadRef.current = headRemoteSaleId;
+    if (prevRemoteSalesFingerprintRef.current !== remoteSalesFingerprint) {
+      prevRemoteSalesFingerprintRef.current = remoteSalesFingerprint;
       if (staffSalesHasMore) {
         refreshRemoteCompletedSummary();
       }
     }
-  }, [headRemoteSaleId, staffSalesHasMore, refreshRemoteCompletedSummary]);
+  }, [remoteSalesFingerprint, staffSalesHasMore, refreshRemoteCompletedSummary]);
 
   // Stock Search
   const [stockSearch, setStockSearch] = useState('');
@@ -309,6 +333,14 @@ export function StaffPortalView({ activeSection, onNavigate }: StaffPortalViewPr
       }
     }
 
+    const remoteOnlyCount = allOwnDisplaySales.filter((s) => !s.isOfflinePending).length;
+    const useExactLoadedTotals =
+      !staffSalesHasMore &&
+      remoteOnlyCount > 0 &&
+      (remoteCompletedSummary.totalCount === null ||
+        (remoteCompletedSummary.totalCount < 100 &&
+          remoteOnlyCount >= remoteCompletedSummary.totalCount));
+
     const remoteTotalWithPending =
       remoteCompletedSummary.totalAmount !== null
         ? roundMoney(remoteCompletedSummary.totalAmount + pendingLocalAmount)
@@ -323,12 +355,23 @@ export function StaffPortalView({ activeSection, onNavigate }: StaffPortalViewPr
       todayCount,
       monthTotal,
       monthCount,
-      allTotal: Math.max(loadedAllTotal, remoteTotalWithPending),
-      allCount: Math.max(completedOwnSales.length, remoteCountWithPending),
+      allTotal: useExactLoadedTotals
+        ? loadedAllTotal
+        : Math.max(loadedAllTotal, remoteTotalWithPending),
+      allCount: useExactLoadedTotals
+        ? completedOwnSales.length
+        : Math.max(completedOwnSales.length, remoteCountWithPending),
       cashTotal,
       onlineTotal,
     };
-  }, [completedOwnSales, todayIso, currentMonth, remoteCompletedSummary]);
+  }, [
+    allOwnDisplaySales,
+    completedOwnSales,
+    todayIso,
+    currentMonth,
+    remoteCompletedSummary,
+    staffSalesHasMore,
+  ]);
 
   // Last 14 Days Own Sales Chart
   const dailyChartData = useMemo(() => {
@@ -742,7 +785,6 @@ export function StaffPortalView({ activeSection, onNavigate }: StaffPortalViewPr
         recordPerfMetric('sales_save', 'staff_checkout_commit', stopSave(), {
           lines: items.length,
         });
-        refreshRemoteCompletedSummary();
         resetForNextCustomer('Sale recorded and stock updated.');
       } catch (onlineErr) {
         if (isNetworkOrOfflineError(onlineErr)) {

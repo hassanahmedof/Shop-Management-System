@@ -1,7 +1,8 @@
 # Care Mart — Group 1 Live Verification & Safe Rollout Report
 
-**Date:** 2026-12-04  
+**Date:** 2026-12-05  
 **Reference Implementation Report:** [`docs/GROUP_1_SCALABILITY_IMPLEMENTATION_REPORT.md`](./GROUP_1_SCALABILITY_IMPLEMENTATION_REPORT.md)  
+**Detailed Connection & Deployment Guide:** [`docs/GROUP_1_ROLLOUT_AND_FIREBASE_ACCESS_REPORT.md`](./GROUP_1_ROLLOUT_AND_FIREBASE_ACCESS_REPORT.md)  
 **Scope:** Group 1 Safe, Mechanical Optimizations Only (Group 2 remains untouched and unstarted)
 
 ---
@@ -10,24 +11,23 @@
 
 ### 1.1 Workspace & CLI Inspection Findings
 - **Git History:** Not initialized in workspace (`.git` directory absent); inspected live repository state alongside `docs/GROUP_1_SCALABILITY_IMPLEMENTATION_REPORT.md`.
-- **Firebase Configuration Provisioned for Staging/Sandbox:**
-  - Initially, `firebase-applet-config.json`, `.firebaserc`, and `firebase.json` were absent from the repository root, and `VITE_FIREBASE_*` / `FIREBASE_*` environment variables were unset.
-  - Following user approval (`asia-southeast1`), Firebase was initialized via the AI Studio provisioning workflow targeting:
+- **Firebase Configuration & Confirmed Production Data Warning:**
+  - Initially, `firebase-applet-config.json`, `.firebaserc`, and `firebase.json` were absent from the repository root.
+  - Following user approval (`asia-southeast1`), `firebase-applet-config.json` and runtime environment variables target:
     - **Firebase Project ID:** `gen-lang-client-0942179409`
     - **Firestore Database ID:** `ai-studio-36596f53-ce10-4ba0-aae2-9d7f9051d6fe`
     - **Region:** `asia-southeast1`
-    - **Config Artifact Written:** `firebase-applet-config.json` *(all secrets/tokens omitted from reports)*.
-    - **Applet Isolation Check:** The database ID `ai-studio-36596f53-ce10-4ba0-aae2-9d7f9051d6fe` embeds this workspace's AI Studio applet ID (`36596f53-ce10-4ba0-aae2-9d7f9051d6fe`), indicating it was provisioned specifically for this sandbox applet. However, because live GCP/Firebase access is unavailable, we **cannot independently verify** from Firestore whether `gen-lang-client-0942179409` / `ai-studio-36596f53-ce10-4ba0-aae2-9d7f9051d6fe` contains any shared or non-staging shop data.
+  - **CRITICAL PRODUCTION DATA WARNING:** Confirmed via read-only inspection (`server.ts` PID `110` env + `src/lib/firebase.ts` + `firebase-applet-config.json`) that the AI Studio app reads and writes to `gen-lang-client-0942179409` / `ai-studio-36596f53-ce10-4ba0-aae2-9d7f9051d6fe`, and the shop owner confirmed this database holds **real live shop data** (products, sales, purchases, expenses). **Do NOT treat it as a disposable staging database or write test/seed records into it.** External deployments outside AI Studio remain **NOT VERIFIED**.
 - **Firebase CLI & Runtime Access Check:**
   - `firebase --version`: `15.37.0` (`gcloud` CLI: not installed; `/root/.config/gcloud` and `/var/run/secrets`: absent)
   - `firebase login:list`: `No authorized accounts, run "firebase login"` (`~/.config/configstore/firebase-tools.json` exists with no active OAuth account)
   - `firebase projects:list`: Failed (`Failed to list Firebase projects` — unauthenticated CLI)
   - `firebase.json` & `.firebaserc`: **Absent** from repository root (left uncreated without explicit approval)
   - `firestore.indexes.json`: **Present** at repository root (`25` composite index definitions total: `14` baseline + `11` Group 1)
-  - `GOOGLE_APPLICATION_CREDENTIALS`, `FIREBASE_TOKEN`, `CLOUDSDK_CORE_PROJECT`, `GCLOUD_PROJECT`, `GOOGLE_CLOUD_PROJECT`, `GCP_PROJECT`, `FIREBASE_PROJECT_ID`, `FIREBASE_DATABASE_ID`, `VITE_FIREBASE_PROJECT_ID`, `VITE_FIREBASE_DATABASE_ID`, `OWNER_EMAIL`, `OWNER_GATE_SECRET`, `SESSION_SECRET`, `SERVICE_ACCOUNT_ENCRYPTION_KEY`: All **`UNSET`** in container environment
+  - In the **agent CLI shell**, `GOOGLE_APPLICATION_CREDENTIALS` and `FIREBASE_TOKEN` are **`UNSET`** (AI Studio Secrets injects env vars only into the running `server.ts` process, not as secret files or CLI shell env vars).
   - Local Emulator Suite / `java`: Not installed (`~/.cache/firebase/emulators` absent, `which java` empty)
 
-> **Rollout Gate Decision (Stopped at Step 1):** Because the Firebase CLI is unauthenticated, `firebase.json` and `.firebaserc` are absent, and no live Firestore admin/CLI credentials or staging isolation confirmation are available in this sandbox, **Step 2 (staging index deployment) and Step 3 (live staging verification) were NOT executed**, and production deployment remains strictly blocked.
+> **Rollout Gate Decision (Stopped at Step 1):** Because the Firebase CLI is unauthenticated in this sandbox and `ai-studio-36596f53-ce10-4ba0-aae2-9d7f9051d6fe` holds live shop production data, **no indexes or configs were created/deployed from this container**, and **all live checks remain `NOT TESTED`**. See [`docs/GROUP_1_ROLLOUT_AND_FIREBASE_ACCESS_REPORT.md`](./GROUP_1_ROLLOUT_AND_FIREBASE_ACCESS_REPORT.md) for safe zero-key Firebase Console / Cloud Shell index setup instructions.
 
 ---
 
@@ -102,23 +102,21 @@ All **11 Group 1 composite indexes** in `firestore.indexes.json` were cross-chec
 | **TypeScript Type Check** | `npm run lint` (`tsc --noEmit`) | **PASS** (`exit code 0`) | Zero type errors across client, shared, and server bundles |
 | **Production Build** | `npm run build` | **PASS** (`exit code 0`) | Clean Vite client (`dist/`) + esbuild server (`dist-server/server.js`) |
 
-### 5.2 Staging Verification
-- **Status:** **NOT TESTED** (blocked by missing Firebase CLI authentication, missing `firebase.json` / `.firebaserc` targeting staging database `ai-studio-36596f53-ce10-4ba0-aae2-9d7f9051d6fe`, and unset server secrets).
+### 5.2 Staging / Live Verification
+- **Status:** **NOT TESTED** (`ai-studio-36596f53-ce10-4ba0-aae2-9d7f9051d6fe` holds live shop production data; no separate staging Firestore instance or authenticated Firebase CLI session exists in this sandbox).
 
 ### 5.3 Production Verification
-- **Status:** **NOT TESTED / DO NOT DEPLOY** (strictly gated on staging index deployment reaching `Enabled`, completion of staging checks 1–9, production index deployment reaching `Enabled`, and explicit owner approval).
+- **Status:** **NOT TESTED / DO NOT DEPLOY** (strictly gated on creating and confirming **`Enabled`** status for all 11 Group 1 composite indexes on `gen-lang-client-0942179409` / `ai-studio-36596f53-ce10-4ba0-aae2-9d7f9051d6fe`, verifying external deployment configuration if hosted outside AI Studio, and explicit owner approval).
 
 ---
 
 ## 6. Remaining Risks & Required Access / Steps to Proceed
 
-1. **Required Access & Configuration to Deploy & Verify Indexes on Staging (`gen-lang-client-0942179409`):**
-   - Provide Firebase CLI authorization **securely outside chat** via either:
-     - Setting `GOOGLE_APPLICATION_CREDENTIALS` in the runtime environment / Secrets manager pointing to a staging-scoped Service Account JSON file with Cloud Datastore Index Admin (`roles/datastore.indexAdmin`) and Firebase Viewer (`roles/firebase.viewer`) permissions on `gen-lang-client-0942179409` (or running `firebase login` in an interactive local/CI shell outside chat).
-   - Confirm from Firebase Console (`gen-lang-client-0942179409` → Firestore → `ai-studio-36596f53-ce10-4ba0-aae2-9d7f9051d6fe`) that this database is an isolated staging database (or specify the exact staging Project ID + Database ID to target).
-   - Grant explicit approval to create `firebase.json` targeting that exact staging database (`"firestore": { "database": "ai-studio-36596f53-ce10-4ba0-aae2-9d7f9051d6fe", "rules": "firestore.rules", "indexes": "firestore.indexes.json" }`) and `.firebaserc`, followed by explicit approval to deploy **only** the 11 Group 1 composite indexes (`firebase deploy --only firestore:indexes --project gen-lang-client-0942179409`) and verify all 11 reach **`Enabled`** status.
-2. **Required Runtime Configuration for Live Staging Testing:**
-   - Configure staging server environment secrets (`OWNER_EMAIL`, `OWNER_GATE_SECRET`, `SESSION_SECRET`, `SERVICE_ACCOUNT_ENCRYPTION_KEY`, and optional `GOOGLE_SERVICE_ACCOUNT_JSON` / staging `GOOGLE_SPREADSHEET_ID`) before running `npm start` or `npm run dev`.
-   - Execute Staging Verification Tests 1–9 against staging test data only, confirm zero `FAILED_PRECONDITION` or `permission-denied` errors in browser/server logs, and update this report with observed results.
+1. **Index Creation on `gen-lang-client-0942179409` / `ai-studio-36596f53-ce10-4ba0-aae2-9d7f9051d6fe` (Safest Options):**
+   - **Why CLI Key Storage in AI Studio Is Not Recommended:** AI Studio Secrets injects env variables only into the `server.ts` process, does not mount secret files on disk, and is not accessible to the Firebase CLI shell (`GOOGLE_APPLICATION_CREDENTIALS` remains unset in CLI).
+   - **Recommended Option A (Zero CLI / Zero Private Keys):** Create the 11 Group 1 composite indexes directly in Firebase Console → Firestore Database (`ai-studio-36596f53-ce10-4ba0-aae2-9d7f9051d6fe`) → Indexes → Add Index (see field-by-field table in [`docs/GROUP_1_ROLLOUT_AND_FIREBASE_ACCESS_REPORT.md`](./GROUP_1_ROLLOUT_AND_FIREBASE_ACCESS_REPORT.md)).
+   - **Recommended Option B (Zero Private Keys via Cloud Shell):** After confirming no extra custom indexes exist in Firebase Console, deploy `firestore.indexes.json` from Google Cloud Shell with `firebase.json` targeting `"database": "ai-studio-36596f53-ce10-4ba0-aae2-9d7f9051d6fe"`.
+2. **External Production Deployment Check:**
+   - If Care Mart is also deployed outside AI Studio (e.g., Cloud Run, Firebase Hosting, Vercel), verify its live `VITE_FIREBASE_*` / `FIREBASE_*` variables and confirm all 11 indexes reach **`Enabled`** before publishing updated client queries.
 3. **Production Safety Gate:**
-   - Never deploy updated Group 1 application code to production until all 11 indexes in `firestore.indexes.json` are confirmed **`Enabled`** on the target production Firebase project and explicit release approval is granted.
+   - Never write test/seed data into `ai-studio-36596f53-ce10-4ba0-aae2-9d7f9051d6fe` (real shop data), and never deploy updated Group 1 client code to production until all 11 indexes in `firestore.indexes.json` report **`Enabled`**.

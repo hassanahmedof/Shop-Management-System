@@ -1,244 +1,300 @@
-# Care Mart (Hifazat Shop Management System) — Group 2 Scalability Implementation Plan
+# Care Mart (Hifazat Shop Management System) — Group 2 Scalability Implementation Plan (Consolidated Final Verification)
 
 **Target Environment:**
 - Firebase Project ID: `gen-lang-client-0942179409`
 - Firestore Database ID: `ai-studio-36596f53-ce10-4ba0-aae2-9d7f9051d6fe` (**REAL PRODUCTION DATA**)
-- Status: **PLAN ONLY — NO CODE, RULES, INDEXES, DATA, OR DEPLOYMENTS MODIFIED**
-
-**Reference Documents Reviewed:**
-- `docs/LONG_TERM_SCALABILITY_PERFORMANCE_AUDIT.md`
-- `docs/GROUP_1_SCALABILITY_IMPLEMENTATION_REPORT.md`
-- `docs/PRODUCTION_BUILD_VERIFICATION_REPORT.md`
-- `docs/FIREBASE_USAGE_COST_AUDIT.md`
+- Status: **PLAN & CODE VERIFICATION ONLY — NO CODE, RULES, INDEXES, DATA, OR DEPLOYMENTS MODIFIED**
+- Approval State: **NOT YET APPROVED FOR IMPLEMENTATION**
 
 ---
 
-## 1. Current Code Findings (Exact File Paths & Functions)
+## Executive Accuracy Conclusion
 
-### 1.1 Unbounded Full-History Owner Listeners (`src/contexts/ShopDataContext.tsx`)
-While Group 1 bounded `inventoryBatches` (`status == 'active'`), `stockAdjustments` (`limit(100)`), `auditLogs` (`limit(100)`), `backups` (`limit(50)`), `staffSales` (`syncedToLedger == false`), and `websiteOrders` (active statuses), `ShopDataContext.tsx` (`subscribeOwnerCollections`, lines ~834–885) still attaches **unbounded `onSnapshot` listeners** to six core historical/transactional collections:
-1. `sales` (full history — every receipt ever recorded)
-2. `saleItems` (full history — multiple line items per sale, typically the largest collection)
-3. `purchases` (full history — every PO ever recorded)
-4. `purchaseItems` (full history — multiple line items per PO)
-5. `expenses` (full history)
-6. `stockMovements` (full history — grows on every sale, purchase, edit, cancel, and stock adjustment)
+**No — the naive `getAggregateFromServer` formulation in the earlier draft is NOT safe on its own for exact historical financial reporting.** Implementation must **not** begin until the **six mandatory architectural corrections** identified below are incorporated:
 
-### 1.2 Full Live Listeners for Derived Catalogs (`src/contexts/ShopDataContext.tsx`, `StaffPortalView.tsx`, `OfflineSyncContext.tsx`, `useSalesAssistant.ts`)
-- **Owner `staffCatalog` listener (`ShopDataContext.tsx`, line ~880):** Subscribes to the entire `shops/{uid}/staffCatalog` collection live, solely to drive a reactive diff effect (`ShopDataContext.tsx`, lines ~1108–1199) that compares `products` against `staffCatalog` and batch-writes updates whenever products/categories/brands/staff change.
-- **Owner `storefrontCatalog` listener (`ShopDataContext.tsx`, line ~884):** Subscribes to the entire `shops/{uid}/storefrontCatalog` collection live, solely to drive a reactive diff effect (`ShopDataContext.tsx`, lines ~1214–1313) syncing `products` into `storefrontCatalog`. Note: `src/App.tsx` confirms **no public storefront customer UI route is currently mounted in this repo**; `storefrontCatalog` and `storefront/meta` are maintained for external/future storefront consumers and `websiteOrderService.ts` (`createWebsiteOrder` / `updateWebsiteOrderStatus` stock adjustments on `Pending Confirmation` orders).
-- **Staff `staffCatalog` listener (`ShopDataContext.tsx`, line ~558):** Queries `where('allowedStaffUids', 'array-contains', user.uid)` without filtering `isActive == true`, even though `firestore.indexes.json` (lines 183–190) already defines `(allowedStaffUids CONTAINS, isActive ASC, name ASC)`. Consumed by `OfflineSyncContext.tsx` (`applyPendingSalesToCatalog`), `StaffPortalView.tsx` (`effectiveCatalog`), and `src/hooks/useSalesAssistant.ts` (lines 61, 111–115).
-- **Staff Management Consumers:** `src/pages/StaffManagementPage.tsx` (lines ~351, ~396, ~475, ~515) passes owner `staffCatalog` into `createStaffMember`, `updateStaffMember`, and `resetStaffPassword` in `src/services/staffService.ts`.
-
-### 1.3 Downstream Consumers Assuming Full In-Memory History
-All analytics, pages, and services currently read directly from `ShopDataContext` arrays:
-- **`src/utils/analytics.ts` & `src/pages/DashboardPage.tsx`:**
-  - `computeDashboardSummary` computes **lifetime** (`overallRevenue`, `overallCogs`, `overallGrossProfit`, `overallNetProfit`, `totalPurchases`, `totalExpenses`), **current month**, and **today** KPIs.
-  - **Important COGS nuance:** `computeDashboardSummary` (lines 79–84), `AnalyticsPage.tsx` (`pnlBreakdown`, lines 258–266), and `src/utils/reports.ts` (`profit_loss`) compute COGS by summing **`saleItems.lineCost`**, whereas `buildSalesAndPnLSeries`, `computeMonthlyComparison`, `computeYearlyComparison`, and `reports.ts` (`monthly_business`, `yearly_business`, `sales`) sum **`sales.totalCost`**. Both fields are written by `saleLedgerService.ts` / `salesService.ts`, and any optimization must preserve both calculations accurately.
-  - `DashboardPage.tsx` defaults `[fromDate, toDate]` to the last 30 days (`addDaysToIso(todayIso, -29)`) and calls `computeProductPerformance`, which ALSO reads the **prior equal-length period** (`[prevFromDate, prevToDate]`, i.e., **60 days** on initial render).
-- **`src/pages/SalesPage.tsx`:** Displays daily/monthly/yearly totals, searchable receipt list with `saleItemsBySaleId`, customer WhatsApp CSV export on `filteredSales` (line ~1057), and Edit/Cancel modals (`editSale` / `cancelSale` in `src/services/salesService.ts`).
-- **`src/pages/PurchasesPage.tsx`:** Displays **all open unpaid POs** (`p.status !== 'cancelled' && p.balanceDue > 0`) regardless of PO age (`supplierStats.openUnpaidCount`, `openUnpaidBySupplier`, `Pending Only` filter, lines ~543–579), `Pay Due`, and Edit/Cancel PO. Note: `cancelPurchase` in `src/services/purchasesService.ts` already falls back to querying `purchaseItems` by `purchaseId` using the existing `(ownerUid, purchaseId)` index.
-- **`src/pages/ExpensesPage.tsx`:** Displays daily/monthly/yearly totals, 6-month `monthlyComparisonSeries`, category breakdown, and `expenseCategories` usage counts.
-- **`src/pages/StaffManagementPage.tsx`:** Computes per-staff daily, weekly, monthly, and **all-time** revenue, profit, cash/online split, and order counts (lines ~191–250).
-- **`src/pages/AnalyticsPage.tsx` & `src/pages/ReportsPage.tsx` (`src/utils/reports.ts`):** Support arbitrary `[fromDate, toDate]` custom date filters, `yearly_business` across all recorded years, `monthly_business`, `seller_performance`, `product_performance`, `stock_movements`, and `profit_loss`.
-- **`src/pages/InventoryPage.tsx`:** Displays `stockMovements` tab (already sliced to 50 with a "Show all" toggle) and uses recent `stockMovements` for frequent-product sorting (line ~143).
-
-### 1.4 Google Sheets Synchronization Bottlenecks
-(`src/contexts/GoogleSheetsSyncContext.tsx`, `src/services/googleSheetsMapper.ts`, `src/services/backgroundTaskQueue.ts`, `src/services/sheetsQueueService.ts`, `shared/googleSheetsSchema.ts`, `server.ts`, `server/googleSheetsService.ts`, `firestore.rules`)
-1. **100% Full-Table Payloads:** `GoogleSheetsSyncContext.tsx` (lines ~70–168, ~697) serializes and transmits all rows across all 14 tabs (`Sales`, `Sale Items`, `Purchases`, `Purchase Items`, `Expenses`, `Stock Movements`, `Daily Summary`, `Monthly Summary`, `Staff Performance`, etc.) on almost every sync. `server.ts` enforces a `10mb` JSON body limit on `POST /api/admin/sheets/sync`, which will eventually reject full payloads.
-2. **`replace_sorted_summary` Data-Loss Risk Under Windowing:** `server/googleSheetsService.ts` (`syncSpreadsheetTabs`, lines ~989, ~1109–1138) implements `Daily Summary`, `Monthly Summary`, and `Staff Performance` using `syncMode: 'replace_sorted_summary'` (defined in `shared/googleSheetsSchema.ts`), which overwrites starting at `A2` and **`batchClear`s trailing rows**. If `ShopDataContext` switches to windowed history without changing Sheets sync, incremental syncs would **erase historical summary rows in Google Sheets**.
-3. **`Daily Summary` Closing Stock Dependency:** `googleSheetsMapper.ts` (`mapDailySummaryRows`, lines ~348–366) walks **all `stockMovements` in memory** backwards from `currentTotalInventoryValue` to reconstruct every historical day's closing stock value—which fails once `stockMovements` is windowed.
-4. **Queue Granularity & Rule Constraints:** `sheetsSyncQueue` (`sheetsQueueService.ts` + `firestore.rules` `isValidSheetsSyncJob`, lines 810–830) currently stores only `targetSheets` (tab names) and uses `.hasOnly([...])`, without entity IDs or affected dates.
-5. **Deleted Line Items / Expenses:** `editSale` deletes removed `saleItems` docs and `deleteExpense` deletes `expenses` docs. Delta `upsert_by_id` alone would leave stale rows in Sheets unless deleted IDs are explicitly handled.
-
-### 1.5 Historical Backup & Workbook Export Gaps
-- **`src/pages/SettingsPage.tsx` (`handleManualBackupExport`, line ~324):** Exports in-memory `ShopDataContext` arrays directly. Once Group 2 windows live listeners, unpaginated JSON export would silently omit records older than the live window.
-- **`src/services/historyPaginationService.ts` (`fetchAllStockAdjustmentsForExport`, line ~264):** Uses a single unpaginated `getDocs` call without cursor pagination or chunk caps.
-- **`src/contexts/GoogleSheetsSyncContext.tsx` (Excel Workbook Export):** Exports from in-memory context state rather than full paginated Firestore reads.
+1. **Never query `where('status', '==', 'completed')` in Firestore aggregations or unpaid PO queries:** Every calculation in `analytics.ts`, `reports.ts`, `sellerAttribution.ts`, `PurchasesPage.tsx`, `SalesPage.tsx`, `StaffManagementPage.tsx`, and `googleSheetsMapper.ts` excludes cancelled records using `status !== 'cancelled'`. A Firestore `status == 'completed'` filter silently drops any historical or imported record missing a `status` field. **Required fix:** Compute active server totals using **`Total(all owner docs) − Total(status == 'cancelled')`**, and query unpaid POs by `balanceDue > 0` alone while filtering `p.status !== 'cancelled'` client-side.
+2. **Preserve all three COGS / Profit source fields without substituting one for another:** The codebase intentionally uses `saleItems.lineCost` in some views (`computeDashboardSummary`, `AnalyticsPage` `pnlBreakdown`, `ReportsPage` `profit_loss`, `computeProductPerformance`), `sales.totalCost` in others (`buildSalesAndPnLSeries`, `buildProfitTrendSeries`, `computeMonthlyComparison`, `computeYearlyComparison`, `ReportsPage` `sales`/`monthly_business`/`yearly_business`, `Daily Summary`/`Monthly Summary` Sheets), and `sales.totalProfit` directly in others (`todayProfit`, `StaffManagementPage` `allTimeProfit`, `sellerAttribution.ts`). Each consumer must keep its exact source collection and field.
+3. **Pre-rollout undated-record completeness verification:** Date-windowed listeners (`where(dateField, '>=', cutoff90d)`) and date-bounded `getAggregateFromServer` queries omit any document missing a valid `YYYY-MM-DD` date field. Before enabling windowing, run a read-only count check (`getCountFromServer(all)` vs `getCountFromServer(dateField >= '0000-00-00')`) and abort windowing / load legacy undated slice if any mismatch exists.
+4. **Do NOT use `getAggregateFromServer` for grouped, joined, or multi-filtered metrics:** Firestore `sum()`/`count()` cannot join `saleItems` ↔ `sales` ↔ `products`, cannot `GROUP BY` `productId`/`categoryId`/`brandId`/`expense.categoryName`/`sellerKey`/`YYYY-MM`, and cannot compute equal-length prior-period comparisons (`computeProductPerformance`) or seller normalization (`OWNER_UNASSIGNED_ID`, `admin:*`, deleted staff). Those metrics **must** use bounded indexed `[fromDate, toDate]` queries with in-memory caching or cursor pagination.
+5. **Fix Unpaid PO cancellation trap (`balanceDue > 0` persists on cancelled POs):** `purchasesService.ts` (`cancelPurchase`, lines 775–788) marks `status: 'cancelled'` and adjusts `supplier.outstandingBalance`, but leaves `purchase.balanceDue > 0` unchanged on the `purchase` doc. Therefore the live Unpaid PO listener (`where('balanceDue', '>', 0)`) must filter `p.status !== 'cancelled'` client-side, and PO detail/edit/cancel modals must fetch `purchaseItems` by `purchaseId` on demand.
+6. **Protect Google Sheets & exports under windowing:** Delta Sheets sync must forbid `replace_sorted_summary` `batchClear` wipes, perform keyed in-place upserts on summary tabs, pass explicit `deletedIds`, compute delta closing stock without full-history `stockMovements` scans, and run manual JSON/Excel backups via 500-doc `startAfter(QueryDocumentSnapshot)` cursor pagination verified against `getCountFromServer`.
 
 ---
 
-## 2. Recommended Decisions (A, B, and C) with Reasons & Trade-Offs
+## 1. Metric-by-Metric Calculation & Data-Source Matrix
 
-### Decision A: Unbounded History Strategy — **Recommend Option A2 (Hybrid Hot-Window + Unpaid PO Listener + Server Aggregations + Indexed On-Demand Queries)**
+Every financial, operational, chart, report, and export metric in the codebase is documented below.
+*(Note: Throughout the codebase, `roundMoney(v) = Math.round((v + Number.EPSILON) * 100) / 100` in `src/utils/formatters.ts`.)*
 
-| Criterion | Option A1: Pre-Aggregated Rollup Docs (`dailySummaries`, `monthlySummaries`, `allTime`) | Option A2: 90-Day Hot Window + Unpaid PO Listener + `getAggregateFromServer` + Indexed Queries **(RECOMMENDED)** |
-|---|---|---|
-| **Lifetime Accuracy & Production Safety** | High drift risk: requires full historical backfill across real production data; every `createSale`/`editSale`/`cancelSale`/`deleteExpense` must patch multiple summary docs cleanly. | **Zero backfill & zero drift:** `getAggregateFromServer` (`count()`, `sum()`) computes exact lifetime, YTD, and per-staff totals directly over authoritative source collections. |
-| **Firestore Rules & Transaction Limits** | Requires new collections + strict schema validators in `firestore.rules`, plus 4–8 extra writes per sale/purchase transaction (tightening `saleLedgerService.ts` 500-write batch limit). | **Zero `firestore.rules` changes** for history reads; zero extra transaction writes; zero risk to existing FIFO/ledger write batches. |
-| **Custom Filters & Reports** | Cannot answer multi-dimensional filters (`productId`, `categoryId`, `brandId`, `paymentMethod`, `staffId`, `computeProductPerformance` prior window) without still querying raw docs. | Indexed `[fromDate, toDate]` queries fetch exact slices on demand when users filter older than 90 days or run `ReportsPage`/`AnalyticsPage` historical reports. |
-| **Initial Load Cost** | Lowest reads on boot (~15–120 docs), but requires maintaining separate rollup pipelines forever. | Small bounded live listeners (**last 90 days**, covering 30d default dashboard + 30d prior comparison = 60d + active month/quarter) + small open unpaid PO listener + ~10 server aggregation calls (~1 read unit per 1,000 index entries scanned). |
-| **Long-Term Ceiling** | Scales indefinitely for fixed KPIs. | Ideal up to **50k–100k+ docs** per collection; if a shop later grows beyond 100k+ docs, **closed-month immutable read caches** (optional Phase 6) can be layered cleanly on top without touching live write transactions. |
+### 1.1 Dashboard KPIs & Charts (`src/pages/DashboardPage.tsx`, `src/utils/analytics.ts`)
 
-**Recommendation A Summary:** Adopt **A2** (`90-day` rolling live window on `sales`, `saleItems`, `purchases`, `purchaseItems`, `expenses`, `stockMovements`; dedicated live listener for open unpaid `purchases` where `status == 'completed' && balanceDue > 0`; `getAggregateFromServer` for lifetime/YTD/staff KPIs; cursor pagination for "Load Older"; and indexed range fetches for historical Analytics/Reports/Edit modals).
+| Metric / Widget | Source Collection(s) & Exact Fields | Exact Existing Code Formula | `getAggregateFromServer` Direct Support? | Revised Group 2 Retrieval Strategy | Parity Test Case |
+|---|---|---|---|---|---|
+| **Lifetime Revenue** (`overallRevenue`) | `sales`: `status`, `totalAmount` | `sales.filter(s => s.status !== 'cancelled').reduce(roundMoney(acc + s.totalAmount), 0)` (`analytics.ts:57,68-69`) | **Partial** (via **Total − Cancelled** `sum('totalAmount')`) | **`getAggregateFromServer` Total − Cancelled** on `sales`: `sum(all.totalAmount) − sum(status=='cancelled'.totalAmount)` | `T1-LifetimeKPIs` |
+| **Lifetime COGS** (`overallCogs`) | `saleItems`: `status`, `lineCost` *(NOT `sales.totalCost`)* | `saleItems.filter(i => i.status !== 'cancelled').reduce(roundMoney(acc + i.lineCost), 0)` (`analytics.ts:58,79-80`) | **Partial** (via **Total − Cancelled** `sum('lineCost')`) | **`getAggregateFromServer` Total − Cancelled** on `saleItems` (`lineCost`), preserving exact source field | `T1-LifetimeKPIs` |
+| **Lifetime Gross & Net Profit** (`overallGrossProfit`, `overallNetProfit`) | Derived from `overallRevenue`, `overallCogs`, `totalExpenses` | `GP = roundMoney(overallRevenue - overallCogs)`; `NP = roundMoney(GP - totalExpenses)` (`analytics.ts:106-107`) | **No** (derived subtraction across 3 collections) | Client subtraction using the 3 `getAggregateFromServer` outputs above | `T1-LifetimeKPIs` |
+| **Lifetime Expenses & Purchases** (`totalExpenses`, `totalPurchases`) | `expenses`: `amount`; `purchases`: `status`, `totalAmount` | `expenses`: `sum(amount)` (`analytics.ts:88-89`); `purchases`: `filter(status !== 'cancelled').sum(totalAmount)` (`analytics.ts:59,97-98`) | `expenses`: **Yes** (`sum('amount')`); `purchases`: **Partial** (Total − Cancelled) | `expenses`: single `getAggregateFromServer` `sum('amount')`; `purchases`: Total − Cancelled `getAggregateFromServer` | `T1-LifetimeKPIs` |
+| **Today Sales & Today Profit** (`todaySales`, `todayProfit`) | `sales`: `status`, `saleDate`, `totalAmount`, **`totalProfit`** | `s.status !== 'cancelled' && s.saleDate === todayIso` -> `sum(totalAmount)`, **`sum(totalProfit)`** (`analytics.ts:70-73`) | Not needed | **90-day live `onSnapshot` window** (today is always inside 90d; keeps exact `s.totalProfit`) | `T1-WindowKPIs` |
+| **Current Month Sales, COGS, GP, Expenses, NP, Purchases** | `sales.totalAmount`, `saleItems.lineCost`, `expenses.amount`, `purchases.totalAmount` | `getMonthKey(date) === currentMonth` (`analytics.ts:74-105`) | Not needed | **90-day live `onSnapshot` window** (max month = 31 days < 90d; keeps real-time updates) | `T1-WindowKPIs` |
+| **Inventory KPIs, Health, Alerts & Reorder Candidates** | `products`: `currentStock`, `purchasePrice`, `minStockLevel`, `maxStockLevel`, `expiryDate`, `isActive` | `totalStockQuantity`, `totalInventoryValue`, low/out/expired counts (`analytics.ts:116-142`; `DashboardPage.tsx:153-259`) | Not needed | **Live `products` listener** (small master catalog; unchanged) | `T1-InventoryLive` |
+| **Sales Overview Chart** (`timeSeries`: `daily`/`weekly`/`monthly`/`yearly`, 4 modes) | `sales`: `status`, `saleDate`, `totalAmount`, **`totalCost`**; `expenses`: `expenseDate`, `amount` | `buildSalesAndPnLSeries(sales, expenses, granularity, fromDate, toDate)` (`analytics.ts:173-240`) | **No** (dynamic date buckets + weekly ISO grouping + dual fields) | Default 30d uses 90d live window; if `fromDate < cutoff90d`, trigger `ensureDateRangeLoaded(fromDate, toDate)` | `T2-CustomRange` |
+| **Best Selling Products & Top Categories** (`productPerf`, `bestSellingRows`, `categoryChartData`) | `products` + `saleItems`: `status`, `saleDate`, `productId`, `categoryId`, `brandId`, `baseQuantity`/`quantity`, `lineTotal`, **`lineCost`** | `computeProductPerformance` (`analytics.ts:555-752`), including **prior equal-length period** `[prevFromDate, prevToDate]` for `decliningSales` | **No** (product join, group-by, prior-period delta) | Default 30d requires 60d total (fits 90d live window); if `fromDate < cutoff90d`, fetch `[prevFromDate, toDate]` on `saleItems` | `T2-ProductPerf` |
+| **Monthly Growth Card** (`monthlyComp`, `growthChartData`) | `sales` (`totalAmount`, `totalCost`, `totalQuantity`), `purchases` (`totalAmount`), `expenses` (`amount`) | `computeMonthlyComparison` (`analytics.ts:398-460`) comparing current month vs previous month | Not needed | **90-day live `onSnapshot` window** covers current + previous month (~62 days max < 90d) | `T1-WindowKPIs` |
+| **Inventory Charts** (`category`, `lowstock`, `bestselling`, `velocity`) | `products` + `productPerf` | `DashboardPage.tsx:172-228` | **No** | `products` live + `productPerf` range-backed | `T2-ProductPerf` |
+
+### 1.2 Analytics Page (`src/pages/AnalyticsPage.tsx`)
+
+| Analytics View / Metric | Source Collection(s) & Fields | Exact Existing Code Formula | `getAggregateFromServer` Support? | Revised Group 2 Retrieval Strategy | Parity Test Case |
+|---|---|---|---|---|---|
+| **Product Performance Tab** (Rankings, Top Categories, Top Brands, Declining Sales, All Products Table) | `products` (live filter on `categoryId`, `brandId`, `supplierId`), `saleItems` (`lineTotal`, `lineCost`, `baseQuantity`), `sales` (if `staffId` or `paymentMethod` filter active) | `filteredSales` -> `filteredSaleItems` -> `computeProductPerformance(..., {fromDate, toDate})` (`AnalyticsPage.tsx:176-216`) | **No** (multi-collection join + `matchesSellerFilter` + `GROUP BY` + prior period) | If `prevFromDate >= cutoff90d`, use live window; otherwise indexed fetch of `saleItems` (and `sales` if `staffId`/`paymentMethod` set) for `[prevFromDate, toDate]` with memory cache | `T2-ProductPerf` & `T6-MultiFilter` |
+| **Monthly Comparison (`selectedMonth` vs `selectedMonth - 1`)** | `sales`, `purchases`, `expenses` (`totalAmount`, **`totalCost`**, `totalQuantity`, `amount`) | `computeMonthlyComparison(filteredSales, filteredPurchases, filteredExpenses, selectedMonth)` (`AnalyticsPage.tsx:244-247`) | **Partial** (only if **no** filters active; **No** if `staffId`/`paymentMethod`/`supplierId` active) | Unfiltered & within 90d -> live window; unfiltered & older -> 2-month Total − Cancelled `getAggregateFromServer` (or range fetch cached); **if any filter active** -> indexed fetch `[prevMonthStart, selectedMonthEnd]` | `T2-MonthlyComp` & `T6-MultiFilter` |
+| **Yearly Comparison (`selectedYear` vs `selectedYear - 1`)** | `sales`, `purchases`, `expenses` (`totalAmount`, **`totalCost`**, `totalQuantity`, `amount`) | `computeYearlyComparison(filteredSales, filteredPurchases, filteredExpenses, selectedYear)` (`AnalyticsPage.tsx:249-252`) | **Partial** (only if **no** filters active) | **Unfiltered:** `getAggregateFromServer` Total − Cancelled per year (`curYear`, `prevYear`) for `sales`/`purchases`/`expenses`; **If `staffId`/`paymentMethod`/`supplierId` filter active:** indexed fetch `[prevYear-01-01, curYear-12-31]` | `T2-YearlyComp` & `T6-MultiFilter` |
+| **Profit & Loss Tab (`pnlBreakdown`)** | `sales.totalAmount`, **`saleItems.lineCost`**, `expenses.amount` | `revenue = sum(activeSales.totalAmount)`, `cogs = sum(activeItems.lineCost)`, `GP = rev - cogs`, `NP = GP - totalExpenses`, margins (`AnalyticsPage.tsx:254-274`) | **Partial** (unfiltered only; **No** when `staffId`/`paymentMethod` active because `saleItems` lacks `paymentMethod` and `matchesSellerFilter` is complex) | Indexed `[fromDate, toDate]` fetch for `sales`, `saleItems`, `expenses` when `fromDate < cutoff90d` (reusing shared range cache) | `T2-PnL` & `T6-MultiFilter` |
+| **Profit Trends Chart (`daily` or `monthly`, min 6 months)** | `sales` (`totalAmount`, **`totalCost`**), `expenses` (`amount`) | `buildProfitTrendSeries`: daily caps to 365d ending `toDate`; **monthly expands back at least 6 months** ending `getMonthKey(toDate)` (`analytics.ts:242-369`) | **No** (continuous daily/monthly bucket series + filters) | Automatically compute effective start `min(fromDate, 6MonthsBackStart)` when `profitGranularity === 'monthly'` and load `[effectiveStart, toDate]` via range cache | `T2-ProfitTrend` |
+| **Seller Performance Breakdown & Chart (`sellerPerformanceRows`)** | `sales`: `status`, `saleDate`, `staffId`, `staffName`, `recordedByRole`, `paymentMethod`, `totalAmount`, **`totalCost`**, **`totalProfit`**, `totalQuantity` | `computeSellerPerformanceBreakdown` (`sellerAttribution.ts:321-423`) normalizing `OWNER_PRIMARY_ID`, `OWNER_UNASSIGNED_ID`, `admin:*`, `admin_uid:*`, `website_storefront`, active & deleted staff | **No** (custom `getSaleSellerKey` normalization + dynamic seller discovery) | Compute from fetched `[fromDate, toDate]` `sales` slice (and `buildSellerFilterOptions` discovers historical sellers within loaded/fetched range; see Section 2.4 for "All Time" mode) | `T4-SellerAttribution` |
+
+### 1.3 Reports Page — All 10 `ReportType` Modes (`src/pages/ReportsPage.tsx`, `src/utils/reports.ts`)
+
+| `ReportType` | Source Collection(s) & Fields | Existing Formula / Output | `getAggregateFromServer` Support? | Revised Group 2 Retrieval Strategy | Parity Test Case |
+|---|---|---|---|---|---|
+| `sales` | `sales` (`saleDate`, `saleNumber`, `paymentMethod`, `totalAmount`, **`totalCost`**, **`totalProfit`**, `totalQuantity`, `status`) + `saleItems`/`products` if product filter active | Row-by-row ledger + summary (`active.length`, `totalAmount`, `totalCost`, **`totalProfit`**) (`reports.ts:85-127`) | **No** (row list + product-item join) | Indexed `[fromDate, toDate]` `sales` query (+ `saleItems` if product/category/brand/supplier filter active) | `T3-Reports` |
+| `seller_performance` | `sales` + `staffMembers` + `adminMembers` + `settings` | `computeSellerPerformanceBreakdown` (`reports.ts:129-173`) | **No** | Indexed `[fromDate, toDate]` `sales` query (or paginated all-time fetch if `fromDate` cleared) | `T3-Reports` & `T4-SellerAttribution` |
+| `purchases` | `purchases` (`purchaseDate`, `purchaseNumber`, `supplierId`, `supplierName`, `paymentMethod`, `totalAmount`, `amountPaid`, `balanceDue`, `status`) | Row-by-row PO ledger + active totals (`reports.ts:175-205`) | **No** (row list) | Indexed `[fromDate, toDate]` `purchases` query | `T3-Reports` |
+| `expenses` | `expenses` (`expenseDate`, `title`, `categoryName`, `paymentMethod`, `amount`, `notes`) | Row-by-row expense ledger + total (`reports.ts:207-229`) | **No** (row list) | Indexed `[fromDate, toDate]` `expenses` query | `T3-Reports` |
+| `inventory` | `products` only | Live stock valuation (`currentStock * purchasePrice`, `currentStock * salePrice`) (`reports.ts:231-263`) | Not needed | Live `products` listener | `T3-Reports` |
+| `stock_movements` | `stockMovements` (`movementDate`, `productId`, `productName`, `movementType`, `quantityChange`, etc.) | Row-by-row audit trail + product dimension filter (`reports.ts:265-285`) | **No** (row list) | Indexed `[fromDate, toDate]` `stockMovements` query | `T3-Reports` |
+| `profit_loss` | `sales.totalAmount`, **`saleItems.lineCost`**, `expenses` (**grouped by `categoryName`**) | Exact `Revenue - sum(lineCost) = GP`, minus **per-category** expense lines (`reports.ts:287-327`) | **No** (`categoryName` group-by + joins) | Indexed `[fromDate, toDate]` fetch for `sales`, `saleItems`, `expenses` | `T3-Reports` |
+| `product_performance` | `products` + `saleItems` (`lineTotal`, **`lineCost`**, `baseQuantity`) | `computeProductPerformance` (`reports.ts:329-357`) | **No** | Indexed `[prevFromDate, toDate]` fetch for `saleItems` (plus `sales` if `staffId`/`paymentMethod` set) | `T3-Reports` |
+| `monthly_business` | `sales` (`totalAmount`, **`totalCost`**, `totalQuantity`), `expenses.amount`, `purchases.totalAmount` | Month-by-month table `[fromDate, toDate]` (`reports.ts:359-411`) | **Partial** (unfiltered only) | Indexed `[fromDate, toDate]` range fetch for filtered/multi-month ranges (<=12m), or per-month `getAggregateFromServer` Total − Cancelled when unfiltered > 12m | `T3-Reports` |
+| `yearly_business` | `sales` (`totalAmount`, **`totalCost`**, `totalQuantity`), `expenses.amount`, `purchases.totalAmount` | **Ignores `fromDate`/`toDate`** — summarizes **All Recorded Fiscal Years** (`reports.ts:413-455`) | **Yes when unfiltered**; **No when filtered** | **Unfiltered:** Discover `minYear`/`maxYear` via `limit(1)` asc/desc queries (max 6 reads) then run Total − Cancelled `getAggregateFromServer` per year `[minYear..maxYear]`. **With filters:** paginated full query on filtered range/docs | `T3-Reports` & `T2-YearlyComp` |
+
+### 1.4 Operational Pages (`SalesPage`, `PurchasesPage`, `ExpensesPage`, `StaffManagementPage`, `InventoryPage`)
+
+| Page & Metric | Source Collection(s) & Fields | Exact Existing Code Formula | `getAggregateFromServer` Support? | Revised Group 2 Retrieval Strategy | Parity Test Case |
+|---|---|---|---|---|---|
+| **`SalesPage` KPIs:** Daily, Monthly, Yearly | `sales`: `status`, `saleDate`, `totalAmount` | `daily` (`=== todayIso`), `monthly` (`=== curMonth`), **`yearly` (`slice(0,4) === curYear`)** (`SalesPage.tsx:400-413`) | `yearly`: **Partial** (Total − Cancelled for `curYear-01-01..curYear-12-31`) | `daily` & `monthly` from 90d live window; **`yearly` from `getAggregateFromServer` Total − Cancelled** (`saleDate >= '${curYear}-01-01'`); list uses 90d + `"Load Older Sales"` (`QueryDocumentSnapshot` cursor); edit/cancel/detail loads `saleItems` by `saleId` if absent from 90d cache | `T1-WindowKPIs` & `T5-EditCancelOlder` |
+| **`PurchasesPage` Supplier Balances & Unpaid POs** | `suppliers` (`totalPurchased`, `totalPaid`, `outstandingBalance`); `purchases` (`status`, `balanceDue`, `supplierId`) | `supplierStats` (`PurchasesPage.tsx:537-569`): sums from `suppliers` live + counts open POs `p.status !== 'cancelled' && p.balanceDue > 0` across **all ages** | Not needed | `suppliers` stays live; **dedicated live Unpaid PO listener** `where('ownerUid','==',uid), where('balanceDue','>',0), orderBy('balanceDue','desc')` + client filter `p.status !== 'cancelled'`, merged with 90d `purchases` + `"Load Older Purchases"`. View/Edit/Cancel fetches `purchaseItems` by `purchaseId` on demand | `T5-UnpaidPOs` & `T5-EditCancelOlder` |
+| **`ExpensesPage` KPIs, Category Breakdown, Category Counts & 6-Mo Chart** | `expenses`: `expenseDate`, `amount`, `categoryId`, `categoryName` | `daily`, `monthly`, **`yearly`**, **`categoryBreakdown` (all-time)**, `expenseCategoryOptions` counts, `monthlyComparisonSeries` (last 6 months with expenses) (`ExpensesPage.tsx:75-138`) | `yearly`: **Yes**; `categoryBreakdown`: **Partial** (per known `categoryId` + completeness check) | `daily` & `monthly` from 90d window; **`yearly`** via `getAggregateFromServer`; **`monthlyComparisonSeries`** via indexed fetch of trailing 6+ months (`ExpensesPage` mount cache); **`categoryBreakdown` & counts** via per-category `getAggregateFromServer` `(ownerUid, categoryId)` **verified against `sum(all expenses)`** (if orphan categories exist where sum differs, fall back to paginated fetch of older `expenses`) + `"Load Older Expenses"` | `T6-ExpensesParity` |
+| **`StaffManagementPage` Performance Cards & History** | `staffMembers` (live) + `sales` (`staffId`, `saleDate`, `status`, `totalAmount`, **`totalProfit`**, `paymentMethod`) | `staffPerformance` (`StaffManagementPage.tsx:192-250`): exact `s.staffId === member.id && s.status !== 'cancelled'` for Today, Week, Month, **All-Time** (`allTimeRevenue`, `allTimeProfit`, `cashTotal`, `onlineTotal`, `totalOrders`) | **Yes for known `staffMembers` cards** (Total − Cancelled per `staffId` + `paymentMethod`); **No** for `filteredStaffSalesHistory` | Daily/Weekly/Monthly from 90d live window; All-Time per `member.id` via Total − Cancelled `getAggregateFromServer` (`sales` with `(ownerUid, staffId)` & `(ownerUid, staffId, paymentMethod)`). `filteredStaffSalesHistory` (`lines 290-306`) uses 90d window + `"Load Older"` / date-range fetch when `historyFrom < cutoff90d` | `T4-StaffCardsParity` |
+| **`InventoryPage` Stock Movements & Frequent Sort** | `products` (live) + `stockMovements` | Live product valuations/alerts; `stockMovements` log (50 default + "Show all") (`InventoryPage.tsx:142-145`) | Not needed | 90d live `stockMovements` + `"Load Older Movements"` cursor pagination; frequent sort intentionally reflects 90d recent activity | `T5-Pagination` |
+
+### 1.5 Backups, Excel Workbook & Google Sheets Sync (14 Tabs)
+
+| Output / Tab | Source Collection(s) & Fields | Existing Logic | Group 2 Strategy | Parity Test Case |
+|---|---|---|---|---|
+| **Manual JSON Backup (`SettingsPage.tsx:324-389`)** | All 15 shop collections (`settings`..`stockAdjustments`) | Reads live context state (only paginated `stockAdjustments` before) | **Full cursor-paginated Firestore export** (`startAfter(lastDoc)`, `limit(500)`) for all historical collections, verified against `getCountFromServer` | `T7-PaginatedExport` |
+| **Excel 14-Tab Workbook (`sheetsWorkbookExport.ts`)** | `ShopSnapshotData` -> 14 tabs | Reads in-memory context state | Paginated full-history Firestore fetch (with optional `"Recent 90 Days"` vs `"Full History"` selector defaulting to **Full History** for complete archival accuracy) | `T7-PaginatedExport` |
+| **Google Sheets Tabs 1–11 (`upsert_by_id`)** | `Products`, `Sales`, `Sale Items`, `Purchases`, `Purchase Items`, `Expenses`, `Suppliers`, `Categories & Brands`, `Stock Movements`, `Inventory Valuation`, `Low Stock & Expiry Alerts` | Full-table serialization -> `upsert_by_id` | **Delta mode:** Fetch & send only dirty entity IDs / `affectedDates`; send explicit `deletedIds` to mark `'Deleted'` (and **do not** falsely mark untouched `Categories & Brands` rows deleted during delta sync) | `T8-SheetsDeltaSync` |
+| **Google Sheets Tabs 12–14 (`Daily Summary`, `Monthly Summary`, `Staff Performance`)** | `sales`, `purchases`, `expenses`, `stockMovements`, `products`, `staffMembers` | `replace_sorted_summary` overwrites from `A2` and **`batchClear`s trailing rows** (`server/googleSheetsService.ts:1109-1138`) | **Delta mode:** Server performs **keyed in-place upserts** by `(Date)`, `(Month, Year)`, and `(Staff ID, Date)` — **`batchClear` strictly forbidden in delta mode**! `Monthly Summary` recomputes affected months via Total − Cancelled `getAggregateFromServer`; `Daily Summary` uses live `totalInventoryValue` for today & 90d-window delta reconstruction for recent dates. **`Full Resync`:** 500-doc cursor streaming chunks with `429` retry + `chunkIndex === 0` clear | `T8-SheetsDeltaSync` |
 
 ---
 
-### Decision B: Google Sheets Sync Strategy — **Recommend Delta Entity/Date Sync + Keyed Summary Upserts + Chunked Full Resync**
+## 2. Exact Architecture Needed to Preserve Historical Accuracy
 
-- **How it works:**
-  1. **Dirty Pointer Tracking:** Track `{ entityType, entityId, action ('upsert'|'delete'), affectedDates: ['YYYY-MM-DD'], deletedIds }` per queued mutation in memory/IDB (`backgroundTaskQueue.ts`) and persist bounded summary metadata in `sheetsSyncQueue` (falling back safely to a recent-date sync window if queue metadata was compacted).
-  2. **Delta Execution (`syncMode: 'delta'`):** Instead of serializing full `ShopDataContext` arrays, `executeSync` fetches ONLY the dirty entities (by ID) and ONLY the affected single-day (`saleDate == dt` / `purchaseDate == dt` / `expenseDate == dt`) slices from Firestore, maps ONLY those rows, and transmits a small delta payload (<100 KB typical).
-  3. **Preserve Historical `Daily Summary`, `Monthly Summary`, and `Staff Performance` Rows:** Replace destructive `replace_sorted_summary` behavior during delta syncs with **keyed in-place upserts** on `server/googleSheetsService.ts`:
-     - `Daily Summary`: match by col A (`Date`) — update affected dates, append new dates, **never `batchClear` older dates**. For delta `Closing Stock Value`, record live `currentTotalInventoryValue` for today (and intra-day stock delta only across recent window dates), rather than scanning all-time `stockMovements`.
-     - `Monthly Summary`: match by `(Month, Year)` — recompute/upsert only affected `YYYY-MM` months using `getAggregateFromServer` (for `Sales Revenue`, `COGS`, `Purchases`, `Expenses`).
-     - `Staff Performance`: match by `(Staff ID, Date)` — upsert only affected `(staffId, date)` rows.
-  4. **Deleted Record Handling:** Pass explicit deleted IDs (`deletedIds`) so `upsert_by_id` tabs update `Status = 'Deleted'` (for `Expenses`/`Sale Items`) or `'Cancelled'` rather than leaving phantom active rows.
-  5. **Chunked Full Resync & Retries:** On initial Sheet link or manual `Full Resync`, paginate Firestore in `500`-doc cursor batches and stream chunked `POST /api/admin/sheets/sync` requests (<2 MB / ~500 rows per batch) with exponential backoff on `429` / `5xx` rate limits and idempotent upsert matching so interrupted resyncs resume cleanly without duplicates.
+### 2.1 Decision A Revised: **Option A2-Safe** (90-Day Hot Window + Uncancelled Server Aggregations + Unfiltered Unpaid PO Listener + Indexed On-Demand Range Cache)
 
-**Trade-off:** Slightly more server mapping logic in `server/googleSheetsService.ts`, in exchange for O(dirty records) bandwidth/API quota instead of O(all historical data), eliminating `10mb` payload failures and eliminating historical sheet erasure.
+1. **90-Day Rolling Hot Listeners (`ShopDataContext.tsx`):**
+   - Bound owner `onSnapshot` listeners on `sales`, `saleItems`, `purchases`, `purchaseItems`, `expenses`, `stockMovements` to `where(dateField, '>=', cutoff90dIso), orderBy(dateField, 'desc')` (where `cutoff90dIso = addDaysToIso(getKarachiDateIso(), -89)`).
+   - **Why 90 days?** It encompasses in real time: Today, Weekly, Current Month (max 31d), Previous Month for `Monthly Growth` (max 62d), and `DashboardPage` default 30d + 30d prior period `computeProductPerformance` (60d). **Initial dashboard boot requires zero historical date-range queries.**
+
+2. **Pre-Rollout Legacy Completeness Guard (`verifyCollectionDateCompleteness`):**
+   - Before activating windowed listeners for a shop, run a lightweight read-only check once per session (or cached in memory) comparing `getCountFromServer(collection(ownerUid == uid))` against `getCountFromServer(collection(ownerUid == uid, dateField >= '0000-00-00'))` across `sales`, `saleItems`, `purchases`, `purchaseItems`, `expenses`, `stockMovements`.
+   - **Rule:** If `allCount === datedCount` (which `firestore.rules` guarantees for all newer writes via `isValidDateStr`), windowing is 100% lossless. If `allCount > datedCount` (indicating rare legacy/migrated documents lacking a string date field), log a non-blocking warning and run a bounded cursor check to surface undated documents in memory so zero historical totals are ever silently dropped.
+
+3. **Exact Active-Record Filtering Pattern (`Total − Cancelled`) for Server Aggregations:**
+   - **NEVER** pass `where('status', '==', 'completed')` to `getAggregateFromServer` or unpaid PO queries.
+   - Because `analytics.ts`, `reports.ts`, `SalesPage.tsx`, `PurchasesPage.tsx`, and `StaffManagementPage.tsx` define active records as **`status !== 'cancelled'`**:
+     - For `sales` and `purchases` aggregations, always execute **2 parallel `getAggregateFromServer` queries**:
+       1. `Q_all`: `where('ownerUid', '==', uid)` (+ optional date/staff/payment bounds) -> `{ totalAmount, totalCost, totalProfit, totalQuantity, count }`
+       2. `Q_cancelled`: same constraints + `where('status', '==', 'cancelled')` -> `{ totalAmount, totalCost, totalProfit, totalQuantity, count }`
+       3. `ActiveTotal = roundMoney(allSum - cancelledSum)`
+     - This mathematically reproduces `status !== 'cancelled'` **with 100% accuracy** even if legacy documents have missing/undefined `status` or unexpected non-cancelled status values.
+   - **Strict Field Preservation:**
+     - `DashboardSummary.overallCogs` queries `saleItems` (`sum('lineCost')` via Total − Cancelled).
+     - `DashboardSummary.overallRevenue`, `SalesPage` YTD, `StaffManagementPage` All-Time cards (`totalAmount`, **`totalProfit`**), and `yearly_business` / unfiltered `yearlyComp` (`totalAmount`, **`totalCost`**, `totalQuantity`) query `sales` using their exact respective fields.
+
+4. **Dedicated Unpaid Purchase Orders Listener (All Ages, Cancellation-Safe):**
+   - Attach a dedicated live owner `onSnapshot` listener on `purchases`:
+     `where('ownerUid', '==', uid), where('balanceDue', '>', 0), orderBy('balanceDue', 'desc')`
+     *(Index: `purchases: (ownerUid ASC, balanceDue DESC)` — intentionally **no** `where('status', '==', 'completed')` filter!)*
+   - Merge into `purchases` state via `mergeByIdKeepingPrimary`, and let existing `PurchasesPage` logic filter `p.status !== 'cancelled' && p.balanceDue > 0`.
+   - **Why this prevents silent bugs:**
+     - Legacy POs missing `status` but having `balanceDue > 0` are still captured.
+     - Cancelled POs where `purchasesService.ts:784` left `balanceDue > 0` unchanged on the `purchase` document are cleanly excluded client-side by `p.status !== 'cancelled'`.
+   - **Verification Check against `Supplier.outstandingBalance`:** On `PurchasesPage` / Settings audit, verify `sum(openUnpaidPOs.balanceDue)` aligns with `sum(suppliers.outstandingBalance)` (and ensure PO detail / Edit / Cancel modals always call `fetchPurchaseItemsByPurchaseId(shopId, po.id)` if `purchaseItems` for that `po.id` aren't in the 90d cache).
+
+5. **Indexed On-Demand Range Queries + Bounded In-Memory Range Cache (`ledgerQueryService.ts`):**
+   - Expose `ensureDateRangeLoaded(fromDate, toDate, collectionsNeeded)` from `ShopDataContext` (used by `DashboardPage`, `AnalyticsPage`, `ReportsPage`, `ExpensesPage`, `StaffManagementPage`):
+     - Whenever a view requests a range with `effectiveStart < cutoff90dIso` (including `prevFromDate` for `computeProductPerformance`, `prevMonthStart` for `Monthly Comparison`, or `6MonthsBackStart` for `Profit Trends` monthly series), fetch ONLY `[effectiveStart, cutoff90dIso)` from Firestore (plus merge seamlessly with live 90d docs via `mergeByIdKeepingPrimary`) and cache fetched range slices in memory by `(collectionName, dateRange)` with an LRU cap (e.g., max ~15,000 docs or clearable cache) so switching tabs/filters doesn't re-read Firestore repeatedly.
+     - Show a subtle loading state while fetching historical slices (>90d) so stale/partial numbers are never misread as final totals.
+   - **On-Demand Single-Parent Line Item Fetches (`salesService.ts`, `purchasesService.ts`, `SalesPage.tsx`, `PurchasesPage.tsx`):**
+     - `editSale`, `cancelSale`, `editPurchase`, `cancelPurchase`, and receipt/PO detail drawers MUST check if `saleItemsBySaleId.get(id)` / `purchaseItemsByPo.get(id)` is missing when the parent receipt/PO is older than 90 days, and fetch line items via `where('ownerUid', '==', uid), where('saleId'/'purchaseId', '==', id)` (indexes **already exist**!) before allowing any view, edit, or FIFO reversal.
+   - **Cursor Pagination ("Load Older"):**
+     - `SalesPage`, `PurchasesPage`, `ExpensesPage`, `InventoryPage`, and `StaffManagementPage` History use `startAfter(QueryDocumentSnapshot)` + `limit(50)` (`orderBy(dateField, 'desc')`). Passing the `QueryDocumentSnapshot` cursor safely handles multiple transactions sharing the exact same `YYYY-MM-DD` date without skipping or duplicating rows.
+
+6. **Handling `ExpensesPage` All-Time Category Breakdown & Counts Without Full Listener:**
+   - Live window (90d) -> `daily`, `monthly`, recent rows.
+   - Server aggregation -> `yearly` total (`expenseDate >= '${curYear}-01-01'`).
+   - On `ExpensesPage` mount -> bounded fetch of trailing 6 months (for `monthlyComparisonSeries`) + **per-category `getAggregateFromServer`** using `(ownerUid ASC, categoryId ASC)` verified against `lifetimeKPIs.totalExpenses`:
+     - If `sum(categorySums) === lifetimeKPIs.totalExpenses` (exact match), zero extra reads are needed for `categoryBreakdown` and `expenseCategoryOptions` counts.
+     - If any historical expense has an unmatched/deleted `categoryId` (`sum(categorySums) !== lifetimeKPIs.totalExpenses`), fall back once to paginated `expenses` fetch and cache in memory so `categoryBreakdown` remains 100% exact.
+
+7. **Handling `StaffManagementPage` vs `sellerAttribution.ts`:**
+   - **`StaffManagementPage` (`staffPerformance` cards):** Keep exact `s.staffId === member.id` semantics. `dailyRevenue`, `weeklyRevenue`, `monthlyRevenue` use live 90d window; `allTimeRevenue`, `allTimeProfit` (`sum(totalProfit)`), `cashTotal`, `onlineTotal`, `totalOrders` use **Total − Cancelled `getAggregateFromServer`** per `member.id` (with `paymentMethod == 'Cash'` and `paymentMethod == 'Online'`).
+   - **`AnalyticsPage` & `ReportsPage` (`seller_performance`, `buildSellerFilterOptions`, `StaffManagementPage` History):** Because `sellerAttribution.ts` normalizes missing `staffId`, `'owner'`, `OWNER_PRIMARY_ID`, `OWNER_UNASSIGNED_ID`, `admin:*`, `admin_uid:*`, `WEBSITE_STOREFRONT_ID`, and deleted staff, compute from the loaded/fetched `[fromDate, toDate]` `sales` slice (and allow explicit paginated historical load when filtering "All Time").
 
 ---
 
-### Decision C: `staffCatalog` & `storefrontCatalog` Strategy — **Recommend Owner Write-Through Sync (Zero Owner Listeners) + Filtered Staff Listener**
+### 2.2 Decision B: Google Sheets Delta Sync, Keyed Summary Upserts & Chunked Full Resync
 
-1. **Owner Side:**
-   - **Remove BOTH owner live listeners** (`staffCatalog` line 880 and `storefrontCatalog` line 884) and remove both full-collection diff `useEffect`s (lines 1108–1199, 1214–1313) from `ShopDataContext.tsx`.
-   - **Replace with targeted write-through helper (`syncCatalogDocsForProductIds`):** Whenever a mutation modifies products, stock, categories, brands, or staff access (`saleLedgerService.ts`, `salesService.ts`, `purchasesService.ts`, `stockAdjustmentService.ts`, `productService.ts`, `categoryBrandService.ts`, `websiteOrderService.ts`), synchronize ONLY the affected product IDs (`where(documentId(), 'in', chunk)`) into `staffCatalog` and (when enabled) `storefrontCatalog` atomically or immediately post-commit with retry via `backgroundTaskQueue`.
-   - **On-Demand Staff Catalog Sync:** Update `staffService.ts` (`createStaffMember`, `updateStaffMember`, `resetStaffPassword`) and `StaffManagementPage.tsx` to load/update `staffCatalog` via paginated `getDocs` on demand only when staff membership or active status changes.
-   - **Optional Storefront Flag:** Add a shop-level setting `storefrontCatalogEnabled` (defaulting `true` if `storefrontCatalog` already has docs, so existing behavior never breaks silently) plus a manual **"Rebuild Catalog Projections"** action in `SettingsPage.tsx`.
+1. **Dirty Pointer Tracking (`backgroundTaskQueue.ts` + `sheetsSyncQueue`):**
+   - Record `{ entityType, entityId, action ('upsert'|'delete'), affectedDates: ['YYYY-MM-DD'], deletedIds }` for each mutation (`createSale`, `editSale`, `cancelSale`, `createPurchase`, `editPurchase`, `cancelPurchase`, `paySupplierPurchaseBalance`, `createExpense`, `updateExpense`, `deleteExpense`, `adjustStock`, product/category/brand/supplier mutations).
+   - **Rule compatibility:** Keep per-entity IDs in local IndexedDB queue (`backgroundTaskQueue.ts`) and keep `sheetsSyncQueue` writes within existing allowed fields (or minimally extend `isValidSheetsSyncJob` in `firestore.rules` with bounded `affectedDates`/`entityRefs` if cross-device delta tracking is needed; fall back to full recent-date delta window if queue metadata was compacted).
+2. **Delta Execution (`syncMode: 'delta'`):**
+   - Fetch ONLY dirty entity IDs (via `documentId() in` chunks of 10/30) and affected `YYYY-MM-DD` day slices from Firestore.
+   - Keep payload well below `server.ts`'s `10mb` JSON limit (typical delta < 100 KB).
+3. **Preserve Historical Rows on Summary Tabs (`server/googleSheetsService.ts` & `shared/googleSheetsSchema.ts`):**
+   - Add explicit `syncMode: 'delta' | 'full_chunked'` on the `/api/admin/sheets/sync` payload.
+   - In **`delta` mode**, **`rangesToClear` (`batchClear`) is STRICTLY FORBIDDEN on summary tabs (`Daily Summary`, `Monthly Summary`, `Staff Performance`)**. Instead, read existing key columns and match in place:
+     - `Daily Summary`: match by **Col A (`Date`, formatted `DD-MM-YYYY`)** — update existing row or append new date row at bottom.
+     - `Monthly Summary`: match by **Col A (`Month`) + Col B (`Year`)** — recompute only affected `YYYY-MM` months via **Total − Cancelled `getAggregateFromServer`** + month growth chain (`prevMonth`), and upsert in place.
+     - `Staff Performance`: match by **Col A (`Staff ID`) + Col C (`Date`)** — upsert only affected `(staffId, date)` rows.
+   - **Delta Closing Stock Value (`googleSheetsMapper.ts:348-366`):** In `delta` mode, never walk full historical `stockMovements`. Set Today's closing stock value directly from live `products` (`sum(currentStock * purchasePrice)`), and reconstruct only affected recent dates inside the 90-day live `stockMovements` window (if an edit touches a date older than 90 days, fetch `stockMovements` from that affected date forward to today once so closing stock stays exact).
+4. **Deleted Records Handling (`editSale`, `deleteExpense`):**
+   - Explicitly transmit `deletedSaleItemIds` / `deletedExpenseIds` so `server/googleSheetsService.ts` updates `Status = 'Deleted'` (adding/setting status handling for `Sale Items` and `Expenses` if deleted) without falsely scanning untouched rows like `Categories & Brands` when `Categories & Brands` wasn't sent.
+5. **Chunked Full Resync (`syncMode: 'full_chunked'`):**
+   - Triggered on initial connect or manual **"Full Resync"**: paginate Firestore in `500`-doc cursor batches, send sequential batches with `chunkIndex` / `totalChunks` (`chunkIndex === 0` clears stale trailing rows on summary tabs once; subsequent chunks upsert/append idempotently) with exponential backoff on HTTP `429` / `5xx`.
+
+---
+
+### 2.3 Decision C: Owner Write-Through Catalog Sync (Zero Owner Listeners) + Filtered Staff Listener
+
+1. **Owner Side (`ShopDataContext.tsx`):**
+   - **Remove BOTH owner `onSnapshot` listeners** (`staffCatalog` line ~880 and `storefrontCatalog` line ~884) and both reactive diff `useEffect`s (lines ~1108–1199 and ~1214–1313).
+   - **Write-Through Projection Service (`catalogProjectionService.ts`):**
+     - Add `syncCatalogProjectionsForProducts(shopId, productIds)` that reads current `products` (by ID chunk), referenced `categories`/`brands`, and `staffMembers`, and writes `staffCatalog/{productId}` and (if enabled) `storefrontCatalog/{productId}` immediately on every stock, product, category, brand, or website-order mutation (`productService.ts`, `purchasesService.ts`, `saleLedgerService.ts`, `salesService.ts`, `stockAdjustmentService.ts`, `categoryBrandService.ts`, `websiteOrderService.ts`).
+     - Enqueue failed projection writes into `backgroundTaskQueue.ts` for automatic retry, plus provide **"Rebuild Catalog Projections"** in `SettingsPage.tsx` (cursor-paginated `rebuildAllCatalogProjections`).
+   - **Staff Admin Workflows (`staffService.ts`, `StaffManagementPage.tsx`):** Fetch/update `staffCatalog` via paginated `getDocs` **only on demand** inside `createStaffMember`, `updateStaffMember`, and `resetStaffPassword`.
+   - **Optional Storefront Setting:** Add `storefrontCatalogEnabled` shop setting (default `true` if existing `storefrontCatalog` docs are detected, so zero existing integrations break).
 2. **Staff POS Side (`ShopDataContext.tsx:558`):**
-   - Keep the staff `staffCatalog` live listener for real-time stock visibility and `OfflineSyncContext` resilience, **narrowed with `where('isActive', '==', true)` + `orderBy('name', 'asc')`** using the **already-existing** Firestore index `(allowedStaffUids CONTAINS, isActive ASC, name ASC)`.
-   - Plan an optional **Phase 4b delta cache** (`updatedAt > lastSyncedAt` + IndexedDB snapshot) if any shop exceeds ~1,500–2,000 active SKUs.
-3. **Public Storefront Spec:** Any future public storefront consumer must use cursor-paginated `limit(24)` queries on `storefrontCatalog` with `(ownerUid ASC, isActive ASC, name ASC)`—never an unfiltered full-collection `onSnapshot`.
-
-**Trade-off:** Eliminates 100% of owner-side catalog listener reads and reactive diff storms at negligible cost (1–5 targeted doc writes per product/stock mutation).
+   - Keep Staff `staffCatalog` live `onSnapshot` for real-time stock & `OfflineSyncContext` support, **narrowed with `where('isActive', '==', true), orderBy('name', 'asc')`** using the **already-existing** composite index `(allowedStaffUids CONTAINS, isActive ASC, name ASC)` in `firestore.indexes.json`!
+3. **Future Public Storefront Rule:** Must always query `storefrontCatalog` with `where('ownerUid', '==', uid), where('isActive', '==', true), orderBy('name', 'asc'), limit(24)` and cursor pagination — never unfiltered full-collection `onSnapshot`.
 
 ---
 
-## 3. Exact Proposed Implementation Phases
+## 3. Complete Risk Register & Concrete Engineering Solutions
 
-### Phase 1 — Indexes, Rules Prep & Query/Pagination Service Foundation
-- Add the new Group 2 composite indexes to `firestore.indexes.json` (see Section 4).
-- Deploy indexes first (before releasing client queries that depend on them).
-- Optionally add bounded delta-tracking fields (`dirtyMeta` / `deletedIds` capped lists) to `isValidSheetsSyncJob` in `firestore.rules` (only if persisting job-level IDs to `sheetsSyncQueue`; if tracked locally in `backgroundTaskQueue` + recent affected date list, even `firestore.rules` changes can be kept minimal).
-- Create `src/services/ledgerQueryService.ts` (and extend `src/services/historyPaginationService.ts`):
-  - `fetchPaginatedCollectionPage(...)` using `QueryDocumentSnapshot` cursors (`startAfter(lastDoc)` — safely handles multiple transactions on the same `YYYY-MM-DD`).
-  - `fetchAllDocsPaginated(shopId, collectionName, orderField, pageSize = 500, onProgress)` using `startAfter(lastDoc)` cursor loop (also upgrading `fetchAllStockAdjustmentsForExport`).
-  - `fetchDateRangeCollection(...)` (`where(dateField, '>=', fromDate), where(dateField, '<=', toDate), orderBy(dateField, 'desc')`).
-  - `fetchShopAggregateKPIs(shopId, monthStartIso, todayIso)` using `getAggregateFromServer` (`count()`, `sum()`).
-  - Single-parent lookup helpers (`fetchSaleItemsBySaleId`, `fetchPurchaseItemsByPurchaseId` — already partially in `salesService.ts`/`purchasesService.ts`, standardize them).
-
-### Phase 2 — Windowed Live Listeners, Server Aggregations & On-Demand UI History
-- **`src/contexts/ShopDataContext.tsx`:**
-  - Replace the 6 unbounded owner listeners (`sales`, `saleItems`, `purchases`, `purchaseItems`, `expenses`, `stockMovements`) with **90-day windowed** listeners (`where(dateField, '>=', cutoff90dIso), orderBy(dateField, 'desc')`).
-  - Add dedicated **Open Unpaid PO listener** on `purchases`: `where('ownerUid', '==', uid), where('status', '==', 'completed'), where('balanceDue', '>', 0), orderBy('balanceDue', 'desc')`, merged by ID (`mergeByIdKeepingPrimary`) with the 90-day `purchases` listener and on-demand loaded pages. Ensure `purchaseItems` for any unpaid PO older than 90 days are fetched cleanly when inspected/edited/cancelled.
-  - Expose `hasOlderSales`, `hasOlderPurchases`, `hasOlderExpenses`, `hasOlderStockMovements`, `loadOlderSales()`, `loadOlderPurchases()`, `loadOlderExpenses()`, `loadOlderStockMovements()`, `lifetimeKPIs` (refreshed via `getAggregateFromServer` on boot and invalidated cleanly after ledger mutations), and `ensureDateRangeLoaded(fromDate, toDate)`.
-- **Page & Service Integrations:**
-  - `DashboardPage.tsx`: Use `lifetimeKPIs` for all-time & YTD KPI cards (`overallRevenue`, `overallCogs` via `saleItems.lineCost` sum, `overallGrossProfit`, `overallNetProfit`, `totalPurchases`, `totalExpenses`), while using live 90-day window for Today, Current Month, and default 30d+30d `computeProductPerformance`. Automatically trigger `ensureDateRangeLoaded` if user picks `fromDate < cutoff90d`.
-  - `SalesPage.tsx` & `salesService.ts`: Add "Load Older Sales" pagination button; use `lifetimeKPIs` for yearly/all-time summary; ensure `editSale` / `cancelSale` / `SalesPage` detail drawer fetch `saleItems` by `saleId` when absent from window.
-  - `PurchasesPage.tsx` & `purchasesService.ts`: Merge open unpaid PO listener so `supplierStats.openUnpaidCount`, `openUnpaidBySupplier`, `Pending Only` filter, and `Pay Due` remain 100% exact for POs of any age; add "Load Older Purchases" button.
-  - `ExpensesPage.tsx`: Use `getAggregateFromServer` for yearly total + 6-month/all-time category breakdown if outside 90d window; add "Load Older Expenses" button.
-  - `StaffManagementPage.tsx`: Use `getAggregateFromServer` grouped/queried per `staffId` (`status == 'completed'`) for lifetime/YTD staff totals (`allTimeRevenue`, `allTimeProfit`, `cashTotal`, `onlineTotal`, `totalOrders`).
-  - `AnalyticsPage.tsx` & `ReportsPage.tsx` (`utils/reports.ts`): Fetch exact `[fromDate, toDate]` slices on demand when requested range precedes `cutoff90d` (showing loading indicator during historical fetch; caching recently fetched ranges in memory by `[fromDate, toDate]`). For `yearly_business`, compute per-year summaries via `getAggregateFromServer` by year range rather than downloading every receipt.
-  - `InventoryPage.tsx`: Add "Load Older Movements" cursor pagination for `stockMovements`.
-
-### Phase 3 — Write-Through `staffCatalog` & `storefrontCatalog` Sync (Zero Owner Listeners)
-- Create `src/services/catalogProjectionService.ts`:
-  - `syncCatalogProjectionsForProducts(shopId, productIds, options)` — batch-reads current `products`, referenced `categories`/`brands`, and `staff` access list, and writes updated `staffCatalog/{productId}` and (if enabled) `storefrontCatalog/{productId}` docs in chunks (`<= 450` writes per batch).
-  - `rebuildAllCatalogProjections(shopId, onProgress)` — cursor-paginated manual repair/rebuild utility for `SettingsPage.tsx`.
-- Wire `syncCatalogProjectionsForProducts` into `productService.ts`, `purchasesService.ts`, `saleLedgerService.ts`, `salesService.ts`, `stockAdjustmentService.ts`, `categoryBrandService.ts`, and `websiteOrderService.ts`.
-- Remove owner `staffCatalog` listener, owner `storefrontCatalog` listener, and both diff `useEffect`s from `ShopDataContext.tsx`.
-- Update `staffService.ts` / `StaffManagementPage.tsx` to read/update `staffCatalog` on demand when staff permissions/status change.
-- Update Staff `staffCatalog` listener (`ShopDataContext.tsx:558`) to add `where('isActive', '==', true), orderBy('name', 'asc')`.
-
-### Phase 4 — Google Sheets Delta Sync, Keyed Summary Upserts & Chunked Full Resync
-- **`src/services/backgroundTaskQueue.ts` & `src/contexts/GoogleSheetsSyncContext.tsx`:**
-  - Queue dirty entity IDs (`sales`, `saleItems`, `purchases`, `purchaseItems`, `expenses`, `stockMovements`, `products`), `deletedIds`, and `affectedDates` (`YYYY-MM-DD`).
-  - Update `executeSync` to build **delta payloads** by querying Firestore ONLY for queued entity IDs / `affectedDates`, plus targeted `getAggregateFromServer` totals for affected `YYYY-MM` months (`Monthly Summary`) and affected `(staffId, date)` pairs (`Staff Performance`).
-  - Pass delta-safe `Daily Summary` closing stock value (current live `totalInventoryValue` for today, or delta-adjusted for recent affected dates) instead of walking full `stockMovements`.
-  - On `Full Resync` / initial Sheet connection: stream `500`-doc cursor pages from Firestore and upload sequential chunked payloads (`chunkIndex`, `totalChunks`, `syncMode: 'full_chunked'`) with retry + exponential backoff on `429`.
-- **`server/googleSheetsService.ts` & `shared/googleSheetsSchema.ts`:**
-  - Support `syncMode: 'delta' | 'full_chunked'`:
-    - In `delta` mode: use keyed row matching & in-place upsert/append for `Daily Summary` (key: col A `Date`), `Monthly Summary` (key: col A `Month` + col B `Year`), and `Staff Performance` (key: col A `Staff ID` + col C `Date`) — **never `batchClear` historical rows**.
-    - Apply explicit `deletedIds` status updates (`'Deleted'`) on `upsert_by_id` tabs; never falsely mark untouched `Categories & Brands` rows deleted during delta sync.
-    - In `full_chunked` mode: `chunkIndex === 0` initializes/clears `replace_sorted_summary` tabs once; subsequent chunks append/upsert cleanly.
-
-### Phase 5 — Paginated Backup, Stock Adjustment Export & Workbook Export
-- **`src/pages/SettingsPage.tsx` (`handleManualBackupExport`):**
-  - Replace direct reads of windowed `ShopDataContext` arrays with paginated cursor fetches (`fetchAllDocsPaginated(..., pageSize = 500, onProgress)`) across `sales`, `saleItems`, `purchases`, `purchaseItems`, `expenses`, `stockMovements`, `stockAdjustments`, `auditLogs`, `products`, `categories`, `brands`, `suppliers`, `staff`, and `websiteOrders`. Display clear progress feedback (`"Exporting sales 1,500..."`).
-- **`src/services/historyPaginationService.ts` (`fetchAllStockAdjustmentsForExport`):**
-  - Convert from single unpaginated `getDocs` to cursor loop (`startAfter(lastDoc)`, `limit(500)`).
-- **`src/contexts/GoogleSheetsSyncContext.tsx` (Excel Workbook Export):**
-  - Use paginated Firestore fetches for full-history workbook export (or allow user to export "Full History" vs "Current Date Range").
+| # | Historical Accuracy / Production Risk | Root Cause Proven in Code | Concrete Engineering Solution |
+|---|---|---|---|
+| 1 | **`where('status', '==', 'completed')` silently drops legacy records** | Codebase checks `status !== 'cancelled'` (`analytics.ts:57-59`, `reports.ts:89`, `PurchasesPage.tsx:546`), NOT `status === 'completed'`. Docs without `status` would vanish from `== 'completed'` queries. | Always compute server aggregations via **`Total(all) − Total(status == 'cancelled')`**, and query unpaid POs via `balanceDue > 0` without `status == 'completed'`. |
+| 2 | **COGS divergence (`saleItems.lineCost` vs `sales.totalCost` vs `sales.totalProfit`)** | `computeDashboardSummary`, `pnlBreakdown`, `profit_loss`, `computeProductPerformance` sum `saleItems.lineCost`; charts, monthly/yearly comparisons, and `monthly_business`/`yearly_business` sum `sales.totalCost`; `todayProfit`/`StaffManagementPage`/`sellerAttribution` sum `sales.totalProfit`. Legacy/edited rows could differ. | Never substitute one field for another. Keep each metric bound to its exact original source field and run a pre-cutover read-only parity audit comparing `sum(saleItems.lineCost)` vs `sum(sales.totalCost)` vs `sum(sales.totalAmount - sales.totalProfit)`. |
+| 3 | **Missing `saleDate` / `purchaseDate` / `expenseDate` / `movementDate` on legacy docs** | Windowed `where(dateField, '>=', ...)` omits documents missing the string date field. | Run `verifyCollectionDateCompleteness` (`getCountFromServer(all)` vs `getCountFromServer(dateField >= '0000-00-00')`). If any gap is detected, keep undated docs surfaced and never drop them silently. |
+| 4 | **Cancelled POs still having `balanceDue > 0`** | `purchasesService.ts:784-788` sets `status: 'cancelled'` without zeroing `balanceDue` on the `purchase` doc. | Unpaid PO listener queries `where('balanceDue', '>', 0)`, then client filters `p.status !== 'cancelled' && p.balanceDue > 0`. Also cross-verify open unpaid sum vs `suppliers.outstandingBalance` in Settings diagnostics. |
+| 5 | **Legacy PO missing `balanceDue` field** | `purchasesService.ts:457,774` has defensive fallback `curP.balanceDue ?? Math.max(0, totalAmount - amountPaid)`. | During pre-rollout audit, compare `sum(suppliers.outstandingBalance)` vs `sum(active unpaid POs with balanceDue > 0)`; flag any discrepancy for inspection without auto-mutating production data. |
+| 6 | **Missing `saleItems` / `purchaseItems` on Edit or Cancel > 90 days ago** | `editSale`, `cancelSale`, `editPurchase`, `cancelPurchase`, and detail modals read `saleItemsBySaleId` / `purchaseItemsByPo`. Windowing leaves items >90d unloaded until requested. | Enforce pre-action async fetch by `saleId` / `purchaseId` (using existing `(ownerUid, saleId)` / `(ownerUid, purchaseId)` indexes) whenever line items are not in local state, blocking mutation until items arrive. |
+| 7 | **Staff attribution edge cases & deleted staff** | `sellerAttribution.ts` handles missing `staffId`, `'owner'`, `OWNER_PRIMARY_ID`, `OWNER_UNASSIGNED_ID`, `admin:*`, `admin_uid:*`, `WEBSITE_STOREFRONT_ID`, and deleted staff names via `getSaleSellerKey`. `getAggregateFromServer` cannot execute this normalization. | Use `getAggregateFromServer` ONLY for `StaffManagementPage` exact `member.id` cards (`Total − Cancelled` per `member.id`); use fetched `[fromDate, toDate]` `sales` slices (plus optional paginated All-Time loader) for `computeSellerPerformanceBreakdown` and `buildSellerFilterOptions`. |
+| 8 | **Float rounding variance (`roundMoney` iterative vs server `sum()`)** | App uses iterative `roundMoney(acc + x)` (`Math.round((v + EPSILON)*100)/100`); Firestore `sum()` adds raw IEEE-754 floats on the server, then client calls `roundMoney(serverSum)`. | Stored monetary fields are already written via `roundMoney` to 2 decimal places (`firestore.rules` + services). For 2-decimal inputs, difference is `0.00 PKR`. Parity tests verify `diff <= 0.01 PKR` (and `0.00 PKR` on standard 2-decimal records). |
+| 9 | **`AnalyticsPage` `monthly` Profit Trend needing >= 6 months** | `buildProfitTrendSeries` (`analytics.ts:305-315`) automatically expands `'monthly'` start back 6 months even if UI `fromDate..toDate` is 30 days. | `AnalyticsPage` range loader calculates `effectiveStart = profitGranularity === 'monthly' ? min(fromDate, sixMonthsBackStart) : fromDate` before calling `ensureDateRangeLoaded`. |
+| 10 | **`ExpensesPage` deleted/orphaned `expenseCategories` breaking per-category `getAggregateFromServer`** | Summing by active `expenseCategories` IDs misses any expense whose category document was deleted. | Compare `sum(perCategoryServerSums)` vs `lifetimeKPIs.totalExpenses`. Any non-zero delta automatically triggers paginated full `expenses` fallback fetch so `categoryBreakdown` is always 100% complete. |
+| 11 | **Google Sheets `replace_sorted_summary` wiping old sheet rows** | `server/googleSheetsService.ts:1132-1137` calls `batchClear` on rows below incoming `summaryRows`. | Enforce server-side `syncMode: 'delta'` guard: skip `batchClear` completely and match/upsert summary tabs by key (`Date`, `Month+Year`, `Staff ID+Date`). |
+| 12 | **Catalog write-through lag if offline mid-save** | Removing owner diff `useEffect` removes self-healing on next listener event. | Execute `syncCatalogProjectionsForProducts` in batch where <450 ops, queue failures in `backgroundTaskQueue`, and add `"Rebuild Catalog Projections"` button in `SettingsPage.tsx`. |
+| 13 | **Deploying client queries before Firestore indexes are `Enabled`** | Any new query without an `Enabled` composite index throws `failed-precondition` for live users. | Strict two-step release: deploy `firestore.indexes.json` -> wait for 100% `Enabled` in Firebase Console -> only then deploy Group 2 client/server code. |
 
 ---
 
-## 4. Required Firestore Indexes (`firestore.indexes.json`)
+## 4. Revised Firestore Composite Index Matrix (`firestore.indexes.json`)
 
-### 4.1 Already Existing Indexes Verified in `firestore.indexes.json` (No Change Needed)
-- `saleItems`: `(ownerUid ASC, saleId ASC)` & `(ownerUid ASC, productId ASC)`
-- `purchaseItems`: `(ownerUid ASC, purchaseId ASC)` & `(ownerUid ASC, productId ASC)`
+> **Cursor Pagination Note:** Group 2 uses `startAfter(QueryDocumentSnapshot)`. Firestore automatically appends `__name__` tie-breaking to document snapshots, safely ordering multiple transactions sharing the same `YYYY-MM-DD` date without adding `__name__` explicitly to `firestore.indexes.json`.
+
+### 4.1 Already Existing Indexes (Verified in `firestore.indexes.json` — Keep As-Is)
+- `saleItems`: `(ownerUid ASC, saleId ASC)` and `(ownerUid ASC, productId ASC)`
+- `purchaseItems`: `(ownerUid ASC, purchaseId ASC)` and `(ownerUid ASC, productId ASC)`
 - `purchases`: `(ownerUid ASC, supplierId ASC)`
-- `staffCatalog`: `(allowedStaffUids CONTAINS, isActive ASC, name ASC)` *(ready for Staff `isActive == true` filter!)*
+- `staffCatalog`: `(allowedStaffUids CONTAINS, isActive ASC, name ASC)` *(ready for `isActive == true` filter!)*
 - All 11 Group 1 indexes (`auditLogs`, `backups`, `stockAdjustments`, `websiteOrders`, `staffSales`).
 
 ### 4.2 New Composite Indexes Required for Group 2
-> Note: Cursor pagination uses `startAfter(QueryDocumentSnapshot)`, which automatically tie-breaks multiple documents sharing the same `saleDate` / `purchaseDate` / `expenseDate` / `movementDate` via document ID without needing an extra `__name__` field in `firestore.indexes.json`.
 
-| # | Collection | Fields & Order | Purpose | Exists Now? |
-|---|---|---|---|---|
-| 1 | `sales` | `ownerUid ASC, saleDate DESC` | 90-day live window, Load Older pagination, `[from, to]` reports/analytics | **No (New)** |
-| 2 | `sales` | `ownerUid ASC, status ASC, saleDate DESC` | `getAggregateFromServer` completed sales by date/year/month, delta sheet queries | **No (New)** |
-| 3 | `sales` | `ownerUid ASC, staffId ASC, status ASC` *(or + `saleDate DESC`)* | Per-staff lifetime & range revenue/profit `getAggregateFromServer` | **No (New)** |
-| 4 | `saleItems` | `ownerUid ASC, saleDate DESC` | 90-day live window, Load Older, `[from, to]` product performance | **No (New)** |
-| 5 | `saleItems` | `ownerUid ASC, status ASC, saleDate DESC` | Exact `lineCost` COGS `getAggregateFromServer` (lifetime, YTD, monthly) | **No (New)** |
-| 6 | `purchases` | `ownerUid ASC, purchaseDate DESC` | 90-day live window, Load Older pagination, `[from, to]` reports | **No (New)** |
-| 7 | `purchases` | `ownerUid ASC, status ASC, purchaseDate DESC` | Completed purchases lifetime/monthly `getAggregateFromServer` | **No (New)** |
-| 8 | `purchases` | `ownerUid ASC, status ASC, balanceDue DESC` | Dedicated live listener for **ALL open unpaid POs** (`balanceDue > 0`) | **No (New)** |
-| 9 | `purchaseItems` | `ownerUid ASC, purchaseDate DESC` | 90-day live window & historical purchase item range queries | **No (New)** |
-| 10 | `expenses` | `ownerUid ASC, expenseDate DESC` | 90-day live window, Load Older, `[from, to]` reports & 6m comparison | **No (New)** |
-| 11 | `stockMovements` | `ownerUid ASC, movementDate DESC` | 90-day live window, Inventory Load Older pagination, reports | **No (New)** |
-| 12 | `stockMovements` | `ownerUid ASC, productId ASC, movementDate DESC` | Per-product stock ledger history lookup | **No (New)** |
-| 13 | `storefrontCatalog` *(Optional/Storefront)* | `ownerUid ASC, isActive ASC, name ASC` | Future paginated customer storefront reads (`limit(24)`) | **No (New)** |
+| # | Collection | Exact Fields & Order | Required For |
+|---|---|---|---|
+| 1 | `sales` | `ownerUid ASC, saleDate DESC` | 90d live window, Load Older cursor pagination, `[from, to]` reports, completeness check, `yearly_business` min/max year discovery (`asc`/`desc` — Firestore can scan single-field reverse for `ASC`/`DESC` if needed; wait: **check**, Firestore single-equality `ownerUid == uid` + `orderBy(saleDate, 'asc')` vs `orderBy(saleDate, 'desc')`: explicit `ASC` index is also helpful if querying earliest year, or single index covers `DESC` while `(ownerUid ASC, saleDate ASC)` guarantees both directions without errors!) |
+| 2 | `sales` | `ownerUid ASC, saleDate ASC` | `yearly_business` earliest-year `limit(1)` discovery (`orderBy('saleDate', 'asc')`) *(Firestore allows reverse scan of composite indexes ONLY when all fields reverse; `(ownerUid ASC, saleDate DESC)` reversed would require `ownerUid DESC`! So **`ownerUid ASC, saleDate ASC`** is explicitly needed for earliest-date `limit(1)`!)* |
+| 3 | `sales` | `ownerUid ASC, status ASC, saleDate DESC` | **`Total − Cancelled`** `getAggregateFromServer` (cancelled subtraction across lifetime, YTD, `Monthly Comp`, `Yearly Comp`) |
+| 4 | `sales` | `ownerUid ASC, staffId ASC, status ASC` | **`StaffManagementPage` All-Time cards** (`Total − Cancelled` per `member.id` revenue & profit) |
+| 5 | `sales` | `ownerUid ASC, staffId ASC, paymentMethod ASC, status ASC` | **`StaffManagementPage` Cash/Online splits** (`Total − Cancelled` per `member.id` + `'Cash'` / `'Online'`) |
+| 6 | `saleItems` | `ownerUid ASC, saleDate DESC` | 90d live window, Load Older, `[prevFromDate, toDate]` product performance & P&L |
+| 7 | `saleItems` | `ownerUid ASC, status ASC, saleDate DESC` | Exact lifetime **`lineCost` COGS** `getAggregateFromServer` (`Total − Cancelled`) |
+| 8 | `purchases` | `ownerUid ASC, purchaseDate DESC` | 90d live window, Load Older pagination, `[from, to]` purchase reports |
+| 9 | `purchases` | `ownerUid ASC, purchaseDate ASC` | `yearly_business` earliest-year `limit(1)` discovery (`orderBy('purchaseDate', 'asc')`) |
+| 10 | `purchases` | `ownerUid ASC, status ASC, purchaseDate DESC` | Lifetime / Monthly / Yearly `purchases` **`Total − Cancelled`** `getAggregateFromServer` |
+| 11 | `purchases` | `ownerUid ASC, balanceDue DESC` | **Dedicated Unpaid PO Live Listener** (`balanceDue > 0` **without** `status == 'completed'`, preserving missing-`status` legacy POs) |
+| 12 | `purchaseItems` | `ownerUid ASC, purchaseDate DESC` | 90d live window & historical purchase item range queries |
+| 13 | `expenses` | `ownerUid ASC, expenseDate DESC` | 90d live window, Load Older, 6m comparison, `[from, to]` P&L/reports |
+| 14 | `expenses` | `ownerUid ASC, expenseDate ASC` | `yearly_business` earliest-year `limit(1)` discovery (`orderBy('expenseDate', 'asc')`) |
+| 15 | `expenses` | `ownerUid ASC, categoryId ASC` | `ExpensesPage` per-category `count()` + `sum('amount')` verified against `totalExpenses` |
+| 16 | `stockMovements` | `ownerUid ASC, movementDate DESC` | 90d live window, Inventory Load Older pagination, `stock_movements` report |
+| 17 | `stockMovements` | `ownerUid ASC, productId ASC, movementDate DESC` | Per-product stock ledger history lookup |
+| 18 | `storefrontCatalog` *(if enabled)* | `ownerUid ASC, isActive ASC, name ASC` | Paginated public storefront queries (`limit(24)`) |
 
-*(Note: Verify `saleItems` documents all contain `saleDate` and `status` in production before relying on index #4/#5 for legacy rows—if any legacy `saleItems` doc omits `saleDate`/`status`, `getAggregateFromServer` on `sales` + verification check handles it safely; see Section 5.)*
-
----
-
-## 5. Production Data Risks & Specific Mitigations
-
-| # | Risk to Real Production Data | Mitigation |
-|---|---|---|
-| 1 | **COGS / Legacy Field Parity (`saleItems.lineCost` vs `sales.totalCost` or missing `saleItems.saleDate`/`status`):** If any older production `saleItems` doc lacks `saleDate` or `status`, an indexed `saleItems` query would silently omit it from lifetime totals. | Compute lifetime completed revenue & COGS using `sales` (`status == 'completed'`, `totalCost` / `totalAmount`) **and** run a one-time read-only parity audit comparing `sum(saleItems.lineCost)` vs `sum(sales.totalCost)` during migration; never drop legacy records from `sales` aggregations. |
-| 2 | **Open Unpaid POs Older Than 90 Days Hidden / `Pay Due` Broken:** Windowing `purchases` alone could hide older supplier balances or omit `purchaseItems` when editing/cancelling an old PO. | Dedicated live query `purchases` (`status == 'completed' && balanceDue > 0`) keeps 100% of unpaid POs live regardless of age. PO detail/edit/cancel modals fetch `purchaseItems` by `purchaseId` on demand (using existing `(ownerUid, purchaseId)` index). |
-| 3 | **Editing or Cancelling Sales Older Than 90 Days:** `editSale` / `cancelSale` / `SalesPage` detail modal might see empty `saleItems` if not loaded in the 90d window. | Always fetch `saleItems` by `saleId` (`where('ownerUid', '==', uid), where('saleId', '==', saleId)`) before opening Edit Sale / Cancel Sale / PO Edit when `saleItemsBySaleId` has no cached entries, and never mutate stock/FIFO without loading full line items. |
-| 4 | **Google Sheets Wiping Historical Summary Rows:** Current `replace_sorted_summary` clears trailing rows from `A2` downward. Sending windowed rows would erase historical `Daily Summary` / `Monthly Summary` / `Staff Performance` data in the user's live Sheet. | Enforce server-side `syncMode: 'delta'` rule: `replace_sorted_summary` clears are **strictly forbidden** in delta mode; server matches and updates rows in place by natural key (`Date`, `Month+Year`, `StaffId+Date`) and appends new keys only. |
-| 5 | **Stale `Daily Summary` Closing Stock Value Under Windowing:** Current mapper walks all-time `stockMovements` backwards. | In delta mode, compute closing stock for today from live `products` inventory valuation (`currentTotalInventoryValue`), and adjust only across dirty recent dates within the 90-day window without scanning older `stockMovements`. |
-| 6 | **Write-Through Catalog Sync Partial Failure:** Removing the owner reactive diff loop means if a client goes offline mid-operation, `staffCatalog` or `storefrontCatalog` could temporarily lag behind `products`. | Run catalog projection writes inside the `writeBatch` where batch headroom allows (<450 ops), or enqueue failed product IDs into `backgroundTaskQueue` for automatic retry, plus provide a manual **"Resync Catalogs"** repair button in `SettingsPage.tsx`. |
-| 7 | **Truncated JSON Backups or Excel Exports:** Exporting only context state after Group 2 would silently drop records older than 90 days. | All manual/scheduled full backups and full Excel exports **must** use cursor-paginated `fetchAllDocsPaginated` directly from Firestore (`pageSize = 500`, `startAfter(lastDoc)`), verified by comparing exported count vs `getCountFromServer`. |
-| 8 | **Index Missing Error (`failed-precondition`) Live Outage:** Deploying client queries before new Group 2 indexes finish building breaks pages. | Always deploy `firestore.indexes.json` and verify **all new indexes show `Enabled` in Firebase Console** before deploying any Group 2 client query code. |
+*(Note: Verify in Firebase Console whether `(ownerUid ASC, status ASC)` single-equality without `saleDate` is also needed for lifetime `where('ownerUid', '==', uid), where('status', '==', 'cancelled')` aggregations — wait: `(ownerUid ASC, status ASC, saleDate DESC)` covers `where('ownerUid','==',uid), where('status','==','cancelled')` **without** a `saleDate` clause because `(ownerUid, status)` is a prefix of `(ownerUid, status, saleDate)`!)*
 
 ---
 
-## 6. Required Tests (Strict Non-Production Execution)
-All tests must run purely against local Vitest mocks or the local Firebase Emulator — **never against production Firestore or Google Sheets**:
-1. **Lifetime & Windowed Analytics Parity (`tests/analyticsParity.test.ts`):** Compare full-dataset `computeDashboardSummary`, `computeMonthlyComparison`, `computeYearlyComparison`, and `computeProductPerformance` against 90-day-windowed + server-aggregation outputs across multi-year fixture datasets (including same-day tie-breaks, cancelled sales, and 60-day prior-period comparisons).
-2. **Unpaid PO & Historical FIFO Edit/Cancel Safety (`tests/ledgerWindowSafety.test.ts`):** Verify POs > 180 days old with `balanceDue > 0` appear in `supplierStats.openUnpaidCount` and `Pay Due`; verify `editSale` / `cancelSale` / `cancelPurchase` on records > 90 days old fetch complete `saleItems` / `purchaseItems` by parent ID and preserve exact FIFO batch restoration.
-3. **Catalog Write-Through & Staff Filtering (`tests/catalogProjection.test.ts`):** Verify `createProduct`, `updateProduct`, `createSale`, `editSale`, `createPurchase`, `adjustStock`, `createWebsiteOrder`, and `updateStaffMember` keep `staffCatalog` and `storefrontCatalog` 100% identical to the legacy reactive diff outputs; verify Staff `staffCatalog` query includes `isActive == true`.
-4. **Google Sheets Delta Sync & Chunked Resync (`tests/googleSheetsDeltaSync.test.ts`):**
-   - Verify delta sync updates only dirty `Daily Summary` / `Monthly Summary` / `Staff Performance` keys **without clearing or overwriting untouched historical rows**.
-   - Verify deleted expenses / removed `saleItems` mark `'Deleted'` in Sheets.
-   - Verify chunked full resync batches >1,000 rows without exceeding payload caps or creating duplicates on retry after `429`.
-5. **Paginated Export Completeness (`tests/paginatedExport.test.ts`):** Verify `fetchAllDocsPaginated` across >1,200 docs spanning duplicate dates returns exact 100% document count (no skipped or duplicated boundary docs).
-6. **Reports & Custom Date Ranges (`tests/reportsHistoricalRange.test.ts`):** Verify `AnalyticsPage` and `ReportsPage` (`profit_loss`, `monthly_business`, `yearly_business`, `seller_performance`, `stock_movements`) produce identical CSV/report outputs for ranges spanning both inside and outside the 90-day live window.
-7. **Firestore Rules & Lint (`npm run lint`, `npx eslint firestore.rules`, `npm test`, `npm run build`):** Verify zero syntax, rule, or bundle regressions.
+## 5. Phased Implementation Order (For Approved Execution Only)
+
+- **Phase 1 — Indexes & Query/Completeness Foundation:** Add Group 2 indexes to `firestore.indexes.json` (plus minimal bounded delta fields in `firestore.rules` only if persisting cross-device Sheets dirty refs); implement `ledgerQueryService.ts` (`Total − Cancelled` aggregations, `verifyCollectionDateCompleteness`, cursor pagination, bounded range cache, `fetchSaleItemsBySaleId` / `fetchPurchaseItemsByPurchaseId` helpers, upgraded `fetchAllStockAdjustmentsForExport`). **Deploy indexes first and verify `Enabled` before Phase 2.**
+- **Phase 2 — Windowed Listeners, Server Aggregations & UI Historical Ranges:** Update `ShopDataContext.tsx` (90d windows + `balanceDue > 0` Unpaid PO listener + `lifetimeKPIs` + `ensureDateRangeLoaded`), `DashboardPage.tsx`, `SalesPage.tsx`, `PurchasesPage.tsx`, `ExpensesPage.tsx`, `StaffManagementPage.tsx`, `AnalyticsPage.tsx`, `ReportsPage.tsx`, `InventoryPage.tsx`, `salesService.ts`, `purchasesService.ts`.
+- **Phase 3 — Catalog Projection Write-Through Sync:** Create `catalogProjectionService.ts`, wire write-through updates into all product/stock/order mutations, remove both owner catalog listeners & diff effects in `ShopDataContext.tsx`, add `isActive == true` on Staff `staffCatalog` listener, update `staffService.ts` / `StaffManagementPage.tsx` on-demand reads, add `storefrontCatalogEnabled` & `"Rebuild Catalog Projections"` in `SettingsPage.tsx`.
+- **Phase 4 — Google Sheets Delta Sync, Keyed Upserts & Chunked Resync:** Update `backgroundTaskQueue.ts`, `GoogleSheetsSyncContext.tsx`, `googleSheetsMapper.ts`, `shared/googleSheetsSchema.ts`, and `server/googleSheetsService.ts` (`syncMode: 'delta' | 'full_chunked'`).
+- **Phase 5 — Paginated Backups & Full-History Workbook Export:** Upgrade `handleManualBackupExport` (`SettingsPage.tsx`) and `exportAllTabsWorkbook` (`GoogleSheetsSyncContext.tsx`) to full cursor-paginated Firestore reads verified by `getCountFromServer`.
+
+---
+
+## 6. Automated Parity Test & Acceptance Checklist (Non-Production Only)
+
+All automated tests run strictly in **Vitest / local Firebase Emulator** (zero writes or test data in production):
+
+1. **`tests/group2CompletenessAndStatusParity.test.ts`:**
+   - Fixture containing: active docs (`status: 'completed'`), **legacy docs with `status: undefined`**, **cancelled docs (`status: 'cancelled'`)**, duplicate same-day `saleDate`s, and undated legacy sentinel test.
+   - Assert **`Total − Cancelled` `getAggregateFromServer`** matches `docs.filter(d => d.status !== 'cancelled')` to **`0.00 PKR`** on 2-decimal values (and `<= 0.01 PKR` tolerance documented only if arbitrary >2-decimal legacy floats exist).
+   - Assert `verifyCollectionDateCompleteness` detects an omitted undated document (`allCount > datedCount`).
+2. **`tests/group2DashboardAnalyticsParity.test.ts`:**
+   - Multi-year fixture (e.g., 3+ years, >1,500 items, mixed `lineCost` vs `totalCost` edge case + cancelled bills).
+   - Assert **100% parity** between full-in-memory legacy computation and Group 2 output across:
+     - `computeDashboardSummary` (`overallRevenue`, `overallCogs` via `lineCost`, `overallGrossProfit`, `overallNetProfit`, `totalPurchases`, `totalExpenses`, `todaySales`, `todayProfit` via `totalProfit`, `monthly*`).
+     - `AnalyticsPage` (`pnlBreakdown`, `computeProductPerformance` including 60d/custom prior period, `monthlyComp`, `yearlyComp`, `buildProfitTrendSeries` 6-month minimum monthly expansion, `sellerPerformanceRows` with multi-dimensional filters `productId + categoryId + brandId + supplierId + staffId + paymentMethod`).
+3. **`tests/group2ReportsParity.test.ts`:**
+   - Assert exact cell-by-cell CSV/table parity across **all 10 `ReportType` values** (`sales`, `seller_performance`, `purchases`, `expenses`, `inventory`, `stock_movements`, `profit_loss`, `product_performance`, `monthly_business`, `yearly_business`) for dates inside 90d, spanning 90d boundary, and >1 year old.
+4. **`tests/group2SellerAndStaffParity.test.ts`:**
+   - Fixture including missing `staffId`, `'owner'`, `owner_primary`, `owner_unassigned`, `admin:*`, `admin_uid:*`, `website_storefront`, active staff, deleted staff, Cash/Online split, and cancelled sales.
+   - Assert exact parity for both `StaffManagementPage` (`staffPerformance` + `allTimeProfit`) and `sellerAttribution.ts` (`computeSellerPerformanceBreakdown` + `buildSellerFilterOptions`).
+5. **`tests/group2UnpaidPoAndFifoEdit.test.ts`:**
+   - Fixture containing active PO > 180d old with `balanceDue > 0`, legacy PO > 180d old **missing `status`** with `balanceDue > 0`, and **cancelled PO with stale `balanceDue > 0`**.
+   - Assert `supplierStats.openUnpaidCount` & `Pay Due` include the first two and exclude the cancelled PO; assert `editSale`, `cancelSale`, and `cancelPurchase` on >90d records fetch full `saleItems` / `purchaseItems` by parent ID and preserve exact FIFO batch restoration.
+6. **`tests/group2ExpensesAndPagination.test.ts`:**
+   - Assert `ExpensesPage` `yearly`, 6-month chart, and `categoryBreakdown` (both all-known categories and orphaned deleted-category fallback) match 100%; assert `startAfter(QueryDocumentSnapshot)` pagination across >1,200 docs with 30+ same-day transactions yields zero missed/duplicated documents (`exportedCount === serverCount`).
+7. **`tests/group2CatalogProjectionParity.test.ts`:**
+   - Assert write-through `staffCatalog` & `storefrontCatalog` outputs match legacy reactive diff outputs after `createProduct`, `updateProduct`, `createSale`, `editSale`, `createPurchase`, `adjustStock`, `createWebsiteOrder`, and `updateStaffMember`; verify Staff query filters `isActive == true`.
+8. **`tests/group2GoogleSheetsDeltaSync.test.ts`:**
+   - Assert delta sync updates affected `Daily Summary` / `Monthly Summary` / `Staff Performance` keys **without `batchClear` or erasing older rows**; assert deleted `Expenses` & removed `Sale Items` mark `'Deleted'`; assert untouched `Categories & Brands` stay `'Active'`; assert chunked `Full Resync` (>1,000 rows + simulated `429` retry) produces zero duplicates; assert delta `Closing Stock Value` matches live inventory.
+9. **Static & Build Gate:** `npm run lint`, `npx eslint firestore.rules`, `npm test`, `npm run build` all pass with zero warnings/errors.
 
 ---
 
 ## 7. Rollback Plan
-1. **Indexes Are Purely Additive:** Deploying Group 2 entries in `firestore.indexes.json` has zero breaking effect on existing Group 1 code; they do not need to be removed during rollback.
-2. **Feature-Flagged Query Window (Safe Instant Revert):** Guard Group 2 listener windowing with a runtime constant/flag (`ENABLE_GROUP2_WINDOWING`, or phase-by-phase commits). Rolling back UI/context changes simply reverts the client/server build to the verified Group 1 bundle (`git revert` / redeploy previous commit) with **zero Firestore data migration or cleanup required**.
-3. **Catalog Write-Through Compatibility:** `staffCatalog` and `storefrontCatalog` keep their exact document schema and IDs (`{productId}`). Re-enabling owner listeners immediately reconciles any missed updates automatically without data loss.
-4. **Google Sheets Compatibility:** New server endpoint handling accepts both legacy full payloads and new `delta` / `full_chunked` payloads, ensuring zero breakage during client/server transitions.
+
+1. **Indexes Are Purely Additive:** Deploying Group 2 entries in `firestore.indexes.json` cannot break Group 1 queries; rollback requires zero index removal.
+2. **Feature-Flagged Cutover:** Guard Group 2 listener windowing and delta Sheets sync behind runtime flags (`ENABLE_GROUP2_WINDOWING`, `ENABLE_GROUP2_SHEETS_DELTA`) so reverting returns immediately to Group 1 behavior with **zero data migration or cleanup**.
+3. **Compatible Document Schemas:** `staffCatalog`, `storefrontCatalog`, and all ledger collections retain their exact schemas and document IDs. Re-enabling owner listeners reconciles any state immediately.
+4. **Backward-Compatible Sheets Server Endpoint:** `/api/admin/sheets/sync` accepts both legacy full payloads and new `delta` / `full_chunked` payloads.
 
 ---
 
-## 8. Decisions Requiring User Approval Before Implementation
+## 8. Decisions Requiring Explicit User Approval Before Implementation
 
-Please review and explicitly approve the following before any code, `firestore.rules`, or `firestore.indexes.json` edits begin:
-1. **Approve Decision A (Hybrid A2):** Use a **90-day live window** (`sales`, `saleItems`, `purchases`, `purchaseItems`, `expenses`, `stockMovements`) + dedicated live **open unpaid PO** listener + **`getAggregateFromServer`** for lifetime/YTD/staff KPIs + indexed on-demand fetches for older dates/reports. *(Confirm whether 90 days is your preferred live window.)*
-2. **Approve Decision B (Google Sheets Delta Sync):** Switch incremental Sheets sync to entity/date-scoped deltas with **keyed in-place summary upserts** (preserving old `Daily Summary` / `Monthly Summary` / `Staff Performance` rows) and chunked pagination for Full Resync.
-3. **Approve Decision C (Catalog Projection Sync):** Remove owner live listeners for `staffCatalog` and `storefrontCatalog`, replace with write-through updates on product/stock/staff changes, narrow Staff `staffCatalog` listener to `isActive == true`, and add an optional `storefrontCatalog` toggle in Settings.
-4. **Approve Group 2 Firestore Indexes (`firestore.indexes.json`):** Approve adding the ~12–13 new composite indexes listed in Section 4 (to be created/deployed and confirmed `Enabled` before client queries go live).
-5. **Confirm Phase Execution Order:** Confirm proceeding sequentially (Phase 1 → Phase 2 → Phase 3 → Phase 4 → Phase 5) with verification after each phase and zero production writes during development/testing.
+Please confirm approval on these items before any code, `firestore.rules`, or `firestore.indexes.json` edits start:
+1. **Approve Revised Decision A (`Option A2-Safe`):** 90-day rolling hot listeners (`sales`, `saleItems`, `purchases`, `purchaseItems`, `expenses`, `stockMovements`) + `Total − Cancelled` `getAggregateFromServer` (preserving exact `saleItems.lineCost` vs `sales.totalCost` vs `sales.totalProfit`) + pre-rollout undated-doc completeness guard + `balanceDue > 0` Unpaid PO listener (client-filtered `status !== 'cancelled'`) + indexed `[fromDate, toDate]` range cache.
+2. **Approve Revised Decision B (Google Sheets Delta Sync):** Entity/date-scoped delta sync + keyed in-place summary upserts (no `batchClear` on delta) + explicit `deletedIds` + delta closing stock + 500-doc chunked Full Resync.
+3. **Approve Decision C (Catalog Write-Through Sync):** Remove owner `staffCatalog`/`storefrontCatalog` listeners & reactive diff loops, replace with write-through `syncCatalogProjectionsForProducts`, add Staff `isActive == true` filter, and add `storefrontCatalogEnabled` + Settings `"Rebuild Catalog Projections"` button.
+4. **Approve Group 2 Firestore Indexes (Section 4.2):** Approve creating and deploying the 18 composite indexes in `firestore.indexes.json` and confirming all are `Enabled` before deploying client changes.
+5. **Confirm Sequential Phase Order & Non-Production Verification:** Approve proceeding Phase 1 → Phase 2 → Phase 3 → Phase 4 → Phase 5 strictly with Vitest / Emulator verification and zero production database writes.

@@ -20,6 +20,7 @@ import {
 } from '../utils/packaging';
 import { recordPerfMetric, startPerfTimer } from '../utils/perfMonitor';
 import { enqueueSheetsBackgroundTask } from './backgroundTaskQueue';
+import { scheduleCatalogProjectionSync } from './catalogProjectionService';
 import {
   clip,
   runTxWithLegacyProductActiveHeal,
@@ -275,7 +276,10 @@ export async function createStockAdjustment(
         'Inventory',
         'Daily Summary',
       ],
+      affectedDates: [input.adjustmentDate],
     });
+
+    scheduleCatalogProjectionSync(uid, [input.productId]);
 
     return adjRef.id;
   } catch (err) {

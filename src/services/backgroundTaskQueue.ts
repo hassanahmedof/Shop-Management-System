@@ -1,4 +1,4 @@
-import type { SheetTabName } from '../../shared/googleSheetsSchema';
+import type { SheetDeletedIdsMap, SheetTabName } from '../../shared/googleSheetsSchema';
 
 const STORAGE_KEY = 'cm_bg_sheets_queue_v1';
 const MAX_RETRY_ATTEMPTS = 4;
@@ -12,7 +12,9 @@ export type BackgroundEntityType =
   | 'purchase'
   | 'expense'
   | 'stock_adjustment'
-  | 'product';
+  | 'product'
+  | 'category_brand'
+  | 'supplier';
 
 export interface BackgroundSheetsTask {
   id: string; // `${shopId}:${entityType}:${dedupeId}`
@@ -23,6 +25,9 @@ export interface BackgroundSheetsTask {
   action: string;
   summary: string;
   targetSheets: SheetTabName[];
+  affectedDates?: string[];
+  entityIds?: string[];
+  deletedIds?: SheetDeletedIdsMap;
   status: BackgroundTaskStatus;
   retryCount: number;
   nextAttemptAt: number;
@@ -40,6 +45,9 @@ export interface EnqueueSheetsTaskInput {
   action: string;
   summary: string;
   targetSheets: SheetTabName[];
+  affectedDates?: string[];
+  entityIds?: string[];
+  deletedIds?: SheetDeletedIdsMap;
   allowRequeueIfCompleted?: boolean;
 }
 
@@ -110,6 +118,32 @@ function writeTasks(next: BackgroundSheetsTask[]): void {
   notifyListeners();
 }
 
+function mergeStringArrays(a?: string[], b?: string[]): string[] | undefined {
+  const merged = Array.from(
+    new Set([...(a || []), ...(b || [])].map((v) => String(v || '').trim()).filter(Boolean))
+  );
+  return merged.length > 0 ? merged : undefined;
+}
+
+function mergeDeletedIdsMap(
+  a?: SheetDeletedIdsMap,
+  b?: SheetDeletedIdsMap
+): SheetDeletedIdsMap | undefined {
+  if (!a && !b) return undefined;
+  const out: SheetDeletedIdsMap = {};
+  const keys = new Set<SheetTabName>([
+    ...((a ? Object.keys(a) : []) as SheetTabName[]),
+    ...((b ? Object.keys(b) : []) as SheetTabName[]),
+  ]);
+  for (const key of keys) {
+    const merged = mergeStringArrays(a?.[key], b?.[key]);
+    if (merged && merged.length > 0) {
+      out[key] = merged;
+    }
+  }
+  return Object.keys(out).length > 0 ? out : undefined;
+}
+
 export function enqueueSheetsBackgroundTask(input: EnqueueSheetsTaskInput): BackgroundSheetsTask | null {
   const shopId = (input.shopId || '').trim();
   const dedupeId = (input.dedupeId || '').trim();
@@ -122,6 +156,10 @@ export function enqueueSheetsBackgroundTask(input: EnqueueSheetsTaskInput): Back
   const tasks = readTasks();
   const existing = tasks.find((t) => t.id === taskId);
 
+  const normalizedDates = mergeStringArrays(input.affectedDates);
+  const normalizedEntityIds = mergeStringArrays(input.entityIds, [input.entityId]);
+  const normalizedDeletedIds = mergeDeletedIdsMap(input.deletedIds);
+
   if (existing) {
     if (existing.status === 'completed' && !input.allowRequeueIfCompleted) {
       return existing;
@@ -132,6 +170,9 @@ export function enqueueSheetsBackgroundTask(input: EnqueueSheetsTaskInput): Back
       ...existing,
       summary: input.summary || existing.summary,
       targetSheets: mergedSheets,
+      affectedDates: mergeStringArrays(existing.affectedDates, normalizedDates),
+      entityIds: mergeStringArrays(existing.entityIds, normalizedEntityIds),
+      deletedIds: mergeDeletedIdsMap(existing.deletedIds, normalizedDeletedIds),
       status: 'pending',
       retryCount: existing.status === 'failed' ? 0 : existing.retryCount,
       nextAttemptAt: now,
@@ -152,6 +193,9 @@ export function enqueueSheetsBackgroundTask(input: EnqueueSheetsTaskInput): Back
     action: input.action,
     summary: input.summary,
     targetSheets: Array.from(new Set<SheetTabName>(input.targetSheets)),
+    ...(normalizedDates ? { affectedDates: normalizedDates } : {}),
+    ...(normalizedEntityIds ? { entityIds: normalizedEntityIds } : {}),
+    ...(normalizedDeletedIds ? { deletedIds: normalizedDeletedIds } : {}),
     status: 'pending',
     retryCount: 0,
     nextAttemptAt: now,
@@ -196,6 +240,56 @@ export function getSheetsQueueStats(shopId?: string): {
     pending: list.filter((t) => t.status === 'pending').length,
     completed: list.filter((t) => t.status === 'completed').length,
     failed: list.filter((t) => t.status === 'failed').length,
+  };
+}
+
+export interface PendingSheetsDeltaMetadata {
+  affectedDates: string[];
+  entityIdsByType: Partial<Record<BackgroundEntityType, string[]>>;
+  deletedIds: SheetDeletedIdsMap;
+}
+
+export function collectPendingDeltaMetadata(
+  shopId: string,
+  taskIds: string[]
+): PendingSheetsDeltaMetadata {
+  const idSet = new Set(taskIds);
+  const dates = new Set<string>();
+  const entitySets: Partial<Record<BackgroundEntityType, Set<string>>> = {};
+  let deletedIds: SheetDeletedIdsMap = {};
+
+  for (const task of readTasks()) {
+    if (task.shopId !== shopId) continue;
+    if (idSet.size > 0 && !idSet.has(task.id)) continue;
+    if (idSet.size === 0 && task.status === 'completed') continue;
+
+    for (const d of task.affectedDates || []) {
+      if (d) dates.add(d);
+    }
+
+    const typeSet = entitySets[task.entityType] || new Set<string>();
+    if (task.entityId) typeSet.add(task.entityId);
+    for (const eid of task.entityIds || []) {
+      if (eid) typeSet.add(eid);
+    }
+    entitySets[task.entityType] = typeSet;
+
+    if (task.deletedIds) {
+      deletedIds = mergeDeletedIdsMap(deletedIds, task.deletedIds) || {};
+    }
+  }
+
+  const entityIdsByType: Partial<Record<BackgroundEntityType, string[]>> = {};
+  for (const [k, s] of Object.entries(entitySets)) {
+    if (s && s.size > 0) {
+      entityIdsByType[k as BackgroundEntityType] = Array.from(s);
+    }
+  }
+
+  return {
+    affectedDates: Array.from(dates).sort(),
+    entityIdsByType,
+    deletedIds,
   };
 }
 

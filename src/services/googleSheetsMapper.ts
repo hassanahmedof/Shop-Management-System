@@ -251,6 +251,7 @@ export function mapExpensesRows(expenses: Expense[]): SheetCellValue[][] {
       e.paymentMethod,
       e.notes || '',
       formatTsDateTime(e.createdAt) || formatDateDDMMYYYY(e.expenseDate),
+      'Active',
     ]);
 }
 
@@ -576,6 +577,288 @@ export function mapStaffPerformanceRows(data: ShopSnapshotData): SheetCellValue[
     }
     cur.productsSold += s.totalQuantity;
     cur.txCount += 1;
+    buckets.set(key, cur);
+  }
+
+  return Array.from(buckets.values())
+    .sort((a, b) => a.isoDate.localeCompare(b.isoDate) || a.staffName.localeCompare(b.staffName))
+    .map((r) => [
+      r.staffId,
+      r.staffName,
+      formatDateDDMMYYYY(r.isoDate),
+      r.totalSales,
+      r.cashSales,
+      r.onlineSales,
+      r.productsSold,
+      r.txCount,
+    ]);
+}
+
+export function getNextMonthKey(monthKey: string): string {
+  const [yStr, mStr] = monthKey.split('-');
+  const year = Number(yStr);
+  const month = Number(mStr);
+  if (!Number.isInteger(year) || !Number.isInteger(month) || month < 1 || month > 12) {
+    return monthKey;
+  }
+  if (month === 12) {
+    return `${year + 1}-01`;
+  }
+  return `${year}-${String(month + 1).padStart(2, '0')}`;
+}
+
+export function buildDeltaDailySummaryRows(params: {
+  products: Product[];
+  sales: Sale[];
+  purchases: Purchase[];
+  expenses: Expense[];
+  stockMovements: StockMovement[];
+  targetDates: string[];
+  todayIso?: string;
+}): SheetCellValue[][] {
+  const cleanTargetDates = Array.from(
+    new Set(params.targetDates.filter((d) => /^\d{4}-\d{2}-\d{2}$/.test(d)))
+  ).sort((a, b) => a.localeCompare(b));
+  if (cleanTargetDates.length === 0) return [];
+
+  const minTargetDate = cleanTargetDates[0];
+  const activeSales = params.sales.filter((s) => s.status !== 'cancelled');
+  const activePurchases = params.purchases.filter((p) => p.status !== 'cancelled');
+  const todayIso = params.todayIso || getKarachiDateIso();
+
+  const dateSet = new Set<string>(cleanTargetDates);
+  if (
+    activeSales.length > 0 ||
+    activePurchases.length > 0 ||
+    params.expenses.length > 0 ||
+    params.products.length > 0
+  ) {
+    dateSet.add(todayIso);
+  }
+  for (const s of activeSales) {
+    if (s.saleDate >= minTargetDate) dateSet.add(s.saleDate);
+  }
+  for (const p of activePurchases) {
+    if (p.purchaseDate >= minTargetDate) dateSet.add(p.purchaseDate);
+  }
+  for (const e of params.expenses) {
+    if (e.expenseDate >= minTargetDate) dateSet.add(e.expenseDate);
+  }
+
+  const productCostMap = new Map<string, number>();
+  let currentTotalInventoryValue = 0;
+  for (const p of params.products) {
+    productCostMap.set(p.id, p.purchasePrice);
+    currentTotalInventoryValue = roundMoney(
+      currentTotalInventoryValue + p.currentStock * p.purchasePrice
+    );
+  }
+
+  const dailyStockValueDelta = new Map<string, number>();
+  for (const m of params.stockMovements) {
+    if (m.movementDate < minTargetDate) continue;
+    const unitCost = productCostMap.get(m.productId) ?? 0;
+    const prev = dailyStockValueDelta.get(m.movementDate) ?? 0;
+    dailyStockValueDelta.set(m.movementDate, roundMoney(prev + m.quantityChange * unitCost));
+  }
+
+  const datesAsc = Array.from(dateSet).sort((a, b) => a.localeCompare(b));
+  const closingStockByDate = new Map<string, number>();
+  let runningClosingValue = currentTotalInventoryValue;
+  for (let i = datesAsc.length - 1; i >= 0; i -= 1) {
+    const dt = datesAsc[i];
+    closingStockByDate.set(dt, Math.max(0, roundMoney(runningClosingValue)));
+    const delta = dailyStockValueDelta.get(dt) ?? 0;
+    runningClosingValue = roundMoney(runningClosingValue - delta);
+  }
+
+  const targetDateSet = new Set<string>(cleanTargetDates);
+  const dailyBuckets = new Map<
+    string,
+    {
+      totalSales: number;
+      cashSales: number;
+      onlineSales: number;
+      totalPurchases: number;
+      totalExpenses: number;
+      totalCost: number;
+      productsSold: number;
+    }
+  >();
+
+  for (const dt of cleanTargetDates) {
+    dailyBuckets.set(dt, {
+      totalSales: 0,
+      cashSales: 0,
+      onlineSales: 0,
+      totalPurchases: 0,
+      totalExpenses: 0,
+      totalCost: 0,
+      productsSold: 0,
+    });
+  }
+
+  for (const s of activeSales) {
+    if (!targetDateSet.has(s.saleDate)) continue;
+    const b = dailyBuckets.get(s.saleDate)!;
+    b.totalSales = roundMoney(b.totalSales + s.totalAmount);
+    if (s.paymentMethod === 'Cash') {
+      b.cashSales = roundMoney(b.cashSales + s.totalAmount);
+    } else {
+      b.onlineSales = roundMoney(b.onlineSales + s.totalAmount);
+    }
+    b.totalCost = roundMoney(b.totalCost + s.totalCost);
+    b.productsSold += s.totalQuantity;
+  }
+
+  for (const p of activePurchases) {
+    if (!targetDateSet.has(p.purchaseDate)) continue;
+    const b = dailyBuckets.get(p.purchaseDate)!;
+    b.totalPurchases = roundMoney(b.totalPurchases + p.totalAmount);
+  }
+
+  for (const e of params.expenses) {
+    if (!targetDateSet.has(e.expenseDate)) continue;
+    const b = dailyBuckets.get(e.expenseDate)!;
+    b.totalExpenses = roundMoney(b.totalExpenses + e.amount);
+  }
+
+  return cleanTargetDates.map((dt) => {
+    const b = dailyBuckets.get(dt)!;
+    const grossProfit = roundMoney(b.totalSales - b.totalCost);
+    const netProfit = roundMoney(grossProfit - b.totalExpenses);
+    return [
+      formatDateDDMMYYYY(dt),
+      b.totalSales,
+      b.cashSales,
+      b.onlineSales,
+      b.totalPurchases,
+      b.totalExpenses,
+      grossProfit,
+      netProfit,
+      b.productsSold,
+      closingStockByDate.get(dt) ?? currentTotalInventoryValue,
+    ];
+  });
+}
+
+export function buildDeltaMonthlySummaryRows(params: {
+  targetMonthKeys: string[];
+  totalsByMonth: Map<
+    string,
+    {
+      sales: number;
+      purchases: number;
+      expenses: number;
+      grossProfit: number;
+      netProfit: number;
+      units: number;
+    }
+  >;
+}): SheetCellValue[][] {
+  const uniqueMonths = Array.from(
+    new Set(params.targetMonthKeys.filter((mk) => /^\d{4}-\d{2}$/.test(mk)))
+  ).sort((a, b) => a.localeCompare(b));
+  if (uniqueMonths.length === 0) return [];
+
+  return uniqueMonths.map((mk) => {
+    const cur = params.totalsByMonth.get(mk) || {
+      sales: 0,
+      purchases: 0,
+      expenses: 0,
+      grossProfit: 0,
+      netProfit: 0,
+      units: 0,
+    };
+    const prevKey = getPreviousMonthKey(mk);
+    const prev = params.totalsByMonth.get(prevKey) || {
+      sales: 0,
+      netProfit: 0,
+    };
+
+    const revGrowth = calcGrowthPct(cur.sales, prev.sales);
+    const profitGrowth = calcGrowthPct(cur.netProfit, prev.netProfit);
+
+    const [yearStr, monthStr] = mk.split('-');
+    const monthNum = Number(monthStr);
+    const monthName = MONTH_NAMES[monthNum - 1] || monthStr;
+
+    return [
+      monthName,
+      Number(yearStr) || 0,
+      roundMoney(cur.sales),
+      roundMoney(cur.purchases),
+      roundMoney(cur.expenses),
+      roundMoney(cur.grossProfit),
+      roundMoney(cur.netProfit),
+      revGrowth === null ? 'N/A' : revGrowth,
+      profitGrowth === null ? 'N/A' : profitGrowth,
+      cur.units,
+    ];
+  });
+}
+
+export function buildDeltaStaffPerformanceRows(params: {
+  sales: Sale[];
+  staffMembers: StaffMember[];
+  targetDates: string[];
+}): SheetCellValue[][] {
+  const targetDateSet = new Set(
+    params.targetDates.filter((d) => /^\d{4}-\d{2}-\d{2}$/.test(d))
+  );
+  if (targetDateSet.size === 0) return [];
+
+  const staffNameLookup = new Map<string, string>();
+  for (const st of params.staffMembers) {
+    staffNameLookup.set(st.id, st.name);
+  }
+
+  const buckets = new Map<
+    string,
+    {
+      staffId: string;
+      staffName: string;
+      isoDate: string;
+      totalSales: number;
+      cashSales: number;
+      onlineSales: number;
+      productsSold: number;
+      txCount: number;
+    }
+  >();
+
+  // Seed buckets for all sales (including cancelled) on targetDates so cancelling the last
+  // sale for a staff/date zeroes the sheet row in place instead of leaving stale totals.
+  for (const s of params.sales) {
+    if (!targetDateSet.has(s.saleDate)) continue;
+    const staffId = getSaleSellerKey(s);
+    const formatted = formatSaleSellerLabel(s);
+    const staffName =
+      formatted !== 'Sales Staff' ? formatted : staffNameLookup.get(staffId) || 'Sales Staff';
+    const key = `${s.saleDate}__${staffId}`;
+
+    const cur = buckets.get(key) || {
+      staffId,
+      staffName,
+      isoDate: s.saleDate,
+      totalSales: 0,
+      cashSales: 0,
+      onlineSales: 0,
+      productsSold: 0,
+      txCount: 0,
+    };
+
+    if (s.status !== 'cancelled') {
+      cur.totalSales = roundMoney(cur.totalSales + s.totalAmount);
+      if (s.paymentMethod === 'Cash') {
+        cur.cashSales = roundMoney(cur.cashSales + s.totalAmount);
+      } else {
+        cur.onlineSales = roundMoney(cur.onlineSales + s.totalAmount);
+      }
+      cur.productsSold += s.totalQuantity;
+      cur.txCount += 1;
+    }
+
     buckets.set(key, cur);
   }
 

@@ -1,5 +1,5 @@
 import { Edit3, Plus, Search, Trash2, X } from 'lucide-react';
-import { useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Bar,
   BarChart,
@@ -21,6 +21,10 @@ import {
   deleteExpense,
   updateExpense,
 } from '../services/expensesService';
+import {
+  fetchAllDocsPaginated,
+  fetchExpenseCategoryTotals,
+} from '../services/ledgerQueryService';
 import type { Expense, PaymentMethod } from '../types/shop';
 import {
   formatDateDDMMYYYY,
@@ -28,15 +32,29 @@ import {
   formatPKR,
   getKarachiDateIso,
   getMonthKey,
+  getPreviousMonthKey,
   roundMoney,
 } from '../utils/formatters';
 
 export function ExpensesPage() {
   const { user, shopId } = useAuth();
   const activeShopId = shopId || user?.uid || '';
-  const { expenses, expenseCategories } = useShopData();
+  const {
+    expenses,
+    expenseCategories,
+    hotWindowCutoffIso,
+    lifetimeKPIs,
+    ensureDateRangeLoaded,
+    loadOlderExpenses,
+    hasOlderExpenses,
+    loadingOlderExpenses,
+    syncHistoricalExpenseRecord,
+  } = useShopData();
   const { showToast } = useToast();
   const todayIso = getKarachiDateIso();
+  const [serverCategoryBreakdown, setServerCategoryBreakdown] = useState<
+    Array<{ name: string; total: number }> | null
+  >(null);
 
   const [title, setTitle] = useState('');
   const [categoryId, setCategoryId] = useState('');
@@ -112,10 +130,70 @@ export function ExpensesPage() {
       if (getMonthKey(e.expenseDate) === curMonth) monthly = roundMoney(monthly + e.amount);
       if (e.expenseDate.slice(0, 4) === curYear) yearly = roundMoney(yearly + e.amount);
     }
+    if (lifetimeKPIs && lifetimeKPIs.yearStr === curYear) {
+      yearly = lifetimeKPIs.yearlyExpenses;
+    }
     return { daily, monthly, yearly };
-  }, [expenses, todayIso]);
+  }, [expenses, todayIso, lifetimeKPIs]);
 
-  const categoryBreakdown = useMemo(() => {
+  useEffect(() => {
+    let mk = getMonthKey(todayIso);
+    for (let i = 0; i < 5; i += 1) {
+      mk = getPreviousMonthKey(mk);
+    }
+    const sixMonthStart = `${mk}-01`;
+    if (sixMonthStart < hotWindowCutoffIso) {
+      void ensureDateRangeLoaded(sixMonthStart, todayIso, ['expenses']);
+    }
+  }, [todayIso, hotWindowCutoffIso, ensureDateRangeLoaded]);
+
+  useEffect(() => {
+    if (!activeShopId || expenseCategories.length === 0 || !lifetimeKPIs) return;
+    let cancelled = false;
+    const catIds = expenseCategories.map((c) => c.id);
+    const nameById = new Map(expenseCategories.map((c) => [c.id, c.name]));
+
+    void fetchExpenseCategoryTotals(activeShopId, catIds, lifetimeKPIs.totalExpenses)
+      .then(async (res) => {
+        if (cancelled) return;
+        if (res.matched) {
+          const rows = Object.entries(res.byCategoryId)
+            .filter(([, entry]) => entry.amount > 0)
+            .map(([catId, entry]) => ({
+              name: nameById.get(catId) || 'Other',
+              total: entry.amount,
+            }))
+            .sort((a, b) => b.total - a.total);
+          setServerCategoryBreakdown(rows);
+          return;
+        }
+        // Fallback when orphan/deleted category expenses exist so totals remain exact
+        const { items: allExpenses } = await fetchAllDocsPaginated<Expense>(
+          activeShopId,
+          'expenses',
+          'expenseDate'
+        );
+        if (cancelled) return;
+        const map = new Map<string, number>();
+        for (const exp of allExpenses) {
+          map.set(exp.categoryName, roundMoney((map.get(exp.categoryName) || 0) + exp.amount));
+        }
+        setServerCategoryBreakdown(
+          Array.from(map.entries())
+            .map(([name, total]) => ({ name, total }))
+            .sort((a, b) => b.total - a.total)
+        );
+      })
+      .catch((err) => {
+        console.warn('Expense category breakdown fetch skipped:', err);
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [activeShopId, expenseCategories, lifetimeKPIs, expenses.length]);
+
+  const localCategoryBreakdown = useMemo(() => {
     const map = new Map<string, number>();
     for (const e of expenses) {
       map.set(e.categoryName, roundMoney((map.get(e.categoryName) || 0) + e.amount));
@@ -124,6 +202,8 @@ export function ExpensesPage() {
       .map(([name, total]) => ({ name, total }))
       .sort((a, b) => b.total - a.total);
   }, [expenses]);
+
+  const categoryBreakdown = serverCategoryBreakdown ?? localCategoryBreakdown;
 
   const monthlyComparisonSeries = useMemo(() => {
     const map = new Map<string, number>();
@@ -219,15 +299,23 @@ export function ExpensesPage() {
     savingEditLockRef.current = true;
     setSavingEdit(true);
     try {
-      await updateExpense(activeShopId, editing.id, {
-        title: editTitle.trim(),
-        categoryId: cat?.id || editing.categoryId,
-        categoryName: cat?.name || editing.categoryName,
-        amount: Number(editAmount) || 0,
-        expenseDate: editDate,
-        paymentMethod: editPayment,
-        notes: editNotes,
-      });
+      await updateExpense(
+        activeShopId,
+        editing.id,
+        {
+          title: editTitle.trim(),
+          categoryId: cat?.id || editing.categoryId,
+          categoryName: cat?.name || editing.categoryName,
+          amount: Number(editAmount) || 0,
+          expenseDate: editDate,
+          paymentMethod: editPayment,
+          notes: editNotes,
+        },
+        { previousExpenseDate: editing.expenseDate }
+      );
+      if (editing.expenseDate < hotWindowCutoffIso || editDate < hotWindowCutoffIso) {
+        await syncHistoricalExpenseRecord(editing.id, false);
+      }
       showToast({ title: 'Expense updated', message: editTitle.trim(), tone: 'success' });
       setEditing(null);
     } catch (err) {
@@ -248,6 +336,9 @@ export function ExpensesPage() {
     setDeletingExpenseId(exp.id);
     try {
       await deleteExpense(activeShopId, exp);
+      if (exp.expenseDate < hotWindowCutoffIso) {
+        await syncHistoricalExpenseRecord(exp.id, true);
+      }
       showToast({ title: 'Expense deleted', message: exp.title, tone: 'info' });
     } catch (err) {
       showToast({
@@ -645,6 +736,21 @@ export function ExpensesPage() {
                 </tbody>
               </table>
             </div>
+            {hasOlderExpenses && (
+              <div className="px-4 py-3 border-t border-[var(--cm-border)] bg-[var(--cm-bg-subtle)] flex items-center justify-between gap-2 text-xs">
+                <span className="text-[var(--cm-text-muted)]">
+                  Loaded {expenses.length} expenses
+                </span>
+                <button
+                  type="button"
+                  disabled={loadingOlderExpenses}
+                  onClick={() => void loadOlderExpenses()}
+                  className="min-h-[36px] px-3.5 py-1.5 font-medium text-[var(--cm-text-primary)] cm-surface border hover:bg-[var(--cm-bg-hover)] rounded-lg disabled:opacity-50 cursor-pointer"
+                >
+                  {loadingOlderExpenses ? 'Loading older expenses…' : 'Load Older Expenses'}
+                </button>
+              </div>
+            )}
           </>
         )}
       </CompactSection>

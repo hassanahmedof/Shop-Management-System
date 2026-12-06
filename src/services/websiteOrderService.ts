@@ -32,6 +32,7 @@ import { getEffectiveBaseUnit, roundStockQty, toStorefrontPackagingUnits } from 
 import { recordPerfMetric, startPerfTimer } from '../utils/perfMonitor';
 import { WEBSITE_STOREFRONT_ID, WEBSITE_STOREFRONT_LABEL } from '../utils/sellerAttribution';
 import { enqueueSheetsBackgroundTask } from './backgroundTaskQueue';
+import { scheduleCatalogProjectionSync } from './catalogProjectionService';
 import { notifyDiscordTransaction } from './discordNotificationService';
 import { generateTxnNumber } from './shopBase';
 import { fetchCandidateActiveBatchIds } from './inventoryBatchService';
@@ -771,6 +772,7 @@ export async function confirmWebsiteOrder(
         'Monthly Summary',
         'Staff Performance',
       ],
+      affectedDates: [saleDate],
     });
 
     enqueueSaleCooccurrenceUpdate(
@@ -780,6 +782,8 @@ export async function confirmWebsiteOrder(
       () => (auth.currentUser ? auth.currentUser.getIdToken() : Promise.resolve(null)),
       { isOwner: true }
     );
+
+    scheduleCatalogProjectionSync(shopId, involvedPids);
 
     return { saleId: saleRef.id, saleNumber };
   } catch (err) {
@@ -913,6 +917,7 @@ export async function cancelConfirmedWebsiteOrder(
   const todayIso = getKarachiDateIso();
 
   try {
+    let cancelledSaleDate = todayIso;
     await runTransaction(db, async (tx) => {
       const saleRef = doc(db, 'shops', shopId, 'sales', linkedSaleId);
       const [orderSnap, saleSnap, prodDocs, batchDocs] = await Promise.all([
@@ -932,6 +937,9 @@ export async function cancelConfirmedWebsiteOrder(
 
       if (saleSnap.exists() && saleSnap.data()?.status !== 'cancelled') {
         const saleData = saleSnap.data() as Omit<Sale, 'id'>;
+        if (saleData.saleDate) {
+          cancelledSaleDate = saleData.saleDate;
+        }
         const prodSnaps = new Map<string, Product>();
         for (let i = 0; i < uniqueProdIds.length; i += 1) {
           const pSnap = prodDocs[i];
@@ -990,9 +998,12 @@ export async function cancelConfirmedWebsiteOrder(
         'Monthly Summary',
         'Staff Performance',
       ],
+      affectedDates: Array.from(new Set([cancelledSaleDate, todayIso])),
     });
 
     enqueueCooccurrenceMutationReconcile(shopId, linkedSaleId);
+
+    scheduleCatalogProjectionSync(shopId, uniqueProdIds);
   } catch (err) {
     if (
       err instanceof Error &&

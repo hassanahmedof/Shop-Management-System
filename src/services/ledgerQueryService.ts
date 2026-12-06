@@ -1,0 +1,1173 @@
+import {
+  collection,
+  count,
+  documentId,
+  getAggregateFromServer,
+  getCountFromServer,
+  getDocs,
+  limit,
+  orderBy,
+  query,
+  type QueryConstraint,
+  type QueryDocumentSnapshot,
+  startAfter,
+  sum,
+  where,
+} from 'firebase/firestore';
+import { db, handleFirestoreError, OperationType } from '../lib/firebase';
+import type {
+  Expense,
+  Purchase,
+  PurchaseItem,
+  Sale,
+  SaleItem,
+  StockAdjustment,
+  StockMovement,
+} from '../types/shop';
+import { addDaysToIso, getKarachiDateIso, roundMoney } from '../utils/formatters';
+import { roundStockQty } from '../utils/packaging';
+import {
+  fetchAllStockAdjustmentsForExport,
+  mergeByIdKeepingPrimary,
+  type PaginatedResult,
+} from './historyPaginationService';
+
+export const ENABLE_GROUP2_WINDOWING = true;
+export const ENABLE_GROUP2_SHEETS_DELTA = true;
+
+export const GROUP2_HOT_WINDOW_DAYS = 90;
+export const DEFAULT_CURSOR_PAGE_SIZE = 50;
+export const EXPORT_PAGINATION_SIZE = 500;
+export const RANGE_QUERY_PAGE_SIZE = 1000;
+export const RANGE_CACHE_MAX_DOCS = 15_000;
+
+export type HistoricalLedgerCollection =
+  | 'sales'
+  | 'saleItems'
+  | 'purchases'
+  | 'purchaseItems'
+  | 'expenses'
+  | 'stockMovements';
+
+export const HISTORICAL_LEDGER_DATE_FIELDS: Record<HistoricalLedgerCollection, string> = {
+  sales: 'saleDate',
+  saleItems: 'saleDate',
+  purchases: 'purchaseDate',
+  purchaseItems: 'purchaseDate',
+  expenses: 'expenseDate',
+  stockMovements: 'movementDate',
+};
+
+export interface CollectionCompletenessItem {
+  allCount: number;
+  datedCount: number;
+  missingCount: number;
+}
+
+export interface ShopCompletenessStatus {
+  allComplete: boolean;
+  checkedAt: string;
+  collections: Record<HistoricalLedgerCollection, CollectionCompletenessItem>;
+}
+
+export interface ShopLifetimeKPIs {
+  overallRevenue: number;
+  overallCogs: number;
+  overallGrossProfit: number;
+  totalExpenses: number;
+  totalPurchases: number;
+  overallNetProfit: number;
+  yearlySales: number;
+  yearlyPurchases: number;
+  yearlyExpenses: number;
+  totalSalesCount: number;
+  yearStr: string;
+  fetchedAt: string;
+}
+
+export interface StaffAllTimeServerStats {
+  staffId: string;
+  totalOrders: number;
+  allTimeRevenue: number;
+  allTimeProfit: number;
+  cashTotal: number;
+  onlineTotal: number;
+}
+
+export interface FiscalPeriodServerTotals {
+  period: string;
+  sales: number;
+  cogs: number;
+  grossProfit: number;
+  expenses: number;
+  netProfit: number;
+  purchases: number;
+  units: number;
+}
+
+export interface ExpenseCategoryAggregateResult {
+  matched: boolean;
+  expectedTotalExpenses: number;
+  summedCategoryExpenses: number;
+  byCategoryId: Record<string, { count: number; amount: number }>;
+}
+
+export function getHotWindowCutoffIso(
+  days = GROUP2_HOT_WINDOW_DAYS,
+  referenceTodayIso?: string
+): string {
+  const today = referenceTodayIso || getKarachiDateIso();
+  const safeDays = Math.max(1, Math.floor(days));
+  return addDaysToIso(today, -(safeDays - 1));
+}
+
+export function getMonthDateBounds(monthKey: string): { fromDate: string; toDate: string } {
+  return {
+    fromDate: `${monthKey}-01`,
+    toDate: `${monthKey}-31`,
+  };
+}
+
+export function getYearDateBounds(yearStr: string): { fromDate: string; toDate: string } {
+  return {
+    fromDate: `${yearStr}-01-01`,
+    toDate: `${yearStr}-12-31`,
+  };
+}
+
+function getMonthRangeBounds(fromMonth: string, toMonth: string): { fromDate: string; toDate: string } {
+  return {
+    fromDate: `${fromMonth}-01`,
+    toDate: `${toMonth}-31`,
+  };
+}
+
+export interface AggregateFieldSpec {
+  type: 'count' | 'sum';
+  field?: string;
+  kind?: 'money' | 'qty';
+}
+
+export async function fetchAggregateTotalMinusCancelled<
+  T extends Record<string, AggregateFieldSpec>,
+>(
+  shopId: string,
+  colName: string,
+  baseConstraints: QueryConstraint[],
+  specs: T
+): Promise<{ [K in keyof T]: number }> {
+  const path = `shops/${shopId}/${colName}`;
+  try {
+    const colRef = collection(db, 'shops', shopId, colName);
+    const aggSpec: Record<string, ReturnType<typeof count> | ReturnType<typeof sum>> = {};
+    for (const [key, spec] of Object.entries(specs)) {
+      aggSpec[key] = spec.type === 'count' ? count() : sum(spec.field || key);
+    }
+
+    const allQuery = query(colRef, ...baseConstraints);
+    const cancelledQuery = query(colRef, ...baseConstraints, where('status', '==', 'cancelled'));
+
+    const [allSnap, cancelledSnap] = await Promise.all([
+      getAggregateFromServer(allQuery, aggSpec),
+      getAggregateFromServer(cancelledQuery, aggSpec),
+    ]);
+
+    const allData = allSnap.data() as Record<string, unknown>;
+    const cancelledData = cancelledSnap.data() as Record<string, unknown>;
+    const result: Record<string, number> = {};
+
+    for (const [key, spec] of Object.entries(specs)) {
+      const allVal = Number(allData?.[key]) || 0;
+      const cancelledVal = Number(cancelledData?.[key]) || 0;
+      const diff = allVal - cancelledVal;
+      if (spec.type === 'count') {
+        result[key] = Math.max(0, Math.round(diff));
+      } else if (spec.kind === 'qty') {
+        result[key] = roundStockQty(diff);
+      } else {
+        result[key] = roundMoney(diff);
+      }
+    }
+
+    return result as { [K in keyof T]: number };
+  } catch (err) {
+    handleFirestoreError(err, OperationType.LIST, path);
+  }
+}
+
+export async function fetchSingleAggregate<T extends Record<string, AggregateFieldSpec>>(
+  shopId: string,
+  colName: string,
+  baseConstraints: QueryConstraint[],
+  specs: T
+): Promise<{ [K in keyof T]: number }> {
+  const path = `shops/${shopId}/${colName}`;
+  try {
+    const colRef = collection(db, 'shops', shopId, colName);
+    const aggSpec: Record<string, ReturnType<typeof count> | ReturnType<typeof sum>> = {};
+    for (const [key, spec] of Object.entries(specs)) {
+      aggSpec[key] = spec.type === 'count' ? count() : sum(spec.field || key);
+    }
+    const snap = await getAggregateFromServer(query(colRef, ...baseConstraints), aggSpec);
+    const data = snap.data() as Record<string, unknown>;
+    const result: Record<string, number> = {};
+    for (const [key, spec] of Object.entries(specs)) {
+      const val = Number(data?.[key]) || 0;
+      if (spec.type === 'count') {
+        result[key] = Math.max(0, Math.round(val));
+      } else if (spec.kind === 'qty') {
+        result[key] = roundStockQty(val);
+      } else {
+        result[key] = roundMoney(val);
+      }
+    }
+    return result as { [K in keyof T]: number };
+  } catch (err) {
+    handleFirestoreError(err, OperationType.LIST, path);
+  }
+}
+
+const completenessSessionCache = new Map<string, ShopCompletenessStatus>();
+
+export function clearCompletenessCache(shopId?: string): void {
+  if (shopId) completenessSessionCache.delete(shopId);
+  else completenessSessionCache.clear();
+}
+
+export async function verifyCollectionDateCompleteness(
+  shopId: string,
+  options?: { forceRefresh?: boolean }
+): Promise<ShopCompletenessStatus> {
+  if (!options?.forceRefresh && completenessSessionCache.has(shopId)) {
+    return completenessSessionCache.get(shopId)!;
+  }
+
+  const colNames = Object.keys(HISTORICAL_LEDGER_DATE_FIELDS) as HistoricalLedgerCollection[];
+  const entries = await Promise.all(
+    colNames.map(async (colName) => {
+      const dateField = HISTORICAL_LEDGER_DATE_FIELDS[colName];
+      const colRef = collection(db, 'shops', shopId, colName);
+      const [allSnap, datedSnap] = await Promise.all([
+        getCountFromServer(query(colRef, where('ownerUid', '==', shopId))),
+        getCountFromServer(
+          query(colRef, where('ownerUid', '==', shopId), where(dateField, '>=', '0000-00-00'))
+        ),
+      ]);
+      const allCount = Number(allSnap.data().count) || 0;
+      const datedCount = Number(datedSnap.data().count) || 0;
+      const missingCount = Math.max(0, allCount - datedCount);
+      return [colName, { allCount, datedCount, missingCount }] as const;
+    })
+  );
+
+  const collections = Object.fromEntries(entries) as Record<
+    HistoricalLedgerCollection,
+    CollectionCompletenessItem
+  >;
+  const allComplete = Object.values(collections).every((c) => c.missingCount === 0);
+  const status: ShopCompletenessStatus = {
+    allComplete,
+    checkedAt: new Date().toISOString(),
+    collections,
+  };
+  completenessSessionCache.set(shopId, status);
+  return status;
+}
+
+export async function fetchUndatedLedgerDocs<T extends { id: string }>(
+  shopId: string,
+  colName: HistoricalLedgerCollection
+): Promise<T[]> {
+  const dateField = HISTORICAL_LEDGER_DATE_FIELDS[colName];
+  const allDocs = await fetchAllDocsPaginated<T & Record<string, unknown>>(
+    shopId,
+    colName,
+    undefined,
+    { pageSize: EXPORT_PAGINATION_SIZE, verifyCount: false }
+  );
+  return allDocs.items.filter((docData) => {
+    const val = docData[dateField];
+    return typeof val !== 'string' || val < '0000-00-00';
+  }) as unknown as T[];
+}
+
+export async function fetchShopLifetimeKPIs(
+  shopId: string,
+  yearStr?: string
+): Promise<ShopLifetimeKPIs> {
+  const targetYear = yearStr || getKarachiDateIso().slice(0, 4);
+  const { fromDate: yStart, toDate: yEnd } = getYearDateBounds(targetYear);
+
+  const [
+    salesLife,
+    saleItemsLife,
+    expensesLife,
+    purchasesLife,
+    salesYear,
+    purchasesYear,
+    expensesYear,
+  ] = await Promise.all([
+    fetchAggregateTotalMinusCancelled(shopId, 'sales', [where('ownerUid', '==', shopId)], {
+      totalAmount: { type: 'sum', field: 'totalAmount', kind: 'money' },
+      totalCount: { type: 'count' },
+    }),
+    // Exact lifetime COGS source is saleItems.lineCost
+    fetchAggregateTotalMinusCancelled(shopId, 'saleItems', [where('ownerUid', '==', shopId)], {
+      lineCost: { type: 'sum', field: 'lineCost', kind: 'money' },
+    }),
+    fetchSingleAggregate(shopId, 'expenses', [where('ownerUid', '==', shopId)], {
+      amount: { type: 'sum', field: 'amount', kind: 'money' },
+    }),
+    fetchAggregateTotalMinusCancelled(shopId, 'purchases', [where('ownerUid', '==', shopId)], {
+      totalAmount: { type: 'sum', field: 'totalAmount', kind: 'money' },
+    }),
+    fetchAggregateTotalMinusCancelled(
+      shopId,
+      'sales',
+      [
+        where('ownerUid', '==', shopId),
+        where('saleDate', '>=', yStart),
+        where('saleDate', '<=', yEnd),
+      ],
+      {
+        totalAmount: { type: 'sum', field: 'totalAmount', kind: 'money' },
+      }
+    ),
+    fetchAggregateTotalMinusCancelled(
+      shopId,
+      'purchases',
+      [
+        where('ownerUid', '==', shopId),
+        where('purchaseDate', '>=', yStart),
+        where('purchaseDate', '<=', yEnd),
+      ],
+      {
+        totalAmount: { type: 'sum', field: 'totalAmount', kind: 'money' },
+      }
+    ),
+    fetchSingleAggregate(
+      shopId,
+      'expenses',
+      [
+        where('ownerUid', '==', shopId),
+        where('expenseDate', '>=', yStart),
+        where('expenseDate', '<=', yEnd),
+      ],
+      {
+        amount: { type: 'sum', field: 'amount', kind: 'money' },
+      }
+    ),
+  ]);
+
+  const overallRevenue = roundMoney(salesLife.totalAmount);
+  const overallCogs = roundMoney(saleItemsLife.lineCost);
+  const overallGrossProfit = roundMoney(overallRevenue - overallCogs);
+  const totalExpenses = roundMoney(expensesLife.amount);
+  const totalPurchases = roundMoney(purchasesLife.totalAmount);
+  const overallNetProfit = roundMoney(overallGrossProfit - totalExpenses);
+
+  return {
+    overallRevenue,
+    overallCogs,
+    overallGrossProfit,
+    totalExpenses,
+    totalPurchases,
+    overallNetProfit,
+    yearlySales: roundMoney(salesYear.totalAmount),
+    yearlyPurchases: roundMoney(purchasesYear.totalAmount),
+    yearlyExpenses: roundMoney(expensesYear.amount),
+    totalSalesCount: salesLife.totalCount,
+    yearStr: targetYear,
+    fetchedAt: new Date().toISOString(),
+  };
+}
+
+export async function discoverFiscalYearBounds(
+  shopId: string
+): Promise<{ minYear: number | null; maxYear: number | null; years: string[] }> {
+  const fetchEdgeYear = async (
+    colName: 'sales' | 'purchases' | 'expenses',
+    dateField: string,
+    dir: 'asc' | 'desc'
+  ): Promise<number | null> => {
+    try {
+      const snap = await getDocs(
+        query(
+          collection(db, 'shops', shopId, colName),
+          where('ownerUid', '==', shopId),
+          orderBy(dateField, dir),
+          limit(1)
+        )
+      );
+      if (snap.empty) return null;
+      const rawDate = String(snap.docs[0].data()?.[dateField] || '');
+      const yr = Number(rawDate.slice(0, 4));
+      return Number.isInteger(yr) && yr >= 1970 && yr <= 2200 ? yr : null;
+    } catch {
+      return null;
+    }
+  };
+
+  const candidates = await Promise.all([
+    fetchEdgeYear('sales', 'saleDate', 'asc'),
+    fetchEdgeYear('sales', 'saleDate', 'desc'),
+    fetchEdgeYear('purchases', 'purchaseDate', 'asc'),
+    fetchEdgeYear('purchases', 'purchaseDate', 'desc'),
+    fetchEdgeYear('expenses', 'expenseDate', 'asc'),
+    fetchEdgeYear('expenses', 'expenseDate', 'desc'),
+  ]);
+
+  const valid = candidates.filter((y): y is number => y !== null);
+  if (valid.length === 0) {
+    return { minYear: null, maxYear: null, years: [] };
+  }
+
+  const minYear = Math.min(...valid);
+  const maxYear = Math.max(...valid);
+  const years: string[] = [];
+  for (let y = minYear; y <= maxYear; y += 1) {
+    years.push(String(y));
+  }
+  return { minYear, maxYear, years };
+}
+
+export async function fetchYearTotalsUnfiltered(
+  shopId: string,
+  years: string[]
+): Promise<FiscalPeriodServerTotals[]> {
+  const uniqueYears = Array.from(new Set(years.filter((y) => /^\d{4}$/.test(y)))).sort();
+  return Promise.all(
+    uniqueYears.map(async (yr) => {
+      const { fromDate, toDate } = getYearDateBounds(yr);
+      const [salesAgg, expAgg, purAgg] = await Promise.all([
+        fetchAggregateTotalMinusCancelled(
+          shopId,
+          'sales',
+          [
+            where('ownerUid', '==', shopId),
+            where('saleDate', '>=', fromDate),
+            where('saleDate', '<=', toDate),
+          ],
+          {
+            totalAmount: { type: 'sum', field: 'totalAmount', kind: 'money' },
+            // Exact source field used by yearly_business & computeYearlyComparison is sales.totalCost
+            totalCost: { type: 'sum', field: 'totalCost', kind: 'money' },
+            totalQuantity: { type: 'sum', field: 'totalQuantity', kind: 'qty' },
+          }
+        ),
+        fetchSingleAggregate(
+          shopId,
+          'expenses',
+          [
+            where('ownerUid', '==', shopId),
+            where('expenseDate', '>=', fromDate),
+            where('expenseDate', '<=', toDate),
+          ],
+          {
+            amount: { type: 'sum', field: 'amount', kind: 'money' },
+          }
+        ),
+        fetchAggregateTotalMinusCancelled(
+          shopId,
+          'purchases',
+          [
+            where('ownerUid', '==', shopId),
+            where('purchaseDate', '>=', fromDate),
+            where('purchaseDate', '<=', toDate),
+          ],
+          {
+            totalAmount: { type: 'sum', field: 'totalAmount', kind: 'money' },
+          }
+        ),
+      ]);
+
+      const grossProfit = roundMoney(salesAgg.totalAmount - salesAgg.totalCost);
+      const netProfit = roundMoney(grossProfit - expAgg.amount);
+      return {
+        period: yr,
+        sales: salesAgg.totalAmount,
+        cogs: salesAgg.totalCost,
+        grossProfit,
+        expenses: expAgg.amount,
+        netProfit,
+        purchases: purAgg.totalAmount,
+        units: salesAgg.totalQuantity,
+      };
+    })
+  );
+}
+
+export async function fetchMonthTotalsUnfiltered(
+  shopId: string,
+  monthKeys: string[]
+): Promise<FiscalPeriodServerTotals[]> {
+  const uniqueMonths = Array.from(
+    new Set(monthKeys.filter((mk) => /^\d{4}-\d{2}$/.test(mk)))
+  ).sort();
+  return Promise.all(
+    uniqueMonths.map(async (mk) => {
+      const { fromDate, toDate } = getMonthDateBounds(mk);
+      const [salesAgg, expAgg, purAgg] = await Promise.all([
+        fetchAggregateTotalMinusCancelled(
+          shopId,
+          'sales',
+          [
+            where('ownerUid', '==', shopId),
+            where('saleDate', '>=', fromDate),
+            where('saleDate', '<=', toDate),
+          ],
+          {
+            totalAmount: { type: 'sum', field: 'totalAmount', kind: 'money' },
+            // Exact source field used by monthly_business, computeMonthlyComparison & Sheets Monthly Summary
+            totalCost: { type: 'sum', field: 'totalCost', kind: 'money' },
+            totalQuantity: { type: 'sum', field: 'totalQuantity', kind: 'qty' },
+          }
+        ),
+        fetchSingleAggregate(
+          shopId,
+          'expenses',
+          [
+            where('ownerUid', '==', shopId),
+            where('expenseDate', '>=', fromDate),
+            where('expenseDate', '<=', toDate),
+          ],
+          {
+            amount: { type: 'sum', field: 'amount', kind: 'money' },
+          }
+        ),
+        fetchAggregateTotalMinusCancelled(
+          shopId,
+          'purchases',
+          [
+            where('ownerUid', '==', shopId),
+            where('purchaseDate', '>=', fromDate),
+            where('purchaseDate', '<=', toDate),
+          ],
+          {
+            totalAmount: { type: 'sum', field: 'totalAmount', kind: 'money' },
+          }
+        ),
+      ]);
+
+      const grossProfit = roundMoney(salesAgg.totalAmount - salesAgg.totalCost);
+      const netProfit = roundMoney(grossProfit - expAgg.amount);
+      return {
+        period: mk,
+        sales: salesAgg.totalAmount,
+        cogs: salesAgg.totalCost,
+        grossProfit,
+        expenses: expAgg.amount,
+        netProfit,
+        purchases: purAgg.totalAmount,
+        units: salesAgg.totalQuantity,
+      };
+    })
+  );
+}
+
+export async function fetchStaffAllTimeStats(
+  shopId: string,
+  staffIds: string[]
+): Promise<Record<string, StaffAllTimeServerStats>> {
+  const uniqueIds = Array.from(new Set(staffIds.filter(Boolean)));
+  if (uniqueIds.length === 0) return {};
+
+  const entries = await Promise.all(
+    uniqueIds.map(async (staffId) => {
+      const [overall, cash, online] = await Promise.all([
+        fetchAggregateTotalMinusCancelled(
+          shopId,
+          'sales',
+          [where('ownerUid', '==', shopId), where('staffId', '==', staffId)],
+          {
+            totalCount: { type: 'count' },
+            totalAmount: { type: 'sum', field: 'totalAmount', kind: 'money' },
+            totalProfit: { type: 'sum', field: 'totalProfit', kind: 'money' },
+          }
+        ),
+        fetchAggregateTotalMinusCancelled(
+          shopId,
+          'sales',
+          [
+            where('ownerUid', '==', shopId),
+            where('staffId', '==', staffId),
+            where('paymentMethod', '==', 'Cash'),
+          ],
+          {
+            totalAmount: { type: 'sum', field: 'totalAmount', kind: 'money' },
+          }
+        ),
+        fetchAggregateTotalMinusCancelled(
+          shopId,
+          'sales',
+          [
+            where('ownerUid', '==', shopId),
+            where('staffId', '==', staffId),
+            where('paymentMethod', '==', 'Online'),
+          ],
+          {
+            totalAmount: { type: 'sum', field: 'totalAmount', kind: 'money' },
+          }
+        ),
+      ]);
+
+      return [
+        staffId,
+        {
+          staffId,
+          totalOrders: overall.totalCount,
+          allTimeRevenue: overall.totalAmount,
+          allTimeProfit: overall.totalProfit,
+          cashTotal: cash.totalAmount,
+          onlineTotal: online.totalAmount,
+        },
+      ] as const;
+    })
+  );
+
+  return Object.fromEntries(entries);
+}
+
+export async function fetchExpenseCategoryTotals(
+  shopId: string,
+  categoryIds: string[],
+  expectedTotalExpenses: number
+): Promise<ExpenseCategoryAggregateResult> {
+  const uniqueCatIds = Array.from(new Set(categoryIds.filter(Boolean)));
+  const entries = await Promise.all(
+    uniqueCatIds.map(async (catId) => {
+      const res = await fetchSingleAggregate(
+        shopId,
+        'expenses',
+        [where('ownerUid', '==', shopId), where('categoryId', '==', catId)],
+        {
+          count: { type: 'count' },
+          amount: { type: 'sum', field: 'amount', kind: 'money' },
+        }
+      );
+      return [catId, { count: res.count, amount: res.amount }] as const;
+    })
+  );
+
+  const byCategoryId = Object.fromEntries(entries);
+  const summedCategoryExpenses = entries.reduce((acc, [, v]) => roundMoney(acc + v.amount), 0);
+  const matched = Math.abs(summedCategoryExpenses - roundMoney(expectedTotalExpenses)) <= 0.01;
+
+  return {
+    matched,
+    expectedTotalExpenses: roundMoney(expectedTotalExpenses),
+    summedCategoryExpenses,
+    byCategoryId,
+  };
+}
+
+interface CachedRangeSlice<T extends { id: string }> {
+  colName: HistoricalLedgerCollection;
+  fromDate: string;
+  toDate: string;
+  items: T[];
+  lastAccessedAt: number;
+}
+
+const shopRangeCache = new Map<string, Map<string, CachedRangeSlice<{ id: string }>>>();
+
+function getShopSliceMap(shopId: string): Map<string, CachedRangeSlice<{ id: string }>> {
+  let map = shopRangeCache.get(shopId);
+  if (!map) {
+    map = new Map();
+    shopRangeCache.set(shopId, map);
+  }
+  return map;
+}
+
+function totalCachedDocsForShop(shopId: string): number {
+  const map = shopRangeCache.get(shopId);
+  if (!map) return 0;
+  let total = 0;
+  for (const slice of map.values()) {
+    total += slice.items.length;
+  }
+  return total;
+}
+
+function evictRangeCacheIfOversized(shopId: string): void {
+  const map = shopRangeCache.get(shopId);
+  if (!map) return;
+  while (totalCachedDocsForShop(shopId) > RANGE_CACHE_MAX_DOCS && map.size > 1) {
+    let oldestKey: string | null = null;
+    let oldestTime = Infinity;
+    for (const [k, slice] of map.entries()) {
+      if (slice.lastAccessedAt < oldestTime) {
+        oldestTime = slice.lastAccessedAt;
+        oldestKey = k;
+      }
+    }
+    if (!oldestKey) break;
+    map.delete(oldestKey);
+  }
+}
+
+export function invalidateRangeCache(
+  shopId?: string,
+  colName?: HistoricalLedgerCollection
+): void {
+  if (!shopId) {
+    shopRangeCache.clear();
+    return;
+  }
+  const map = shopRangeCache.get(shopId);
+  if (!map) return;
+  if (!colName) {
+    shopRangeCache.delete(shopId);
+    return;
+  }
+  for (const [key, slice] of map.entries()) {
+    if (slice.colName === colName) {
+      map.delete(key);
+    }
+  }
+}
+
+export function getRangeCacheStats(shopId: string): { sliceCount: number; docCount: number } {
+  const map = shopRangeCache.get(shopId);
+  return {
+    sliceCount: map?.size || 0,
+    docCount: totalCachedDocsForShop(shopId),
+  };
+}
+
+export async function fetchDateRangeCollection<T extends { id: string }>(
+  shopId: string,
+  colName: HistoricalLedgerCollection,
+  dateField: string,
+  fromDate: string,
+  toDate: string,
+  options?: { bypassCache?: boolean }
+): Promise<T[]> {
+  if (!shopId || !fromDate || !toDate) return [];
+  const start = fromDate <= toDate ? fromDate : toDate;
+  const end = fromDate <= toDate ? toDate : fromDate;
+
+  const sliceMap = getShopSliceMap(shopId);
+  if (!options?.bypassCache) {
+    for (const slice of sliceMap.values()) {
+      if (
+        slice.colName === colName &&
+        slice.fromDate <= start &&
+        slice.toDate >= end
+      ) {
+        slice.lastAccessedAt = Date.now();
+        return (slice.items as T[]).filter((docItem) => {
+          const d = String((docItem as Record<string, unknown>)[dateField] || '');
+          return d >= start && d <= end;
+        });
+      }
+    }
+  }
+
+  const path = `shops/${shopId}/${colName}`;
+  try {
+    const colRef = collection(db, 'shops', shopId, colName);
+    const items: T[] = [];
+    let cursor: QueryDocumentSnapshot | null = null;
+
+    while (true) {
+      const constraints: QueryConstraint[] = [
+        where('ownerUid', '==', shopId),
+        where(dateField, '>=', start),
+        where(dateField, '<=', end),
+        orderBy(dateField, 'desc'),
+      ];
+      if (cursor) {
+        constraints.push(startAfter(cursor));
+      }
+      constraints.push(limit(RANGE_QUERY_PAGE_SIZE));
+
+      const snap = await getDocs(query(colRef, ...constraints));
+      for (const d of snap.docs) {
+        items.push({
+          id: d.id,
+          ...(d.data() as Omit<T, 'id'>),
+        } as T);
+      }
+      if (snap.docs.length < RANGE_QUERY_PAGE_SIZE) {
+        break;
+      }
+      cursor = snap.docs[snap.docs.length - 1];
+    }
+
+    if (!options?.bypassCache && items.length <= RANGE_CACHE_MAX_DOCS) {
+      const cacheKey = `${colName}:${start}:${end}`;
+      sliceMap.set(cacheKey, {
+        colName,
+        fromDate: start,
+        toDate: end,
+        items,
+        lastAccessedAt: Date.now(),
+      });
+      evictRangeCacheIfOversized(shopId);
+    }
+
+    return items;
+  } catch (err) {
+    handleFirestoreError(err, OperationType.LIST, path);
+  }
+}
+
+export async function fetchPaginatedCollectionPage<T extends { id: string }>(
+  shopId: string,
+  colName: string,
+  orderField: string,
+  options?: {
+    pageSize?: number;
+    afterDoc?: QueryDocumentSnapshot | null;
+    direction?: 'asc' | 'desc';
+    extraConstraints?: QueryConstraint[];
+  }
+): Promise<PaginatedResult<T>> {
+  const pageSize = Math.max(1, options?.pageSize ?? DEFAULT_CURSOR_PAGE_SIZE);
+  const direction = options?.direction ?? 'desc';
+  const path = `shops/${shopId}/${colName}`;
+
+  try {
+    const constraints: QueryConstraint[] = [
+      where('ownerUid', '==', shopId),
+      ...(options?.extraConstraints || []),
+      orderBy(orderField, direction),
+    ];
+    if (options?.afterDoc) {
+      constraints.push(startAfter(options.afterDoc));
+    }
+    constraints.push(limit(pageSize));
+
+    const snap = await getDocs(query(collection(db, 'shops', shopId, colName), ...constraints));
+    const items = snap.docs.map(
+      (d) =>
+        ({
+          id: d.id,
+          ...(d.data() as Omit<T, 'id'>),
+        }) as T
+    );
+    const lastDoc = snap.docs.length > 0 ? snap.docs[snap.docs.length - 1] : null;
+    return {
+      items,
+      lastDoc,
+      hasMore: snap.docs.length >= pageSize,
+    };
+  } catch (err) {
+    handleFirestoreError(err, OperationType.LIST, path);
+  }
+}
+
+export interface PaginatedExportProgress {
+  collection: string;
+  loaded: number;
+  total: number | null;
+}
+
+export async function fetchAllDocsPaginated<T extends { id: string }>(
+  shopId: string,
+  colName: string,
+  orderField?: string,
+  options?: {
+    pageSize?: number;
+    direction?: 'asc' | 'desc';
+    extraConstraints?: QueryConstraint[];
+    verifyCount?: boolean;
+    onProgress?: (progress: PaginatedExportProgress) => void;
+  }
+): Promise<{ items: T[]; expectedCount: number | null; countMatched: boolean }> {
+  const pageSize = Math.max(1, options?.pageSize ?? EXPORT_PAGINATION_SIZE);
+  const direction = options?.direction ?? 'desc';
+  const path = `shops/${shopId}/${colName}`;
+  const shouldVerifyCount =
+    options?.verifyCount !== false && (!options?.extraConstraints || options.extraConstraints.length === 0);
+
+  try {
+    const colRef = collection(db, 'shops', shopId, colName);
+    let expectedCount: number | null = null;
+    if (shouldVerifyCount) {
+      try {
+        const countSnap = await getCountFromServer(query(colRef, where('ownerUid', '==', shopId)));
+        expectedCount = Number(countSnap.data().count) || 0;
+      } catch {
+        expectedCount = null;
+      }
+    }
+
+    const items: T[] = [];
+    const seenIds = new Set<string>();
+    let cursor: QueryDocumentSnapshot | null = null;
+
+    while (true) {
+      const constraints: QueryConstraint[] = [
+        where('ownerUid', '==', shopId),
+        ...(options?.extraConstraints || []),
+      ];
+      if (orderField) {
+        constraints.push(orderBy(orderField, direction));
+      }
+      if (cursor) {
+        constraints.push(startAfter(cursor));
+      }
+      constraints.push(limit(pageSize));
+
+      const snap = await getDocs(query(colRef, ...constraints));
+      for (const d of snap.docs) {
+        if (seenIds.has(d.id)) continue;
+        seenIds.add(d.id);
+        items.push({
+          id: d.id,
+          ...(d.data() as Omit<T, 'id'>),
+        } as T);
+      }
+
+      options?.onProgress?.({
+        collection: colName,
+        loaded: items.length,
+        total: expectedCount,
+      });
+
+      if (snap.docs.length < pageSize) {
+        break;
+      }
+      cursor = snap.docs[snap.docs.length - 1];
+    }
+
+    const countMatched = expectedCount === null ? true : items.length === expectedCount;
+    return {
+      items,
+      expectedCount,
+      countMatched,
+    };
+  } catch (err) {
+    handleFirestoreError(err, OperationType.LIST, path);
+  }
+}
+
+export async function fetchDocsByIds<T extends { id: string }>(
+  shopId: string,
+  colName: string,
+  ids: string[]
+): Promise<T[]> {
+  const uniqueIds = Array.from(new Set(ids.filter(Boolean)));
+  if (!shopId || uniqueIds.length === 0) return [];
+  const path = `shops/${shopId}/${colName}`;
+  try {
+    const colRef = collection(db, 'shops', shopId, colName);
+    const results: T[] = [];
+    const CHUNK = 10;
+    for (let i = 0; i < uniqueIds.length; i += CHUNK) {
+      const chunk = uniqueIds.slice(i, i + CHUNK);
+      const snap = await getDocs(
+        query(colRef, where('ownerUid', '==', shopId), where(documentId(), 'in', chunk))
+      );
+      for (const d of snap.docs) {
+        results.push({
+          id: d.id,
+          ...(d.data() as Omit<T, 'id'>),
+        } as T);
+      }
+    }
+    return results;
+  } catch (err) {
+    handleFirestoreError(err, OperationType.LIST, path);
+  }
+}
+
+export async function fetchSaleItemsBySaleId(
+  shopId: string,
+  saleId: string
+): Promise<SaleItem[]> {
+  if (!shopId || !saleId) return [];
+  const path = `shops/${shopId}/saleItems`;
+  try {
+    const snap = await getDocs(
+      query(
+        collection(db, 'shops', shopId, 'saleItems'),
+        where('ownerUid', '==', shopId),
+        where('saleId', '==', saleId)
+      )
+    );
+    return snap.docs.map((d) => ({
+      id: d.id,
+      ...(d.data() as Omit<SaleItem, 'id'>),
+    }));
+  } catch (err) {
+    handleFirestoreError(err, OperationType.LIST, path);
+  }
+}
+
+export async function fetchPurchaseItemsByPurchaseId(
+  shopId: string,
+  purchaseId: string
+): Promise<PurchaseItem[]> {
+  if (!shopId || !purchaseId) return [];
+  const path = `shops/${shopId}/purchaseItems`;
+  try {
+    const snap = await getDocs(
+      query(
+        collection(db, 'shops', shopId, 'purchaseItems'),
+        where('ownerUid', '==', shopId),
+        where('purchaseId', '==', purchaseId)
+      )
+    );
+    return snap.docs.map((d) => ({
+      id: d.id,
+      ...(d.data() as Omit<PurchaseItem, 'id'>),
+    }));
+  } catch (err) {
+    handleFirestoreError(err, OperationType.LIST, path);
+  }
+}
+
+export function mergeLedgerCollections<T extends { id: string }>(
+  liveSlice: T[],
+  historicalSlices: T[]
+): T[] {
+  return mergeByIdKeepingPrimary(liveSlice, historicalSlices);
+}
+
+export function buildMonthRangeList(fromDate: string, toDate: string): string[] {
+  const startMonth = fromDate.slice(0, 7);
+  const endMonth = toDate.slice(0, 7);
+  if (!/^\d{4}-\d{2}$/.test(startMonth) || !/^\d{4}-\d{2}$/.test(endMonth) || startMonth > endMonth) {
+    return [];
+  }
+  const result: string[] = [];
+  let [y, m] = startMonth.split('-').map(Number);
+  const [ey, em] = endMonth.split('-').map(Number);
+  while (y < ey || (y === ey && m <= em)) {
+    result.push(`${y}-${String(m).padStart(2, '0')}`);
+    m += 1;
+    if (m > 12) {
+      m = 1;
+      y += 1;
+    }
+    if (result.length > 600) break;
+  }
+  return result;
+}
+
+export interface FullLedgerSnapshotCollections {
+  sales: Sale[];
+  saleItems: SaleItem[];
+  purchases: Purchase[];
+  purchaseItems: PurchaseItem[];
+  expenses: Expense[];
+  stockMovements: StockMovement[];
+  stockAdjustments: StockAdjustment[];
+}
+
+export interface FullSnapshotCountVerification {
+  loaded: number;
+  expected: number | null;
+  matched: boolean;
+}
+
+export interface FullShopLedgerExportResult {
+  collections: FullLedgerSnapshotCollections;
+  verification: Record<keyof FullLedgerSnapshotCollections, FullSnapshotCountVerification>;
+  allMatched: boolean;
+}
+
+export async function fetchFullShopSnapshotPaginated(
+  shopId: string,
+  baseCollections?: Partial<FullLedgerSnapshotCollections>,
+  options?: {
+    pageSize?: number;
+    onProgress?: (progress: {
+      step: number;
+      totalSteps: number;
+      collection: string;
+      loaded: number;
+      total: number | null;
+    }) => void;
+  }
+): Promise<FullShopLedgerExportResult> {
+  const pageSize = Math.max(1, options?.pageSize ?? EXPORT_PAGINATION_SIZE);
+  const collectionKeys: Array<keyof FullLedgerSnapshotCollections> = [
+    'sales',
+    'saleItems',
+    'purchases',
+    'purchaseItems',
+    'expenses',
+    'stockMovements',
+    'stockAdjustments',
+  ];
+  const totalSteps = collectionKeys.length;
+
+  const verification = {} as Record<
+    keyof FullLedgerSnapshotCollections,
+    FullSnapshotCountVerification
+  >;
+  const results = {} as FullShopLedgerExportResult['collections'];
+
+  for (let idx = 0; idx < collectionKeys.length; idx += 1) {
+    const colKey = collectionKeys[idx];
+    const step = idx + 1;
+    const baseList = (baseCollections?.[colKey] || []) as Array<{ id: string }>;
+
+    if (colKey === 'stockAdjustments') {
+      let expected: number | null = null;
+      try {
+        const countSnap = await getCountFromServer(
+          query(collection(db, 'shops', shopId, 'stockAdjustments'), where('ownerUid', '==', shopId))
+        );
+        expected = Number(countSnap.data().count) || 0;
+      } catch {
+        expected = null;
+      }
+      const fetched = await fetchAllStockAdjustmentsForExport(shopId);
+      const merged = mergeByIdKeepingPrimary(
+        baseList as StockAdjustment[],
+        fetched
+      );
+      options?.onProgress?.({
+        step,
+        totalSteps,
+        collection: colKey,
+        loaded: merged.length,
+        total: expected,
+      });
+      results.stockAdjustments = merged;
+      verification.stockAdjustments = {
+        loaded: fetched.length,
+        expected,
+        matched: expected === null ? true : fetched.length === expected,
+      };
+      continue;
+    }
+
+    const res = await fetchAllDocsPaginated<{ id: string }>(shopId, colKey, undefined, {
+      pageSize,
+      verifyCount: true,
+      onProgress: (p) => {
+        options?.onProgress?.({
+          step,
+          totalSteps,
+          collection: colKey,
+          loaded: p.loaded,
+          total: p.total,
+        });
+      },
+    });
+    const merged = mergeByIdKeepingPrimary(baseList, res.items);
+    (results as unknown as Record<string, Array<{ id: string }>>)[colKey] = merged;
+    verification[colKey] = {
+      loaded: res.items.length,
+      expected: res.expectedCount,
+      matched: res.countMatched,
+    };
+  }
+
+  const allMatched = Object.values(verification).every((v) => v.matched);
+  return {
+    collections: results,
+    verification,
+    allMatched,
+  };
+}
+
+export { getMonthRangeBounds };
+export type { Expense, Purchase, PurchaseItem, Sale, SaleItem, StockAdjustment, StockMovement };

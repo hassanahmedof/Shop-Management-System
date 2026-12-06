@@ -25,6 +25,10 @@ import {
   toStorefrontPackagingUnits,
 } from '../utils/packaging';
 import { enqueueSheetsBackgroundTask } from './backgroundTaskQueue';
+import {
+  getStorefrontCatalogEnabled,
+  syncCatalogProjectionsForProducts,
+} from './catalogProjectionService';
 import { clip, shopCol, shopDoc } from './shopBase';
 
 // ------------------------------------------------------------------
@@ -108,21 +112,24 @@ export async function createProduct(uid: string, input: ProductInput): Promise<s
       updatedAt: serverTimestamp(),
     });
 
-    batch.set(shopDoc(uid, 'storefrontCatalog', prodRef.id), {
-      ownerUid: uid,
-      productId: prodRef.id,
-      name: clip(input.name, 180),
-      category: clip(input.categoryName, 100),
-      brand: clip(input.brandName, 100),
-      salePrice,
-      currentStock: initialStock,
-      unit: baseUnit,
-      baseUnit,
-      packagingUnits: toStorefrontPackagingUnits(packagingUnits, baseUnit),
-      image: cleanImage,
-      isActive: Boolean(input.isActive),
-      updatedAt: serverTimestamp(),
-    });
+    const storefrontEnabled = getStorefrontCatalogEnabled(uid);
+    if (storefrontEnabled) {
+      batch.set(shopDoc(uid, 'storefrontCatalog', prodRef.id), {
+        ownerUid: uid,
+        productId: prodRef.id,
+        name: clip(input.name, 180),
+        category: clip(input.categoryName, 100),
+        brand: clip(input.brandName, 100),
+        salePrice,
+        currentStock: initialStock,
+        unit: baseUnit,
+        baseUnit,
+        packagingUnits: toStorefrontPackagingUnits(packagingUnits, baseUnit),
+        image: cleanImage,
+        isActive: Boolean(input.isActive),
+        updatedAt: serverTimestamp(),
+      });
+    }
 
     if (initialStock > 0) {
       const movRef = doc(shopCol(uid, 'stockMovements'));
@@ -175,6 +182,43 @@ export async function createProduct(uid: string, input: ProductInput): Promise<s
     });
 
     await batch.commit();
+    const createdProduct: Product = {
+      id: prodRef.id,
+      ownerUid: uid,
+      name: clip(input.name, 180),
+      categoryId: clip(input.categoryId, 128),
+      categoryName: clip(input.categoryName, 100),
+      brandId: clip(input.brandId, 128),
+      brandName: clip(input.brandName, 100),
+      purchasePrice,
+      salePrice,
+      wholesalePrice,
+      currentStock: initialStock,
+      minStockLevel: roundStockQty(Math.max(0, Number(input.minStockLevel) || 0)),
+      maxStockLevel: roundStockQty(Math.max(0, Number(input.maxStockLevel) || 0)),
+      unit: baseUnit,
+      baseUnit,
+      packagingUnits,
+      originType: (input.originType === 'local' || input.originType === 'imported'
+        ? input.originType
+        : '') as OriginType,
+      bottleSize: clip(input.bottleSize, 40),
+      storageLocation: clip(input.storageLocation, 80),
+      isReturnable: Boolean(input.isReturnable),
+      returnableUnitName: clip(input.returnableUnitName, 40),
+      depositPerReturnable: Math.max(0, roundMoney(Number(input.depositPerReturnable) || 0)),
+      emptyContainersOnHand: roundStockQty(Math.max(0, Number(input.emptyContainersOnHand) || 0)),
+      supplierId: clip(input.supplierId, 128),
+      supplierName: clip(input.supplierName, 150),
+      expiryDate: clip(input.expiryDate, 20),
+      profitMarginPct,
+      ...(cleanImage ? { image: cleanImage } : {}),
+      isActive: input.isActive,
+    };
+    await syncCatalogProjectionsForProducts(uid, [prodRef.id], {
+      preloadedProducts: [createdProduct],
+      syncStorefront: false,
+    });
     enqueueSheetsBackgroundTask({
       dedupeId: prodRef.id,
       shopId: uid,
@@ -183,6 +227,7 @@ export async function createProduct(uid: string, input: ProductInput): Promise<s
       action: 'CREATE_PRODUCT',
       summary: clip(`Product "${input.name}"`, 180),
       targetSheets: ['Products', 'Inventory', 'Daily Summary'],
+      affectedDates: [getKarachiDateIso()],
     });
     return prodRef.id;
   } catch (err) {
@@ -204,15 +249,7 @@ export async function updateProduct(
   const profitMarginPct = calcProfitMarginPct(purchasePrice, salePrice);
   const cleanImage = input.image !== undefined ? clip(input.image, 500) : undefined;
   const nextIsActive = input.isActive !== false;
-  const staffCatRef = shopDoc(uid, 'staffCatalog', productId);
-  const storefrontCatRef = shopDoc(uid, 'storefrontCatalog', productId);
-
   try {
-    const [staffCatSnap, storefrontCatSnap] = await Promise.all([
-      getDoc(staffCatRef).catch(() => null),
-      getDoc(storefrontCatRef).catch(() => null),
-    ]);
-
     const batch = writeBatch(db);
     batch.update(prodRef, {
       name: clip(input.name, 180),
@@ -246,20 +283,6 @@ export async function updateProduct(
       updatedAt: serverTimestamp(),
     });
 
-    if (staffCatSnap?.exists()) {
-      batch.update(staffCatRef, {
-        isActive: nextIsActive,
-        updatedAt: serverTimestamp(),
-      });
-    }
-
-    if (storefrontCatSnap?.exists()) {
-      batch.update(storefrontCatRef, {
-        isActive: nextIsActive,
-        updatedAt: serverTimestamp(),
-      });
-    }
-
     const logRef = doc(shopCol(uid, 'auditLogs'));
     batch.set(logRef, {
       ownerUid: uid,
@@ -274,6 +297,7 @@ export async function updateProduct(
     });
 
     await batch.commit();
+    await syncCatalogProjectionsForProducts(uid, [productId]);
     enqueueSheetsBackgroundTask({
       dedupeId: `${productId}:update:${Date.now()}`,
       shopId: uid,
@@ -282,6 +306,7 @@ export async function updateProduct(
       action: 'UPDATE_PRODUCT',
       summary: clip(`Updated product "${input.name}"`, 180),
       targetSheets: ['Products', 'Inventory', 'Daily Summary'],
+      affectedDates: [getKarachiDateIso()],
     });
   } catch (err) {
     handleFirestoreError(err, OperationType.UPDATE, `shops/${uid}/products/${productId}`);
@@ -393,6 +418,11 @@ export async function deleteProduct(
       action: 'DELETE_PRODUCT',
       summary: clip(`Deleted product "${displayName}"`, 180),
       targetSheets: ['Products', 'Inventory', 'Daily Summary'],
+      affectedDates: [getKarachiDateIso()],
+      deletedIds: {
+        Products: [product.id],
+        Inventory: [product.id],
+      },
     });
   } catch (err) {
     if (err instanceof Error && err.message.startsWith('Cannot delete ')) {

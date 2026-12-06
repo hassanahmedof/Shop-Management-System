@@ -9,10 +9,20 @@ import {
   useRef,
   useState,
 } from 'react';
-import { SHEET_TABS, type SheetTabName } from '../../shared/googleSheetsSchema';
+import {
+  SHEET_TAB_MAP,
+  SHEET_TABS,
+  SUMMARY_SHEET_TABS,
+  type SheetDeletedIdsMap,
+  type SheetSyncPayload,
+  type SheetTabName,
+  type SheetsSyncExecutionMode,
+} from '../../shared/googleSheetsSchema';
 import { db, handleFirestoreError, OperationType } from '../lib/firebase';
 import {
+  type BackgroundEntityType,
   type BackgroundSheetsTask,
+  collectPendingDeltaMetadata,
   getDueSheetsTasks,
   getNextSheetsRetryAt,
   getSheetsQueueTasks,
@@ -21,18 +31,58 @@ import {
   retryFailedSheetsTasks,
   subscribeSheetsQueue,
 } from '../services/backgroundTaskQueue';
-import { buildSheetSyncPayload, type ShopSnapshotData } from '../services/googleSheetsMapper';
 import {
-  fetchAllStockAdjustmentsForExport,
+  buildDeltaDailySummaryRows,
+  buildDeltaMonthlySummaryRows,
+  buildDeltaStaffPerformanceRows,
+  buildSheetSyncPayload,
+  getNextMonthKey,
+  mapCategoriesAndBrandsRows,
+  mapExpensesRows,
+  mapInventoryRows,
+  mapProductsRows,
+  mapPurchaseDetailsRows,
+  mapPurchasesRows,
+  mapSalesDetailsRows,
+  mapSalesRows,
+  mapStockAdjustmentsRows,
+  mapStockMovementsRows,
+  mapSuppliersRows,
+  type ShopSnapshotData,
+} from '../services/googleSheetsMapper';
+import {
   mergeByIdKeepingPrimary,
 } from '../services/historyPaginationService';
+import {
+  ENABLE_GROUP2_SHEETS_DELTA,
+  EXPORT_PAGINATION_SIZE,
+  fetchDateRangeCollection,
+  fetchDocsByIds,
+  fetchFullShopSnapshotPaginated,
+  fetchMonthTotalsUnfiltered,
+  fetchPurchaseItemsByPurchaseId,
+  fetchSaleItemsBySaleId,
+  mergeLedgerCollections,
+  type FiscalPeriodServerTotals,
+} from '../services/ledgerQueryService';
 import { isNetworkOrOfflineError } from '../services/offlineSyncService';
 import {
   deleteSyncJob,
   ensureIntegrationDoc,
   enqueueOrUpdateSyncJob,
 } from '../services/sheetsQueueService';
-import type { GoogleSheetsIntegration, SheetsSyncJob } from '../types/shop';
+import type {
+  Expense,
+  GoogleSheetsIntegration,
+  Purchase,
+  PurchaseItem,
+  Sale,
+  SaleItem,
+  SheetsSyncJob,
+  StockAdjustment,
+  StockMovement,
+} from '../types/shop';
+import { getKarachiDateIso, getMonthKey, getPreviousMonthKey } from '../utils/formatters';
 import { recordPerfMetric, startPerfTimer } from '../utils/perfMonitor';
 import {
   buildPolicyEnforcedResolution,
@@ -47,13 +97,14 @@ import { useToast } from './ToastContext';
 
 const ALL_SHEET_NAMES: SheetTabName[] = SHEET_TABS.map((t) => t.name);
 const QUEUED_BATCH_JOB_ID = 'pending_auto_batch';
+export const SHEETS_CHUNK_MAX_ROWS = 500;
 
 function tsKey(ts?: Timestamp): string {
   if (!ts) return '0';
   return `${ts.seconds || 0}.${ts.nanoseconds || 0}`;
 }
 
-interface ModuleSignatures {
+export interface ModuleSignatures {
   products: string;
   sales: string;
   saleItems: string;
@@ -67,7 +118,56 @@ interface ModuleSignatures {
   staffMembers: string;
 }
 
-function computeSignaturesIncremental(
+export interface SheetsSyncProgress {
+  phase: string;
+  current: number;
+  total: number;
+}
+
+export interface SheetsDeltaTrackerState {
+  entityIdsByType: Partial<Record<BackgroundEntityType, string[]>>;
+  affectedDates: string[];
+  deletedIds: SheetDeletedIdsMap;
+}
+
+export interface ChunkedSyncBatch {
+  sheets: SheetSyncPayload;
+  partialTabs: SheetTabName[];
+  chunkIndex: number;
+  totalChunks: number;
+  rowCount: number;
+}
+
+export function filterSnapshotForHotSignatures(
+  data: ShopSnapshotData,
+  hotCutoffIso: string
+): ShopSnapshotData {
+  if (!hotCutoffIso) return data;
+  return {
+    products: data.products,
+    sales: data.sales.filter((s) => !s.saleDate || s.saleDate >= hotCutoffIso),
+    saleItems: data.saleItems.filter((i) => !i.saleDate || i.saleDate >= hotCutoffIso),
+    purchases: data.purchases.filter(
+      (p) => !p.purchaseDate || p.purchaseDate >= hotCutoffIso || (Number(p.balanceDue) || 0) > 0
+    ),
+    purchaseItems: data.purchaseItems.filter(
+      (i) => !i.purchaseDate || i.purchaseDate >= hotCutoffIso
+    ),
+    expenses: data.expenses.filter((e) => !e.expenseDate || e.expenseDate >= hotCutoffIso),
+    stockMovements: data.stockMovements.filter(
+      (m) => !m.movementDate || m.movementDate >= hotCutoffIso
+    ),
+    stockAdjustments: data.stockAdjustments.filter(
+      (a) => !a.adjustmentDate || a.adjustmentDate >= hotCutoffIso
+    ),
+    suppliers: data.suppliers,
+    categories: data.categories,
+    brands: data.brands,
+    staffMembers: data.staffMembers,
+  };
+}
+
+export function computeSignaturesIncremental(
   data: ShopSnapshotData,
   prevData: ShopSnapshotData | null,
   prevSigs: ModuleSignatures | null
@@ -167,7 +267,10 @@ function computeSignaturesIncremental(
   };
 }
 
-function getDirtyTabsFromSigDiff(prev: ModuleSignatures, next: ModuleSignatures): SheetTabName[] {
+export function getDirtyTabsFromSigDiff(
+  prev: ModuleSignatures,
+  next: ModuleSignatures
+): SheetTabName[] {
   const dirty = new Set<SheetTabName>();
   if (prev.products !== next.products) {
     dirty.add('Products');
@@ -211,6 +314,355 @@ function getDirtyTabsFromSigDiff(prev: ModuleSignatures, next: ModuleSignatures)
   return Array.from(dirty);
 }
 
+function mergeDeltaTrackers(
+  a: SheetsDeltaTrackerState,
+  b: SheetsDeltaTrackerState
+): SheetsDeltaTrackerState {
+  const entityIdsByType: Partial<Record<BackgroundEntityType, string[]>> = {};
+  const allTypes = new Set<BackgroundEntityType>([
+    ...(Object.keys(a.entityIdsByType) as BackgroundEntityType[]),
+    ...(Object.keys(b.entityIdsByType) as BackgroundEntityType[]),
+  ]);
+  for (const t of allTypes) {
+    const merged = Array.from(
+      new Set([...(a.entityIdsByType[t] || []), ...(b.entityIdsByType[t] || [])].filter(Boolean))
+    );
+    if (merged.length > 0) entityIdsByType[t] = merged;
+  }
+
+  const deletedIds: SheetDeletedIdsMap = {};
+  const delTabs = new Set<SheetTabName>([
+    ...(Object.keys(a.deletedIds) as SheetTabName[]),
+    ...(Object.keys(b.deletedIds) as SheetTabName[]),
+  ]);
+  for (const tab of delTabs) {
+    const merged = Array.from(
+      new Set([...(a.deletedIds[tab] || []), ...(b.deletedIds[tab] || [])].filter(Boolean))
+    );
+    if (merged.length > 0) deletedIds[tab] = merged;
+  }
+
+  const affectedDates = Array.from(
+    new Set([...a.affectedDates, ...b.affectedDates].filter(Boolean))
+  ).sort();
+
+  return { entityIdsByType, affectedDates, deletedIds };
+}
+
+export function detectHotWindowDelta(
+  prevHot: ShopSnapshotData,
+  nextHot: ShopSnapshotData,
+  hotCutoffIso: string
+): SheetsDeltaTrackerState {
+  const entitySets: Partial<Record<BackgroundEntityType, Set<string>>> = {};
+  const dates = new Set<string>();
+  const deletedSets: Partial<Record<SheetTabName, Set<string>>> = {};
+
+  const addId = (type: BackgroundEntityType, id: string) => {
+    if (!id) return;
+    if (!entitySets[type]) entitySets[type] = new Set();
+    entitySets[type]!.add(id);
+  };
+  const addDel = (tab: SheetTabName, id: string) => {
+    if (!id) return;
+    if (!deletedSets[tab]) deletedSets[tab] = new Set();
+    deletedSets[tab]!.add(id);
+  };
+
+  const diffCollection = <T extends { id: string }>(
+    prevList: T[],
+    nextList: T[],
+    sigFn: (item: T) => string,
+    onChanged: (item: T, prevItem?: T) => void,
+    onRemoved: (prevItem: T) => void
+  ) => {
+    const prevMap = new Map(prevList.map((i) => [i.id, i]));
+    const nextMap = new Map(nextList.map((i) => [i.id, i]));
+    for (const item of nextList) {
+      const prev = prevMap.get(item.id);
+      if (!prev || sigFn(prev) !== sigFn(item)) {
+        onChanged(item, prev);
+      }
+    }
+    for (const prev of prevList) {
+      if (!nextMap.has(prev.id)) {
+        onRemoved(prev);
+      }
+    }
+  };
+
+  diffCollection(
+    prevHot.products,
+    nextHot.products,
+    (p) =>
+      `${p.name}:${p.currentStock}:${p.purchasePrice}:${p.salePrice}:${p.wholesalePrice}:${p.isActive}:${tsKey(p.updatedAt)}`,
+    (p) => addId('product', p.id),
+    (p) => {
+      addDel('Products', p.id);
+      addDel('Inventory', p.id);
+    }
+  );
+
+  diffCollection(
+    prevHot.sales,
+    nextHot.sales,
+    (s) =>
+      `${s.saleDate}:${s.totalAmount}:${s.paymentMethod}:${s.status}:${s.customerWhatsapp || ''}:${s.notes}:${tsKey(s.updatedAt)}`,
+    (s, prev) => {
+      addId('sale', s.id);
+      if (s.saleDate) dates.add(s.saleDate);
+      if (prev?.saleDate && (!hotCutoffIso || prev.saleDate >= hotCutoffIso)) {
+        dates.add(prev.saleDate);
+      }
+    },
+    (prev) => {
+      if (!hotCutoffIso || prev.saleDate >= hotCutoffIso) {
+        addDel('Sales', prev.id);
+        if (prev.saleDate) dates.add(prev.saleDate);
+      }
+    }
+  );
+
+  diffCollection(
+    prevHot.saleItems,
+    nextHot.saleItems,
+    (i) =>
+      `${i.saleId}:${i.saleDate}:${i.quantity}:${i.lineTotal}:${i.purchasePriceAtSale}:${i.status}:${tsKey(i.updatedAt)}`,
+    (i, prev) => {
+      if (i.saleId) addId('sale', i.saleId);
+      if (i.saleDate) dates.add(i.saleDate);
+      if (prev?.saleDate && (!hotCutoffIso || prev.saleDate >= hotCutoffIso)) {
+        dates.add(prev.saleDate);
+      }
+    },
+    (prev) => {
+      if (!hotCutoffIso || prev.saleDate >= hotCutoffIso) {
+        addDel('Sales Details', prev.id);
+        if (prev.saleDate) dates.add(prev.saleDate);
+      }
+    }
+  );
+
+  diffCollection(
+    prevHot.purchases,
+    nextHot.purchases,
+    (p) =>
+      `${p.purchaseDate}:${p.totalAmount}:${p.amountPaid}:${p.balanceDue}:${p.status}:${tsKey(p.updatedAt)}`,
+    (p, prev) => {
+      addId('purchase', p.id);
+      if (p.purchaseDate) dates.add(p.purchaseDate);
+      if (prev?.purchaseDate && (!hotCutoffIso || prev.purchaseDate >= hotCutoffIso)) {
+        dates.add(prev.purchaseDate);
+      }
+    },
+    (prev) => {
+      if (!hotCutoffIso || prev.purchaseDate >= hotCutoffIso) {
+        addDel('Purchases', prev.id);
+        if (prev.purchaseDate) dates.add(prev.purchaseDate);
+      }
+    }
+  );
+
+  diffCollection(
+    prevHot.purchaseItems,
+    nextHot.purchaseItems,
+    (i) =>
+      `${i.purchaseId}:${i.purchaseDate}:${i.quantity}:${i.lineTotal}:${i.status}:${tsKey(i.updatedAt)}`,
+    (i, prev) => {
+      if (i.purchaseId) addId('purchase', i.purchaseId);
+      if (i.purchaseDate) dates.add(i.purchaseDate);
+      if (prev?.purchaseDate && (!hotCutoffIso || prev.purchaseDate >= hotCutoffIso)) {
+        dates.add(prev.purchaseDate);
+      }
+    },
+    (prev) => {
+      if (!hotCutoffIso || prev.purchaseDate >= hotCutoffIso) {
+        addDel('Purchase Details', prev.id);
+        if (prev.purchaseDate) dates.add(prev.purchaseDate);
+      }
+    }
+  );
+
+  diffCollection(
+    prevHot.expenses,
+    nextHot.expenses,
+    (e) =>
+      `${e.title}:${e.amount}:${e.expenseDate}:${e.categoryName}:${e.paymentMethod}:${tsKey(e.updatedAt)}`,
+    (e, prev) => {
+      addId('expense', e.id);
+      if (e.expenseDate) dates.add(e.expenseDate);
+      if (prev?.expenseDate && (!hotCutoffIso || prev.expenseDate >= hotCutoffIso)) {
+        dates.add(prev.expenseDate);
+      }
+    },
+    (prev) => {
+      if (!hotCutoffIso || prev.expenseDate >= hotCutoffIso) {
+        addDel('Expenses', prev.id);
+        if (prev.expenseDate) dates.add(prev.expenseDate);
+      }
+    }
+  );
+
+  diffCollection(
+    prevHot.stockMovements,
+    nextHot.stockMovements,
+    (m) => `${m.productId}:${m.quantityChange}:${m.newStock}`,
+    (m) => {
+      if (m.movementDate) dates.add(m.movementDate);
+    },
+    (prev) => {
+      if (!hotCutoffIso || prev.movementDate >= hotCutoffIso) {
+        if (prev.movementDate) dates.add(prev.movementDate);
+      }
+    }
+  );
+
+  diffCollection(
+    prevHot.stockAdjustments,
+    nextHot.stockAdjustments,
+    (a) => `${a.productId}:${a.adjustmentType}:${a.quantity}`,
+    (a) => {
+      addId('stock_adjustment', a.id);
+      if (a.adjustmentDate) dates.add(a.adjustmentDate);
+    },
+    (prev) => {
+      if (!hotCutoffIso || prev.adjustmentDate >= hotCutoffIso) {
+        addDel('Stock Adjustments', prev.id);
+      }
+    }
+  );
+
+  diffCollection(
+    prevHot.suppliers,
+    nextHot.suppliers,
+    (s) =>
+      `${s.name}:${s.phone}:${s.totalPurchased}:${s.totalPaid}:${s.outstandingBalance}:${tsKey(s.updatedAt)}`,
+    (s) => addId('supplier', s.id),
+    (prev) => addDel('Suppliers', prev.id)
+  );
+
+  diffCollection(
+    prevHot.categories,
+    nextHot.categories,
+    (c) => `${c.name}:${tsKey(c.updatedAt)}`,
+    (c) => addId('category_brand', `cat_${c.id}`),
+    (prev) => addDel('Categories & Brands', `cat_${prev.id}`)
+  );
+
+  diffCollection(
+    prevHot.brands,
+    nextHot.brands,
+    (b) => `${b.name}:${tsKey(b.updatedAt)}`,
+    (b) => addId('category_brand', `brand_${b.id}`),
+    (prev) => addDel('Categories & Brands', `brand_${prev.id}`)
+  );
+
+  const entityIdsByType: Partial<Record<BackgroundEntityType, string[]>> = {};
+  for (const [k, s] of Object.entries(entitySets)) {
+    if (s && s.size > 0) {
+      entityIdsByType[k as BackgroundEntityType] = Array.from(s);
+    }
+  }
+
+  const deletedIds: SheetDeletedIdsMap = {};
+  for (const [k, s] of Object.entries(deletedSets)) {
+    if (s && s.size > 0) {
+      deletedIds[k as SheetTabName] = Array.from(s);
+    }
+  }
+
+  return {
+    entityIdsByType,
+    affectedDates: Array.from(dates).sort(),
+    deletedIds,
+  };
+}
+
+export function chunkFullSheetSyncPayload(
+  payload: SheetSyncPayload,
+  maxRowsPerChunk = SHEETS_CHUNK_MAX_ROWS
+): ChunkedSyncBatch[] {
+  const safeMax = Math.max(50, Math.floor(maxRowsPerChunk));
+  const rawEntries: Array<{
+    tab: SheetTabName;
+    rows: NonNullable<SheetSyncPayload[SheetTabName]>;
+    isPartial: boolean;
+  }> = [];
+
+  const summaryTabSet = new Set<SheetTabName>(SUMMARY_SHEET_TABS);
+
+  for (const tabDef of SHEET_TABS) {
+    const tabName = tabDef.name;
+    if (!(tabName in payload)) continue;
+    const rows = payload[tabName] || [];
+    if (rows.length === 0) {
+      rawEntries.push({ tab: tabName, rows: [], isPartial: false });
+      continue;
+    }
+
+    const totalSlices = Math.ceil(rows.length / safeMax);
+    for (let i = 0; i < totalSlices; i += 1) {
+      const slice = rows.slice(i * safeMax, (i + 1) * safeMax);
+      const isSummary = summaryTabSet.has(tabName);
+      // For summary tabs: slice 0 does a clean top replacement (not partial); overflow slices
+      // append/upsert by key cleanly as partial. For upsert tabs: earlier slices mark partial so
+      // omitted-entry delete sweep runs only once on the final slice.
+      const isPartial = isSummary ? i > 0 : totalSlices > 1 && i < totalSlices - 1;
+      rawEntries.push({ tab: tabName, rows: slice, isPartial });
+    }
+  }
+
+  if (rawEntries.length === 0) return [];
+
+  const batches: Array<{
+    sheets: SheetSyncPayload;
+    partialTabs: Set<SheetTabName>;
+    rowCount: number;
+  }> = [];
+
+  let currentSheets: SheetSyncPayload = {};
+  let currentPartial = new Set<SheetTabName>();
+  let currentRows = 0;
+
+  const flushBatch = () => {
+    if (Object.keys(currentSheets).length === 0) return;
+    batches.push({
+      sheets: currentSheets,
+      partialTabs: currentPartial,
+      rowCount: currentRows,
+    });
+    currentSheets = {};
+    currentPartial = new Set<SheetTabName>();
+    currentRows = 0;
+  };
+
+  for (const entry of rawEntries) {
+    const tabAlreadyInCurrent = entry.tab in currentSheets;
+    const wouldExceedRows =
+      Object.keys(currentSheets).length > 0 && currentRows + entry.rows.length > safeMax;
+
+    if (tabAlreadyInCurrent || wouldExceedRows) {
+      flushBatch();
+    }
+
+    currentSheets[entry.tab] = entry.rows;
+    if (entry.isPartial) {
+      currentPartial.add(entry.tab);
+    }
+    currentRows += entry.rows.length;
+  }
+  flushBatch();
+
+  const totalChunks = batches.length;
+  return batches.map((b, idx) => ({
+    sheets: b.sheets,
+    partialTabs: Array.from(b.partialTabs),
+    chunkIndex: idx,
+    totalChunks,
+    rowCount: b.rowCount,
+  }));
+}
+
 interface SheetsCapabilities {
   loaded: boolean;
   serviceAccountConfigured: boolean;
@@ -240,6 +692,7 @@ export interface GoogleSheetsSyncContextValue {
   serviceAccountStatus: 'active' | 'not_configured' | 'invalid_format';
   serviceAccountDiagnostic: string | null;
   isSyncing: boolean;
+  syncProgress: SheetsSyncProgress | null;
   pendingCount: number;
   completedCount: number;
   failedCount: number;
@@ -249,7 +702,11 @@ export interface GoogleSheetsSyncContextValue {
   lastErrorResolution: SheetsErrorResolution | null;
   connectAndInitializeSheets: () => Promise<void>;
   linkSpreadsheet: (urlOrId: string) => Promise<void>;
-  syncNow: (tabs?: SheetTabName[], explicitToken?: string) => Promise<void>;
+  syncNow: (
+    tabs?: SheetTabName[],
+    explicitToken?: string,
+    options?: { fullResync?: boolean }
+  ) => Promise<void>;
   retryQueuedJobs: () => Promise<void>;
   refreshCapabilities: () => Promise<void>;
   saveServiceAccountJson: (rawJson: string) => Promise<SaveServiceAccountResult>;
@@ -257,7 +714,15 @@ export interface GoogleSheetsSyncContextValue {
   setAutoSyncEnabled: (enabled: boolean) => Promise<void>;
   clearSyncError: () => void;
   markPolicyEnforcedEncountered: () => void;
-  exportWorkbook: () => Promise<{ filename: string; totalRows: number; tabCount: number }>;
+  exportWorkbook: (options?: {
+    onProgress?: (progress: {
+      step: number;
+      totalSteps: number;
+      collection: string;
+      loaded: number;
+      total: number | null;
+    }) => void;
+  }) => Promise<{ filename: string; totalRows: number; tabCount: number }>;
 }
 
 const GoogleSheetsSyncContext = createContext<GoogleSheetsSyncContextValue | null>(null);
@@ -286,6 +751,7 @@ export function GoogleSheetsSyncProvider({
   const [bgTasks, setBgTasks] = useState<BackgroundSheetsTask[]>([]);
   const [integrationLoaded, setIntegrationLoaded] = useState(false);
   const [isSyncing, setIsSyncing] = useState(false);
+  const [syncProgress, setSyncProgress] = useState<SheetsSyncProgress | null>(null);
   const [consecutiveFailures, setConsecutiveFailures] = useState(0);
   const [isOnline, setIsOnline] = useState(() =>
     typeof navigator !== 'undefined' ? navigator.onLine : true
@@ -333,8 +799,8 @@ export function GoogleSheetsSyncProvider({
     staffMembers: shopData.staffMembers,
   };
 
-  const stockAdjustmentsHasMoreRef = useRef(Boolean(shopData.stockAdjustmentsHasMore));
-  stockAdjustmentsHasMoreRef.current = Boolean(shopData.stockAdjustmentsHasMore);
+  const hotWindowCutoffIsoRef = useRef(shopData.hotWindowCutoffIso);
+  hotWindowCutoffIsoRef.current = shopData.hotWindowCutoffIso;
 
   const integrationRef = useRef<GoogleSheetsIntegration | null>(null);
   integrationRef.current = integration;
@@ -356,6 +822,11 @@ export function GoogleSheetsSyncProvider({
 
   const prevSigRef = useRef<ModuleSignatures | null>(null);
   const prevSigDataRef = useRef<ShopSnapshotData | null>(null);
+  const pendingAutoDeltaRef = useRef<SheetsDeltaTrackerState>({
+    entityIdsByType: {},
+    affectedDates: [],
+    deletedIds: {},
+  });
   const dirtyTabsRef = useRef<Set<SheetTabName>>(new Set());
   const debounceTimerRef = useRef<number | null>(null);
   const retryTimerRef = useRef<number | null>(null);
@@ -597,7 +1068,12 @@ export function GoogleSheetsSyncProvider({
   const executeSync = useCallback(
     async (
       tabsToSync: SheetTabName[],
-      options?: { explicitToken?: string; throwOnError?: boolean; retryAttempt?: number }
+      options?: {
+        explicitToken?: string;
+        throwOnError?: boolean;
+        retryAttempt?: number;
+        forceFullChunked?: boolean;
+      }
     ) => {
       const currentUser = userRef.current;
       if (!currentUser || !shopId || sessionRole !== 'owner') return;
@@ -680,26 +1156,32 @@ export function GoogleSheetsSyncProvider({
       clearScheduledRetry();
       const stopSyncTimer = startPerfTimer();
 
+      const bgMeta = collectPendingDeltaMetadata(shopId, coveredBgTaskIds);
+      const capturedAutoDelta = pendingAutoDeltaRef.current;
+      pendingAutoDeltaRef.current = {
+        entityIdsByType: {},
+        affectedDates: [],
+        deletedIds: {},
+      };
+      const mergedDeltaMeta = mergeDeltaTrackers(bgMeta, capturedAutoDelta);
+
+      const hasDeltaHints =
+        mergedDeltaMeta.affectedDates.length > 0 ||
+        Object.keys(mergedDeltaMeta.entityIdsByType).length > 0 ||
+        Object.keys(mergedDeltaMeta.deletedIds).length > 0;
+
+      const hasExistingSyncBaseline =
+        Boolean(integrationRef.current?.spreadsheetId) &&
+        Boolean(integrationRef.current?.lastSyncAt);
+
+      const useDeltaMode: boolean =
+        ENABLE_GROUP2_SHEETS_DELTA &&
+        !options?.forceFullChunked &&
+        hasExistingSyncBaseline &&
+        (hasDeltaHints || tabsToSync.length < ALL_SHEET_NAMES.length);
+
       try {
         const idToken = await currentUser.getIdToken();
-        let snapshot = latestDataRef.current;
-        if (tabsToSync.includes('Stock Adjustments') && stockAdjustmentsHasMoreRef.current) {
-          try {
-            const fullAdjustments = await fetchAllStockAdjustmentsForExport(shopId);
-            snapshot = {
-              ...snapshot,
-              stockAdjustments: mergeByIdKeepingPrimary(snapshot.stockAdjustments, fullAdjustments),
-            };
-          } catch {
-            // Fall back cleanly to loaded window if offline or unavailable
-          }
-        }
-        const sheetsPayload = buildSheetSyncPayload(snapshot, tabsToSync);
-        const totalRowsInSync = Object.values(sheetsPayload).reduce(
-          (sum, rows) => sum + (rows?.length ?? 0),
-          0
-        );
-
         const reqHeaders: Record<string, string> = {
           'Content-Type': 'application/json',
           Authorization: `Bearer ${idToken}`,
@@ -707,20 +1189,12 @@ export function GoogleSheetsSyncProvider({
         if (accessToken) {
           reqHeaders['X-Google-Access-Token'] = accessToken;
         }
+        const targetSpreadsheetId =
+          integrationRef.current?.spreadsheetId ||
+          capabilitiesRef.current.defaultSpreadsheetId ||
+          undefined;
 
-        const res = await fetch('/api/admin/sheets/sync', {
-          method: 'POST',
-          headers: reqHeaders,
-          body: JSON.stringify({
-            spreadsheetId:
-              integrationRef.current?.spreadsheetId ||
-              capabilitiesRef.current.defaultSpreadsheetId ||
-              undefined,
-            sheets: sheetsPayload,
-          }),
-        });
-
-        const body = (await res.json().catch(() => ({}))) as {
+        let lastBody: {
           spreadsheetId?: string;
           spreadsheetUrl?: string;
           syncedTabs?: SheetTabName[];
@@ -728,16 +1202,573 @@ export function GoogleSheetsSyncProvider({
           appendedRowCount?: number;
           code?: string;
           error?: string;
-        };
+        } = {};
+        let totalRowsSynced = 0;
 
-        if (!res.ok) {
-          if (body.code === 'GOOGLE_TOKEN_EXPIRED' || res.status === 401) {
+        if (useDeltaMode) {
+          const snapshot = latestDataRef.current;
+          const hotCutoffIso = hotWindowCutoffIsoRef.current;
+          const todayIso = getKarachiDateIso();
+
+          const deletedSalesSet = new Set(mergedDeltaMeta.deletedIds['Sales'] || []);
+          const deletedSaleItemsSet = new Set(mergedDeltaMeta.deletedIds['Sales Details'] || []);
+          const deletedPurchasesSet = new Set(mergedDeltaMeta.deletedIds['Purchases'] || []);
+          const deletedPurchaseItemsSet = new Set(
+            mergedDeltaMeta.deletedIds['Purchase Details'] || []
+          );
+          const deletedExpensesSet = new Set(mergedDeltaMeta.deletedIds['Expenses'] || []);
+          const deletedProductsSet = new Set(mergedDeltaMeta.deletedIds['Products'] || []);
+          const deletedSuppliersSet = new Set(mergedDeltaMeta.deletedIds['Suppliers'] || []);
+          const deletedAdjustmentsSet = new Set(
+            mergedDeltaMeta.deletedIds['Stock Adjustments'] || []
+          );
+
+          const dirtySaleIds = Array.from(
+            new Set(mergedDeltaMeta.entityIdsByType.sale || [])
+          ).filter((id) => !deletedSalesSet.has(id));
+          const dirtyPurchaseIds = Array.from(
+            new Set(mergedDeltaMeta.entityIdsByType.purchase || [])
+          ).filter((id) => !deletedPurchasesSet.has(id));
+          const dirtyExpenseIds = Array.from(
+            new Set(mergedDeltaMeta.entityIdsByType.expense || [])
+          ).filter((id) => !deletedExpensesSet.has(id));
+          const dirtyProductIds = Array.from(
+            new Set(mergedDeltaMeta.entityIdsByType.product || [])
+          ).filter((id) => !deletedProductsSet.has(id));
+          const dirtySupplierIds = Array.from(
+            new Set(mergedDeltaMeta.entityIdsByType.supplier || [])
+          ).filter((id) => !deletedSuppliersSet.has(id));
+          const dirtyAdjustmentIds = Array.from(
+            new Set(mergedDeltaMeta.entityIdsByType.stock_adjustment || [])
+          ).filter((id) => !deletedAdjustmentsSet.has(id));
+          const dirtyCatBrandIds = Array.from(
+            new Set(mergedDeltaMeta.entityIdsByType.category_brand || [])
+          );
+
+          let mergedSales = snapshot.sales;
+          let mergedSaleItems = snapshot.saleItems;
+          let mergedPurchases = snapshot.purchases;
+          let mergedPurchaseItems = snapshot.purchaseItems;
+          let mergedExpenses = snapshot.expenses;
+          let mergedMovements = snapshot.stockMovements;
+          let mergedAdjustments = snapshot.stockAdjustments;
+
+          const missingSaleIds = dirtySaleIds.filter(
+            (id) => !mergedSales.some((s) => s.id === id)
+          );
+          if (missingSaleIds.length > 0) {
+            const [fetchedSales, fetchedItemsGroups] = await Promise.all([
+              fetchDocsByIds<Sale>(shopId, 'sales', missingSaleIds).catch(() => []),
+              Promise.all(
+                missingSaleIds.map((sid) =>
+                  fetchSaleItemsBySaleId(shopId, sid).catch(() => [] as SaleItem[])
+                )
+              ),
+            ]);
+            mergedSales = mergeByIdKeepingPrimary(mergedSales, fetchedSales);
+            mergedSaleItems = mergeByIdKeepingPrimary(
+              mergedSaleItems,
+              fetchedItemsGroups.flat()
+            );
+          }
+
+          const missingPurchaseIds = dirtyPurchaseIds.filter(
+            (id) => !mergedPurchases.some((p) => p.id === id)
+          );
+          if (missingPurchaseIds.length > 0) {
+            const [fetchedPurchases, fetchedItemsGroups] = await Promise.all([
+              fetchDocsByIds<Purchase>(shopId, 'purchases', missingPurchaseIds).catch(() => []),
+              Promise.all(
+                missingPurchaseIds.map((pid) =>
+                  fetchPurchaseItemsByPurchaseId(shopId, pid).catch(() => [] as PurchaseItem[])
+                )
+              ),
+            ]);
+            mergedPurchases = mergeByIdKeepingPrimary(mergedPurchases, fetchedPurchases);
+            mergedPurchaseItems = mergeByIdKeepingPrimary(
+              mergedPurchaseItems,
+              fetchedItemsGroups.flat()
+            );
+          }
+
+          const missingExpenseIds = dirtyExpenseIds.filter(
+            (id) => !mergedExpenses.some((e) => e.id === id)
+          );
+          if (missingExpenseIds.length > 0) {
+            const fetchedExpenses = await fetchDocsByIds<Expense>(
+              shopId,
+              'expenses',
+              missingExpenseIds
+            ).catch(() => []);
+            mergedExpenses = mergeByIdKeepingPrimary(mergedExpenses, fetchedExpenses);
+          }
+
+          const missingAdjustmentIds = dirtyAdjustmentIds.filter(
+            (id) => !mergedAdjustments.some((a) => a.id === id)
+          );
+          if (missingAdjustmentIds.length > 0) {
+            const fetchedAdjustments = await fetchDocsByIds<StockAdjustment>(
+              shopId,
+              'stockAdjustments',
+              missingAdjustmentIds
+            ).catch(() => []);
+            mergedAdjustments = mergeByIdKeepingPrimary(mergedAdjustments, fetchedAdjustments);
+          }
+
+          const allAffectedDatesSet = new Set<string>(mergedDeltaMeta.affectedDates);
+          for (const id of dirtySaleIds) {
+            const s = mergedSales.find((item) => item.id === id);
+            if (s?.saleDate) allAffectedDatesSet.add(s.saleDate);
+          }
+          for (const id of dirtyPurchaseIds) {
+            const p = mergedPurchases.find((item) => item.id === id);
+            if (p?.purchaseDate) allAffectedDatesSet.add(p.purchaseDate);
+          }
+          for (const id of dirtyExpenseIds) {
+            const e = mergedExpenses.find((item) => item.id === id);
+            if (e?.expenseDate) allAffectedDatesSet.add(e.expenseDate);
+          }
+          for (const id of dirtyAdjustmentIds) {
+            const a = mergedAdjustments.find((item) => item.id === id);
+            if (a?.adjustmentDate) allAffectedDatesSet.add(a.adjustmentDate);
+          }
+
+          const targetDates = Array.from(allAffectedDatesSet)
+            .filter((d) => /^\d{4}-\d{2}-\d{2}$/.test(d))
+            .sort((a, b) => a.localeCompare(b));
+          const summaryTargetDates =
+            targetDates.length > 0
+              ? targetDates
+              : tabsToSync.some((t) => SUMMARY_SHEET_TABS.includes(t))
+              ? [todayIso]
+              : [];
+
+          // If any affected date precedes hotWindowCutoffIso, fetch that date range so
+          // Daily Summary closing stock backward walk and Staff Performance have 100% parity.
+          const minTargetDate = summaryTargetDates[0];
+          if (
+            minTargetDate &&
+            hotCutoffIso &&
+            minTargetDate < hotCutoffIso &&
+            (syncedTabSet.has('Daily Summary') ||
+              syncedTabSet.has('Staff Performance') ||
+              syncedTabSet.has('Stock Movements'))
+          ) {
+            const rangeTo = hotCutoffIso > todayIso ? hotCutoffIso : todayIso;
+            const [rSales, rPurchases, rExpenses, rMovements] = await Promise.all([
+              fetchDateRangeCollection<Sale>(shopId, 'sales', 'saleDate', minTargetDate, rangeTo).catch(
+                () => []
+              ),
+              fetchDateRangeCollection<Purchase>(
+                shopId,
+                'purchases',
+                'purchaseDate',
+                minTargetDate,
+                rangeTo
+              ).catch(() => []),
+              fetchDateRangeCollection<Expense>(
+                shopId,
+                'expenses',
+                'expenseDate',
+                minTargetDate,
+                rangeTo
+              ).catch(() => []),
+              fetchDateRangeCollection<StockMovement>(
+                shopId,
+                'stockMovements',
+                'movementDate',
+                minTargetDate,
+                rangeTo
+              ).catch(() => []),
+            ]);
+            mergedSales = mergeLedgerCollections(mergedSales, rSales);
+            mergedPurchases = mergeLedgerCollections(mergedPurchases, rPurchases);
+            mergedExpenses = mergeLedgerCollections(mergedExpenses, rExpenses);
+            mergedMovements = mergeLedgerCollections(mergedMovements, rMovements);
+          }
+
+          const targetDateSet = new Set(summaryTargetDates);
+          const dirtySaleSet = new Set(dirtySaleIds);
+          const dirtyPurchaseSet = new Set(dirtyPurchaseIds);
+          const dirtyExpenseSet = new Set(dirtyExpenseIds);
+          const dirtyRefIdSet = new Set([...dirtySaleIds, ...dirtyPurchaseIds, ...dirtyAdjustmentIds]);
+
+          const deltaPayload: SheetSyncPayload = {};
+          const hotSnap = filterSnapshotForHotSignatures(snapshot, hotCutoffIso);
+
+          if (syncedTabSet.has('Products')) {
+            const rows =
+              dirtyProductIds.length > 0
+                ? snapshot.products.filter((p) => dirtyProductIds.includes(p.id))
+                : deletedProductsSet.size > 0
+                ? []
+                : snapshot.products;
+            deltaPayload['Products'] = mapProductsRows(rows);
+          }
+          if (syncedTabSet.has('Inventory')) {
+            const rows =
+              dirtyProductIds.length > 0
+                ? snapshot.products.filter((p) => dirtyProductIds.includes(p.id))
+                : deletedProductsSet.size > 0
+                ? []
+                : snapshot.products;
+            deltaPayload['Inventory'] = mapInventoryRows(rows);
+          }
+          if (syncedTabSet.has('Sales')) {
+            const rows =
+              dirtySaleSet.size > 0 || targetDateSet.size > 0
+                ? mergedSales.filter(
+                    (s) =>
+                      !deletedSalesSet.has(s.id) &&
+                      (dirtySaleSet.has(s.id) || targetDateSet.has(s.saleDate))
+                  )
+                : hotSnap.sales;
+            deltaPayload['Sales'] = mapSalesRows(rows);
+          }
+          if (syncedTabSet.has('Sales Details')) {
+            const rows =
+              dirtySaleSet.size > 0 || targetDateSet.size > 0
+                ? mergedSaleItems.filter(
+                    (i) =>
+                      !deletedSaleItemsSet.has(i.id) &&
+                      (dirtySaleSet.has(i.saleId) ||
+                        (dirtySaleSet.size === 0 && targetDateSet.has(i.saleDate)))
+                  )
+                : hotSnap.saleItems;
+            deltaPayload['Sales Details'] = mapSalesDetailsRows(rows, mergedSales);
+          }
+          if (syncedTabSet.has('Purchases')) {
+            const rows =
+              dirtyPurchaseSet.size > 0 || targetDateSet.size > 0
+                ? mergedPurchases.filter(
+                    (p) =>
+                      !deletedPurchasesSet.has(p.id) &&
+                      (dirtyPurchaseSet.has(p.id) || targetDateSet.has(p.purchaseDate))
+                  )
+                : hotSnap.purchases;
+            deltaPayload['Purchases'] = mapPurchasesRows(rows);
+          }
+          if (syncedTabSet.has('Purchase Details')) {
+            const rows =
+              dirtyPurchaseSet.size > 0 || targetDateSet.size > 0
+                ? mergedPurchaseItems.filter(
+                    (i) =>
+                      !deletedPurchaseItemsSet.has(i.id) &&
+                      (dirtyPurchaseSet.has(i.purchaseId) ||
+                        (dirtyPurchaseSet.size === 0 && targetDateSet.has(i.purchaseDate)))
+                  )
+                : hotSnap.purchaseItems;
+            deltaPayload['Purchase Details'] = mapPurchaseDetailsRows(rows);
+          }
+          if (syncedTabSet.has('Expenses')) {
+            const rows =
+              dirtyExpenseSet.size > 0 || targetDateSet.size > 0
+                ? mergedExpenses.filter(
+                    (e) =>
+                      !deletedExpensesSet.has(e.id) &&
+                      (dirtyExpenseSet.has(e.id) || targetDateSet.has(e.expenseDate))
+                  )
+                : deletedExpensesSet.size > 0
+                ? []
+                : hotSnap.expenses;
+            deltaPayload['Expenses'] = mapExpensesRows(rows);
+          }
+          if (syncedTabSet.has('Stock Movements')) {
+            const rows =
+              dirtyRefIdSet.size > 0 || targetDateSet.size > 0
+                ? mergedMovements.filter(
+                    (m) =>
+                      (m.referenceId && dirtyRefIdSet.has(m.referenceId)) ||
+                      targetDateSet.has(m.movementDate)
+                  )
+                : hotSnap.stockMovements;
+            deltaPayload['Stock Movements'] = mapStockMovementsRows(rows);
+          }
+          if (syncedTabSet.has('Stock Adjustments')) {
+            const rows =
+              dirtyAdjustmentIds.length > 0 || targetDateSet.size > 0
+                ? mergedAdjustments.filter(
+                    (a) =>
+                      !deletedAdjustmentsSet.has(a.id) &&
+                      (dirtyAdjustmentIds.includes(a.id) || targetDateSet.has(a.adjustmentDate))
+                  )
+                : hotSnap.stockAdjustments;
+            deltaPayload['Stock Adjustments'] = mapStockAdjustmentsRows(rows);
+          }
+          if (syncedTabSet.has('Suppliers')) {
+            const rows =
+              dirtySupplierIds.length > 0
+                ? snapshot.suppliers.filter((s) => dirtySupplierIds.includes(s.id))
+                : deletedSuppliersSet.size > 0
+                ? []
+                : snapshot.suppliers;
+            deltaPayload['Suppliers'] = mapSuppliersRows(rows);
+          }
+          if (syncedTabSet.has('Categories & Brands')) {
+            if (dirtyCatBrandIds.length > 0) {
+              const dirtySet = new Set(dirtyCatBrandIds);
+              deltaPayload['Categories & Brands'] = mapCategoriesAndBrandsRows(
+                snapshot.categories.filter((c) => dirtySet.has(c.id) || dirtySet.has(`cat_${c.id}`)),
+                snapshot.brands.filter((b) => dirtySet.has(b.id) || dirtySet.has(`brand_${b.id}`))
+              );
+            } else if ((mergedDeltaMeta.deletedIds['Categories & Brands'] || []).length > 0) {
+              deltaPayload['Categories & Brands'] = [];
+            } else {
+              deltaPayload['Categories & Brands'] = mapCategoriesAndBrandsRows(
+                snapshot.categories,
+                snapshot.brands
+              );
+            }
+          }
+          if (syncedTabSet.has('Daily Summary')) {
+            deltaPayload['Daily Summary'] = buildDeltaDailySummaryRows({
+              products: snapshot.products,
+              sales: mergedSales,
+              purchases: mergedPurchases,
+              expenses: mergedExpenses,
+              stockMovements: mergedMovements,
+              targetDates: summaryTargetDates,
+              todayIso,
+            });
+          }
+          if (syncedTabSet.has('Staff Performance')) {
+            deltaPayload['Staff Performance'] = buildDeltaStaffPerformanceRows({
+              sales: mergedSales,
+              staffMembers: snapshot.staffMembers,
+              targetDates: summaryTargetDates,
+            });
+          }
+          if (syncedTabSet.has('Monthly Summary')) {
+            const directMonths = Array.from(
+              new Set(
+                (summaryTargetDates.length > 0 ? summaryTargetDates : [todayIso]).map((d) =>
+                  getMonthKey(d)
+                )
+              )
+            ).sort();
+            const nextMonths = Array.from(new Set(directMonths.map((mk) => getNextMonthKey(mk))));
+            const allCandidateTarget = Array.from(new Set([...directMonths, ...nextMonths]));
+            const monthsToFetch = Array.from(
+              new Set([
+                ...allCandidateTarget,
+                ...allCandidateTarget.map((mk) => getPreviousMonthKey(mk)),
+              ])
+            );
+
+            const periodTotals = await fetchMonthTotalsUnfiltered(shopId, monthsToFetch);
+            const totalsMap = new Map<string, FiscalPeriodServerTotals>(
+              periodTotals.map((t) => [t.period, t])
+            );
+            const directSet = new Set(directMonths);
+            const finalTargetMonths = allCandidateTarget.filter((mk) => {
+              if (directSet.has(mk)) return true;
+              const tot = totalsMap.get(mk);
+              return Boolean(
+                tot && (tot.sales > 0 || tot.purchases > 0 || tot.expenses > 0 || tot.units > 0)
+              );
+            });
+
+            deltaPayload['Monthly Summary'] = buildDeltaMonthlySummaryRows({
+              targetMonthKeys: finalTargetMonths,
+              totalsByMonth: totalsMap,
+            });
+          }
+
+          totalRowsSynced = Object.values(deltaPayload).reduce(
+            (sum, rows) => sum + (rows?.length ?? 0),
+            0
+          );
+
+          const res = await fetch('/api/admin/sheets/sync', {
+            method: 'POST',
+            headers: reqHeaders,
+            body: JSON.stringify({
+              spreadsheetId: targetSpreadsheetId,
+              syncMode: 'delta' satisfies SheetsSyncExecutionMode,
+              deletedIds:
+                Object.keys(mergedDeltaMeta.deletedIds).length > 0
+                  ? mergedDeltaMeta.deletedIds
+                  : undefined,
+              sheets: deltaPayload,
+            }),
+          });
+
+          lastBody = (await res.json().catch(() => ({}))) as typeof lastBody;
+          if (!res.ok) {
+            throw { httpStatus: res.status, body: lastBody };
+          }
+        } else {
+          // Chunked full resync across cursor-paginated full shop history
+          const baseSnapshot = latestDataRef.current;
+          let fullSnapshot: ShopSnapshotData = baseSnapshot;
+
+          const needsHistoricalLedger = tabsToSync.some(
+            (t) =>
+              t === 'Sales' ||
+              t === 'Sales Details' ||
+              t === 'Purchases' ||
+              t === 'Purchase Details' ||
+              t === 'Expenses' ||
+              t === 'Stock Movements' ||
+              t === 'Stock Adjustments' ||
+              t === 'Daily Summary' ||
+              t === 'Monthly Summary' ||
+              t === 'Staff Performance'
+          );
+
+          if (needsHistoricalLedger) {
+            try {
+              const fullLedger = await fetchFullShopSnapshotPaginated(
+                shopId,
+                {
+                  sales: baseSnapshot.sales,
+                  saleItems: baseSnapshot.saleItems,
+                  purchases: baseSnapshot.purchases,
+                  purchaseItems: baseSnapshot.purchaseItems,
+                  expenses: baseSnapshot.expenses,
+                  stockMovements: baseSnapshot.stockMovements,
+                  stockAdjustments: baseSnapshot.stockAdjustments,
+                },
+                {
+                  pageSize: EXPORT_PAGINATION_SIZE,
+                  onProgress: (p) => {
+                    setSyncProgress({
+                      phase: `Loading ${p.collection}`,
+                      current: p.step,
+                      total: p.totalSteps,
+                    });
+                  },
+                }
+              );
+              fullSnapshot = {
+                ...baseSnapshot,
+                sales: fullLedger.collections.sales,
+                saleItems: fullLedger.collections.saleItems,
+                purchases: fullLedger.collections.purchases,
+                purchaseItems: fullLedger.collections.purchaseItems,
+                expenses: fullLedger.collections.expenses,
+                stockMovements: fullLedger.collections.stockMovements,
+                stockAdjustments: fullLedger.collections.stockAdjustments,
+              };
+            } catch {
+              // Fall back cleanly to loaded window if offline or unavailable
+            }
+          }
+
+          const fullPayload = buildSheetSyncPayload(fullSnapshot, tabsToSync);
+          totalRowsSynced = Object.values(fullPayload).reduce(
+            (sum, rows) => sum + (rows?.length ?? 0),
+            0
+          );
+          const chunks = chunkFullSheetSyncPayload(fullPayload, SHEETS_CHUNK_MAX_ROWS);
+
+          for (const chunk of chunks) {
+            setSyncProgress({
+              phase: `Uploading chunk ${chunk.chunkIndex + 1} of ${chunk.totalChunks}`,
+              current: chunk.chunkIndex + 1,
+              total: chunk.totalChunks,
+            });
+            const res = await fetch('/api/admin/sheets/sync', {
+              method: 'POST',
+              headers: reqHeaders,
+              body: JSON.stringify({
+                spreadsheetId: lastBody.spreadsheetId || targetSpreadsheetId,
+                syncMode: 'full_chunked' satisfies SheetsSyncExecutionMode,
+                chunkIndex: chunk.chunkIndex,
+                totalChunks: chunk.totalChunks,
+                partialTabs: chunk.partialTabs.length > 0 ? chunk.partialTabs : undefined,
+                deletedIds:
+                  chunk.chunkIndex === 0 && Object.keys(mergedDeltaMeta.deletedIds).length > 0
+                    ? mergedDeltaMeta.deletedIds
+                    : undefined,
+                sheets: chunk.sheets,
+              }),
+            });
+
+            lastBody = (await res.json().catch(() => ({}))) as typeof lastBody;
+            if (!res.ok) {
+              throw { httpStatus: res.status, body: lastBody };
+            }
+          }
+        }
+
+        // Sync succeeded — mark covered persisted background tasks completed & clear Firestore queue
+        const fullyCoveredBgIds = getSheetsQueueTasks(shopId)
+          .filter(
+            (t) =>
+              t.status !== 'completed' &&
+              t.createdAtMs <= syncStartedAt &&
+              (tabsToSync.length >= ALL_SHEET_NAMES.length ||
+                t.targetSheets.every((tab) => syncedTabSet.has(tab)))
+          )
+          .map((t) => t.id);
+
+        markSheetsTasksCompleted(
+          shopId,
+          fullyCoveredBgIds,
+          tabsToSync.length >= ALL_SHEET_NAMES.length ? syncStartedAt : undefined
+        );
+
+        const syncedAtIso = new Date().toISOString();
+        const existingQueued = queueJobsRef.current;
+        if (existingQueued.length > 0) {
+          await Promise.all(
+            existingQueued.map((job) => deleteSyncJob(shopId, job.id).catch(() => undefined))
+          );
+        }
+
+        setLocalError(null);
+        setLocalErrorResolution(null);
+        resetSyncFailures();
+
+        recordPerfMetric('sheets_sync', useDeltaMode ? 'sync_delta' : 'sync_full_chunked', stopSyncTimer(), {
+          tabCount: tabsToSync.length,
+          rowCount: totalRowsSynced,
+        });
+
+        await ensureIntegrationDoc(
+          shopId,
+          {
+            spreadsheetId: lastBody.spreadsheetId || integrationRef.current?.spreadsheetId || '',
+            spreadsheetUrl: lastBody.spreadsheetUrl || integrationRef.current?.spreadsheetUrl || '',
+            spreadsheetTitle: 'CareMart Shop Manager – Business Records',
+            connectionState: 'connected',
+            lastSyncAt: syncedAtIso,
+            lastSyncStatus: 'synced',
+            lastError: '',
+            syncedRecordCount: useDeltaMode
+              ? Math.max(integrationRef.current?.syncedRecordCount || 0, totalRowsSynced)
+              : totalRowsSynced,
+          },
+          integrationLoadedRef.current ? { knownIntegration: integrationRef.current } : undefined
+        ).catch(() => undefined);
+      } catch (err) {
+        // Preserve un-synced delta hints on failure so the next retry doesn't lose dirty IDs/dates
+        pendingAutoDeltaRef.current = mergeDeltaTrackers(
+          pendingAutoDeltaRef.current,
+          capturedAutoDelta
+        );
+
+        if (err instanceof SheetsOAuthError) {
+          recordSyncFailure();
+          if (options?.throwOnError) throw err;
+          return;
+        }
+
+        const httpErr = err as {
+          httpStatus?: number;
+          body?: { code?: string; error?: string };
+        };
+        if (typeof httpErr?.httpStatus === 'number' && httpErr.body) {
+          const status = httpErr.httpStatus;
+          const body = httpErr.body;
+          if (body.code === 'GOOGLE_TOKEN_EXPIRED' || status === 401) {
             clearGoogleSheetsToken();
           }
-          const errMsg = body.error || `Google Sheets sync failed (HTTP ${res.status}).`;
+          const errMsg = body.error || `Google Sheets sync failed (HTTP ${status}).`;
           const resolution = classifySheetsSyncError({
             code: body.code,
-            status: res.status,
+            status,
             message: errMsg,
             serviceAccountConfigured: capabilitiesRef.current.serviceAccountConfigured,
             serviceAccountEmail: capabilitiesRef.current.serviceAccountEmail,
@@ -747,9 +1778,9 @@ export function GoogleSheetsSyncProvider({
           const isAuthMissing =
             body.code === 'GOOGLE_TOKEN_EXPIRED' ||
             body.code === 'GOOGLE_TOKEN_MISSING' ||
-            res.status === 401;
+            status === 401;
           const isRetryable =
-            res.status === 429 || res.status >= 500 || body.code === 'GOOGLE_RATE_LIMIT';
+            status === 429 || status >= 500 || body.code === 'GOOGLE_RATE_LIMIT';
 
           const nextRetryAt = markSheetsTasksRetryOrFailed(
             shopId,
@@ -783,12 +1814,18 @@ export function GoogleSheetsSyncProvider({
           if (isRetryable && nextRetryAt !== null) {
             const delayMs = Math.max(1500, nextRetryAt - Date.now());
             retryTimerRef.current = window.setTimeout(() => {
-              void executeSync(tabsToSync, { retryAttempt: attempt + 1 });
+              void executeSync(tabsToSync, {
+                retryAttempt: attempt + 1,
+                forceFullChunked: options?.forceFullChunked,
+              });
             }, delayMs);
           } else if (isRetryable && attempt < 3) {
             const delayMs = [5000, 15000, 45000][attempt] || 45000;
             retryTimerRef.current = window.setTimeout(() => {
-              void executeSync(tabsToSync, { retryAttempt: attempt + 1 });
+              void executeSync(tabsToSync, {
+                retryAttempt: attempt + 1,
+                forceFullChunked: options?.forceFullChunked,
+              });
             }, delayMs);
           }
 
@@ -798,60 +1835,6 @@ export function GoogleSheetsSyncProvider({
           return;
         }
 
-        // Sync succeeded — mark covered persisted background tasks completed & clear Firestore queue
-        const fullyCoveredBgIds = getSheetsQueueTasks(shopId)
-          .filter(
-            (t) =>
-              t.status !== 'completed' &&
-              t.createdAtMs <= syncStartedAt &&
-              (tabsToSync.length >= ALL_SHEET_NAMES.length ||
-                t.targetSheets.every((tab) => syncedTabSet.has(tab)))
-          )
-          .map((t) => t.id);
-
-        markSheetsTasksCompleted(
-          shopId,
-          fullyCoveredBgIds,
-          tabsToSync.length >= ALL_SHEET_NAMES.length ? syncStartedAt : undefined
-        );
-
-        const syncedAtIso = new Date().toISOString();
-        const existingQueued = queueJobsRef.current;
-        if (existingQueued.length > 0) {
-          await Promise.all(
-            existingQueued.map((job) => deleteSyncJob(shopId, job.id).catch(() => undefined))
-          );
-        }
-
-        setLocalError(null);
-        setLocalErrorResolution(null);
-        resetSyncFailures();
-
-        recordPerfMetric('sheets_sync', 'sync_tabs', stopSyncTimer(), {
-          tabCount: tabsToSync.length,
-          rowCount: totalRowsInSync,
-        });
-
-        await ensureIntegrationDoc(
-          shopId,
-          {
-            spreadsheetId: body.spreadsheetId || integrationRef.current?.spreadsheetId || '',
-            spreadsheetUrl: body.spreadsheetUrl || integrationRef.current?.spreadsheetUrl || '',
-            spreadsheetTitle: 'CareMart Shop Manager – Business Records',
-            connectionState: 'connected',
-            lastSyncAt: syncedAtIso,
-            lastSyncStatus: 'synced',
-            lastError: '',
-            syncedRecordCount: totalRowsInSync,
-          },
-          integrationLoadedRef.current ? { knownIntegration: integrationRef.current } : undefined
-        ).catch(() => undefined);
-      } catch (err) {
-        if (err instanceof SheetsOAuthError) {
-          recordSyncFailure();
-          if (options?.throwOnError) throw err;
-          return;
-        }
         const msg = err instanceof Error ? err.message : 'Google Sheets background sync failed.';
         const resolution = classifySheetsSyncError({
           message: msg,
@@ -897,12 +1880,18 @@ export function GoogleSheetsSyncProvider({
         if (!isAuthErr && nextRetryAt !== null) {
           const delayMs = Math.max(1500, nextRetryAt - Date.now());
           retryTimerRef.current = window.setTimeout(() => {
-            void executeSync(tabsToSync, { retryAttempt: attempt + 1 });
+            void executeSync(tabsToSync, {
+              retryAttempt: attempt + 1,
+              forceFullChunked: options?.forceFullChunked,
+            });
           }, delayMs);
         } else if (!isAuthErr && attempt < 3) {
           const delayMs = [5000, 15000, 45000][attempt] || 45000;
           retryTimerRef.current = window.setTimeout(() => {
-            void executeSync(tabsToSync, { retryAttempt: attempt + 1 });
+            void executeSync(tabsToSync, {
+              retryAttempt: attempt + 1,
+              forceFullChunked: options?.forceFullChunked,
+            });
           }, delayMs);
         }
 
@@ -912,6 +1901,7 @@ export function GoogleSheetsSyncProvider({
       } finally {
         syncInFlightRef.current = false;
         setIsSyncing(false);
+        setSyncProgress(null);
 
         // Drain any changes that accumulated while this sync was in flight
         if (
@@ -1000,6 +1990,7 @@ export function GoogleSheetsSyncProvider({
       await executeSync(ALL_SHEET_NAMES, {
         explicitToken: oauthToken || undefined,
         throwOnError: true,
+        forceFullChunked: true,
       });
     },
     [user, shopId, sessionRole, executeSync]
@@ -1080,9 +2071,19 @@ export function GoogleSheetsSyncProvider({
   );
 
   const syncNow = useCallback(
-    async (tabs?: SheetTabName[], explicitToken?: string) => {
-      const targetTabs = tabs && tabs.length > 0 ? tabs : ALL_SHEET_NAMES;
-      await executeSync(targetTabs, { explicitToken, throwOnError: true });
+    async (
+      tabs?: SheetTabName[],
+      explicitToken?: string,
+      options?: { fullResync?: boolean }
+    ) => {
+      const hasExplicitTabs = Boolean(tabs && tabs.length > 0);
+      const targetTabs = hasExplicitTabs ? tabs! : ALL_SHEET_NAMES;
+      const forceFullChunked = options?.fullResync ?? !hasExplicitTabs;
+      await executeSync(targetTabs, {
+        explicitToken,
+        throwOnError: true,
+        forceFullChunked,
+      });
     },
     [executeSync]
   );
@@ -1267,21 +2268,54 @@ export function GoogleSheetsSyncProvider({
     }
   }, [shopId, sessionRole]);
 
-  const exportWorkbook = useCallback(async () => {
-    let snapshot = latestDataRef.current;
-    if (shopId && stockAdjustmentsHasMoreRef.current) {
-      try {
-        const fullAdjustments = await fetchAllStockAdjustmentsForExport(shopId);
+  const exportWorkbook = useCallback(
+    async (options?: {
+      onProgress?: (progress: {
+        step: number;
+        totalSteps: number;
+        collection: string;
+        loaded: number;
+        total: number | null;
+      }) => void;
+    }) => {
+      let snapshot = latestDataRef.current;
+      if (shopId) {
+        const fullLedger = await fetchFullShopSnapshotPaginated(
+          shopId,
+          {
+            sales: snapshot.sales,
+            saleItems: snapshot.saleItems,
+            purchases: snapshot.purchases,
+            purchaseItems: snapshot.purchaseItems,
+            expenses: snapshot.expenses,
+            stockMovements: snapshot.stockMovements,
+            stockAdjustments: snapshot.stockAdjustments,
+          },
+          {
+            pageSize: EXPORT_PAGINATION_SIZE,
+            onProgress: options?.onProgress,
+          }
+        );
+        if (!fullLedger.allMatched) {
+          throw new Error(
+            'Export verification failed because some historical records were modified or unreachable while paginating. Please try again.'
+          );
+        }
         snapshot = {
           ...snapshot,
-          stockAdjustments: mergeByIdKeepingPrimary(snapshot.stockAdjustments, fullAdjustments),
+          sales: fullLedger.collections.sales,
+          saleItems: fullLedger.collections.saleItems,
+          purchases: fullLedger.collections.purchases,
+          purchaseItems: fullLedger.collections.purchaseItems,
+          expenses: fullLedger.collections.expenses,
+          stockMovements: fullLedger.collections.stockMovements,
+          stockAdjustments: fullLedger.collections.stockAdjustments,
         };
-      } catch {
-        // Fall back to loaded window if offline or unavailable
       }
-    }
-    return exportAllTabsWorkbook(snapshot);
-  }, [shopId]);
+      return exportAllTabsWorkbook(snapshot);
+    },
+    [shopId]
+  );
 
   // Automatic initial spreadsheet creation & sync right after Owner signs in (Service Account or OAuth)
   useEffect(() => {
@@ -1316,6 +2350,7 @@ export function GoogleSheetsSyncProvider({
       initialEnsureTriggeredRef.current = runKey;
       void executeSync(ALL_SHEET_NAMES, {
         explicitToken: googleSheetsAccessToken || undefined,
+        forceFullChunked: true,
       });
       return;
     }
@@ -1380,22 +2415,25 @@ export function GoogleSheetsSyncProvider({
     executeSync,
   ]);
 
-  // Real-time background change detection across all Firebase collections (off main interaction frame)
+  // Real-time background change detection across hot-window Firebase collections only
+  // (historical lazy-loading & pagination < hotWindowCutoffIso never trigger false-dirty syncs)
   useEffect(() => {
     if (sessionRole !== 'owner' || !user || !shopId || !shopReady || shopData.loading) {
       return;
     }
 
     const detectTimer = window.setTimeout(() => {
-      const currentData = latestDataRef.current;
+      const hotCutoffIso = hotWindowCutoffIsoRef.current;
+      const hotData = filterSnapshotForHotSignatures(latestDataRef.current, hotCutoffIso);
+      const prevHotData = prevSigDataRef.current;
       const nextSigs = computeSignaturesIncremental(
-        currentData,
-        prevSigDataRef.current,
+        hotData,
+        prevHotData,
         prevSigRef.current
       );
-      prevSigDataRef.current = currentData;
+      prevSigDataRef.current = hotData;
 
-      if (!prevSigRef.current) {
+      if (!prevSigRef.current || !prevHotData) {
         prevSigRef.current = nextSigs;
         return;
       }
@@ -1404,6 +2442,19 @@ export function GoogleSheetsSyncProvider({
       prevSigRef.current = nextSigs;
 
       if (dirtyTabs.length === 0) return;
+
+      const hotDelta = detectHotWindowDelta(prevHotData, hotData, hotCutoffIso);
+      const hasAnyHotDelta =
+        hotDelta.affectedDates.length > 0 ||
+        Object.keys(hotDelta.entityIdsByType).length > 0 ||
+        Object.keys(hotDelta.deletedIds).length > 0;
+      if (hasAnyHotDelta) {
+        pendingAutoDeltaRef.current = mergeDeltaTrackers(
+          pendingAutoDeltaRef.current,
+          hotDelta
+        );
+      }
+
       if (integration?.autoSyncEnabled === false) return;
 
       dirtyTabs.forEach((t) => dirtyTabsRef.current.add(t));
@@ -1429,6 +2480,7 @@ export function GoogleSheetsSyncProvider({
     shopId,
     shopReady,
     shopData.loading,
+    shopData.hotWindowCutoffIso,
     shopData.products,
     shopData.sales,
     shopData.saleItems,
@@ -1520,6 +2572,7 @@ export function GoogleSheetsSyncProvider({
       serviceAccountStatus: capabilities.serviceAccountStatus,
       serviceAccountDiagnostic: capabilities.serviceAccountDiagnostic,
       isSyncing,
+      syncProgress,
       pendingCount,
       completedCount,
       failedCount,
@@ -1552,6 +2605,7 @@ export function GoogleSheetsSyncProvider({
       capabilities.serviceAccountStatus,
       capabilities.serviceAccountDiagnostic,
       isSyncing,
+      syncProgress,
       pendingCount,
       completedCount,
       failedCount,

@@ -7,6 +7,8 @@ import {
   SHEET_TABS,
   type ColumnFormatType,
   type SheetCellValue,
+  type SheetDeletedIdsMap,
+  type SheetsSyncExecutionMode,
   type SheetSyncPayload,
   type SheetTabDefinition,
   type SheetTabName,
@@ -513,69 +515,125 @@ function sanitizeRow(row: SheetCellValue[], width: number): SheetCellValue[] {
   return out;
 }
 
+interface SheetsFetchRetryOptions {
+  maxRetries?: number;
+  baseDelayMs?: number;
+}
+
+function isRetryableHttpStatus(status: number): boolean {
+  return status === 429 || (status >= 500 && status < 600);
+}
+
+export function computeSheetsRetryDelayMs(
+  attempt: number,
+  retryAfterHeader: string | null,
+  baseDelayMs = 800
+): number {
+  if (retryAfterHeader) {
+    const numericSec = Number(retryAfterHeader.trim());
+    if (Number.isFinite(numericSec) && numericSec > 0) {
+      return Math.min(15_000, Math.max(100, Math.round(numericSec * 1000)));
+    }
+  }
+  const exp = baseDelayMs * 2 ** attempt;
+  const jitter = Math.floor(Math.random() * Math.max(10, Math.round(baseDelayMs * 0.25)));
+  return Math.min(15_000, exp + jitter);
+}
+
+function sleepMs(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
 async function sheetsFetch<T>(
   url: string,
   accessToken: string,
-  init?: RequestInit
+  init?: RequestInit,
+  retryOpts?: SheetsFetchRetryOptions
 ): Promise<T> {
-  const res = await fetch(url, {
-    ...init,
-    headers: {
-      Authorization: `Bearer ${accessToken}`,
-      'Content-Type': 'application/json',
-      ...(init?.headers || {}),
-    },
-  });
+  const maxRetries = Math.max(0, retryOpts?.maxRetries ?? 3);
+  const baseDelayMs = retryOpts?.baseDelayMs ?? (process.env.VITEST ? 15 : 800);
 
-  if (res.ok) {
-    return (await res.json()) as T;
-  }
-
-  let errorMessage = `Google Sheets API error (${res.status})`;
-  try {
-    const errBody = (await res.json()) as {
-      error?: { message?: string; status?: string };
-    };
-    if (errBody?.error?.message) {
-      errorMessage = errBody.error.message;
+  for (let attempt = 0; attempt <= maxRetries; attempt += 1) {
+    let res: Response;
+    try {
+      res = await fetch(url, {
+        ...init,
+        headers: {
+          Authorization: `Bearer ${accessToken}`,
+          'Content-Type': 'application/json',
+          ...(init?.headers || {}),
+        },
+      });
+    } catch (err) {
+      if (attempt < maxRetries) {
+        await sleepMs(computeSheetsRetryDelayMs(attempt, null, baseDelayMs));
+        continue;
+      }
+      throw new GoogleSheetsApiError(
+        err instanceof Error ? err.message : 'Network error calling Google Sheets API.',
+        503,
+        'GOOGLE_API_ERROR'
+      );
     }
-  } catch {
-    const text = await res.text().catch(() => '');
-    if (text) errorMessage = text.slice(0, 300);
+
+    if (res.ok) {
+      return (await res.json()) as T;
+    }
+
+    if (isRetryableHttpStatus(res.status) && attempt < maxRetries) {
+      const retryAfter = typeof res.headers?.get === 'function' ? res.headers.get('retry-after') : null;
+      await sleepMs(computeSheetsRetryDelayMs(attempt, retryAfter, baseDelayMs));
+      continue;
+    }
+
+    let errorMessage = `Google Sheets API error (${res.status})`;
+    try {
+      const errBody = (await res.json()) as {
+        error?: { message?: string; status?: string };
+      };
+      if (errBody?.error?.message) {
+        errorMessage = errBody.error.message;
+      }
+    } catch {
+      const text = await res.text().catch(() => '');
+      if (text) errorMessage = text.slice(0, 300);
+    }
+
+    if (res.status === 401) {
+      throw new GoogleSheetsApiError(
+        'Google Sheets authorization expired. Click "Authorize Google Sheets" in Settings to reconnect.',
+        401,
+        'GOOGLE_TOKEN_EXPIRED'
+      );
+    }
+    if (res.status === 403) {
+      throw new GoogleSheetsApiError(
+        errorMessage.includes('insufficient') || errorMessage.includes('scope')
+          ? 'Missing Google Sheets permission. Re-authorize Google Sheets access in Settings.'
+          : errorMessage,
+        403,
+        'GOOGLE_PERMISSION_DENIED'
+      );
+    }
+    if (res.status === 404) {
+      throw new GoogleSheetsApiError(
+        'Connected Google Spreadsheet was not found or was moved to trash.',
+        404,
+        'GOOGLE_NOT_FOUND'
+      );
+    }
+    if (res.status === 429) {
+      throw new GoogleSheetsApiError(
+        'Google Sheets API rate limit reached. Pending records will automatically retry shortly.',
+        429,
+        'GOOGLE_RATE_LIMIT'
+      );
+    }
+
+    throw new GoogleSheetsApiError(errorMessage, res.status, 'GOOGLE_API_ERROR');
   }
 
-  if (res.status === 401) {
-    throw new GoogleSheetsApiError(
-      'Google Sheets authorization expired. Click "Authorize Google Sheets" in Settings to reconnect.',
-      401,
-      'GOOGLE_TOKEN_EXPIRED'
-    );
-  }
-  if (res.status === 403) {
-    throw new GoogleSheetsApiError(
-      errorMessage.includes('insufficient') || errorMessage.includes('scope')
-        ? 'Missing Google Sheets permission. Re-authorize Google Sheets access in Settings.'
-        : errorMessage,
-      403,
-      'GOOGLE_PERMISSION_DENIED'
-    );
-  }
-  if (res.status === 404) {
-    throw new GoogleSheetsApiError(
-      'Connected Google Spreadsheet was not found or was moved to trash.',
-      404,
-      'GOOGLE_NOT_FOUND'
-    );
-  }
-  if (res.status === 429) {
-    throw new GoogleSheetsApiError(
-      'Google Sheets API rate limit reached. Pending records will automatically retry shortly.',
-      429,
-      'GOOGLE_RATE_LIMIT'
-    );
-  }
-
-  throw new GoogleSheetsApiError(errorMessage, res.status, 'GOOGLE_API_ERROR');
+  throw new GoogleSheetsApiError('Google Sheets API request failed.', 503, 'GOOGLE_API_ERROR');
 }
 
 function buildNumberFormatRequest(
@@ -707,12 +765,14 @@ export interface EnsureSpreadsheetResult {
   spreadsheetTitle: string;
   created: boolean;
   addedTabs: string[];
+  sheetIdsByTitle?: Record<string, number>;
 }
 
 export async function ensureBusinessSpreadsheet(
   accessToken: string,
   existingSpreadsheetId?: string,
-  requireExisting = false
+  requireExisting = false,
+  retryOpts?: SheetsFetchRetryOptions
 ): Promise<EnsureSpreadsheetResult> {
   const trimmedId =
     parseSpreadsheetId(existingSpreadsheetId) ||
@@ -724,13 +784,19 @@ export async function ensureBusinessSpreadsheet(
         `${SHEETS_API_BASE}/${encodeURIComponent(
           trimmedId
         )}?fields=spreadsheetId,spreadsheetUrl,properties.title,sheets(properties(sheetId,title,index,gridProperties))`,
-        accessToken
+        accessToken,
+        undefined,
+        retryOpts
       );
 
       const existingMap = new Map<string, SheetPropertiesMeta>();
+      const sheetIdsByTitle: Record<string, number> = {};
       for (const s of meta.sheets || []) {
         if (s.properties?.title) {
           existingMap.set(s.properties.title, s.properties);
+          if (typeof s.properties.sheetId === 'number') {
+            sheetIdsByTitle[s.properties.title] = s.properties.sheetId;
+          }
         }
       }
 
@@ -766,6 +832,9 @@ export async function ensureBusinessSpreadsheet(
           const tab = missingTabs[idx];
           if (props && tab) {
             addedTabs.push(tab.name);
+            if (typeof props.sheetId === 'number') {
+              sheetIdsByTitle[tab.name] = props.sheetId;
+            }
             headerUpdates.push({
               range: `${escapeSheetTitleForA1(tab.name)}!A1:${columnIndexToA1Letter(
                 tab.headers.length - 1
@@ -847,6 +916,7 @@ export async function ensureBusinessSpreadsheet(
         spreadsheetTitle: meta.properties?.title || CARE_MART_SPREADSHEET_TITLE,
         created: false,
         addedTabs,
+        sheetIdsByTitle,
       };
     } catch (err) {
       if (requireExisting && err instanceof GoogleSheetsApiError && err.code === 'GOOGLE_NOT_FOUND') {
@@ -926,6 +996,13 @@ export async function ensureBusinessSpreadsheet(
     );
   }
 
+  const createdSheetIdsByTitle: Record<string, number> = {};
+  for (const s of created.sheets || []) {
+    if (s.properties?.title && typeof s.properties.sheetId === 'number') {
+      createdSheetIdsByTitle[s.properties.title] = s.properties.sheetId;
+    }
+  }
+
   return {
     spreadsheetId: created.spreadsheetId,
     spreadsheetUrl:
@@ -933,7 +1010,17 @@ export async function ensureBusinessSpreadsheet(
     spreadsheetTitle: created.properties?.title || CARE_MART_SPREADSHEET_TITLE,
     created: true,
     addedTabs: SHEET_TABS.map((t) => t.name),
+    sheetIdsByTitle: createdSheetIdsByTitle,
   };
+}
+
+export interface SyncSpreadsheetOptions {
+  syncMode?: SheetsSyncExecutionMode;
+  chunkIndex?: number;
+  totalChunks?: number;
+  partialTabs?: SheetTabName[];
+  deletedIds?: SheetDeletedIdsMap;
+  retryDelayBaseMs?: number;
 }
 
 export interface SyncSpreadsheetResult {
@@ -942,6 +1029,8 @@ export interface SyncSpreadsheetResult {
   syncedTabs: SheetTabName[];
   updatedRowCount: number;
   appendedRowCount: number;
+  deletedRowCount?: number;
+  syncMode?: SheetsSyncExecutionMode;
 }
 
 const spreadsheetLocks = new Map<string, Promise<unknown>>();
@@ -961,17 +1050,57 @@ async function withSpreadsheetLock<T>(key: string, fn: () => Promise<T>): Promis
   }
 }
 
+function getSummaryRowKey(tabName: SheetTabName, row: SheetCellValue[]): string {
+  if (tabName === 'Daily Summary') {
+    return String(row[0] ?? '').trim();
+  }
+  if (tabName === 'Monthly Summary') {
+    const month = String(row[0] ?? '').trim();
+    const year = String(row[1] ?? '').trim();
+    return month && year ? `${month}|${year}` : '';
+  }
+  if (tabName === 'Staff Performance') {
+    const staffId = String(row[0] ?? '').trim();
+    const date = String(row[2] ?? '').trim();
+    return staffId && date ? `${staffId}|${date}` : '';
+  }
+  return String(row[0] ?? '').trim();
+}
+
 export async function syncSpreadsheetTabs(
   accessToken: string,
   requestedSpreadsheetId: string | undefined,
-  payload: SheetSyncPayload
+  payload: SheetSyncPayload,
+  options?: SyncSpreadsheetOptions
 ): Promise<SyncSpreadsheetResult> {
-  const ensured = await ensureBusinessSpreadsheet(accessToken, requestedSpreadsheetId);
+  const retryOpts: SheetsFetchRetryOptions | undefined =
+    options?.retryDelayBaseMs !== undefined
+      ? { baseDelayMs: options.retryDelayBaseMs }
+      : undefined;
+
+  const ensured = await ensureBusinessSpreadsheet(
+    accessToken,
+    requestedSpreadsheetId,
+    false,
+    retryOpts
+  );
   const spreadsheetId = ensured.spreadsheetId;
 
   return withSpreadsheetLock(spreadsheetId, async () => {
-    const targetTabs = (Object.keys(payload) as SheetTabName[]).filter(
-      (tabName) => Boolean(SHEET_TAB_MAP[tabName]) && Array.isArray(payload[tabName])
+    const syncMode: SheetsSyncExecutionMode =
+      options?.syncMode === 'delta' ? 'delta' : 'full_chunked';
+    const partialTabSet = new Set<SheetTabName>(options?.partialTabs || []);
+    const deletedIds: SheetDeletedIdsMap = options?.deletedIds || {};
+
+    const rawTabs = new Set<SheetTabName>([
+      ...(Object.keys(payload) as SheetTabName[]),
+      ...(Object.keys(deletedIds) as SheetTabName[]),
+    ]);
+    const targetTabs = Array.from(rawTabs).filter(
+      (tabName) =>
+        Boolean(SHEET_TAB_MAP[tabName]) &&
+        (Array.isArray(payload[tabName]) ||
+          (Array.isArray(deletedIds[tabName]) && (deletedIds[tabName]?.length ?? 0) > 0))
     );
 
     if (targetTabs.length === 0) {
@@ -981,12 +1110,15 @@ export async function syncSpreadsheetTabs(
         syncedTabs: [],
         updatedRowCount: 0,
         appendedRowCount: 0,
+        deletedRowCount: 0,
+        syncMode,
       };
     }
 
-    // Ensure headers row 1 exist and inspect current ID column / row counts in one batchGet
     const upsertTabs = targetTabs.filter((t) => SHEET_TAB_MAP[t].syncMode === 'upsert_by_id');
-    const summaryTabs = targetTabs.filter((t) => SHEET_TAB_MAP[t].syncMode === 'replace_sorted_summary');
+    const summaryTabs = targetTabs.filter(
+      (t) => SHEET_TAB_MAP[t].syncMode === 'replace_sorted_summary'
+    );
 
     const rangesToRead: string[] = [];
     for (const tabName of upsertTabs) {
@@ -999,7 +1131,13 @@ export async function syncSpreadsheetTabs(
       }
     }
     for (const tabName of summaryTabs) {
-      rangesToRead.push(`${escapeSheetTitleForA1(tabName)}!A1:A`);
+      const tab = SHEET_TAB_MAP[tabName];
+      if (syncMode === 'delta' || partialTabSet.has(tabName)) {
+        const endCol = columnIndexToA1Letter(tab.headers.length - 1);
+        rangesToRead.push(`${escapeSheetTitleForA1(tabName)}!A1:${endCol}`);
+      } else {
+        rangesToRead.push(`${escapeSheetTitleForA1(tabName)}!A1:A`);
+      }
     }
 
     const batchGetQuery = rangesToRead
@@ -1010,7 +1148,9 @@ export async function syncSpreadsheetTabs(
       valueRanges?: Array<{ range?: string; values?: SheetCellValue[][] }>;
     }>(
       `${SHEETS_API_BASE}/${encodeURIComponent(spreadsheetId)}/values:batchGet?${batchGetQuery}`,
-      accessToken
+      accessToken,
+      undefined,
+      retryOpts
     );
 
     const valueRanges = batchGetRes.valueRanges || [];
@@ -1018,9 +1158,11 @@ export async function syncSpreadsheetTabs(
 
     const batchDataUpdates: Array<{ range: string; values: SheetCellValue[][] }> = [];
     const rangesToClear: string[] = [];
+    const rowsToDeleteByTab = new Map<SheetTabName, number[]>();
 
     let updatedRowCount = 0;
     let appendedRowCount = 0;
+    let deletedRowCount = 0;
 
     // 1. Handle upsert_by_id tabs (never duplicate existing document IDs)
     for (const tabName of upsertTabs) {
@@ -1043,6 +1185,10 @@ export async function syncSpreadsheetTabs(
         });
       }
 
+      const deletedIdSet = new Set(
+        (deletedIds[tabName] || []).map((id) => String(id || '').trim()).filter(Boolean)
+      );
+
       // Build existing ID -> 1-based sheet row number map
       const existingIdToRowNum = new Map<string, number>();
       for (let r = 1; r < existingGrid.length; r += 1) {
@@ -1060,6 +1206,7 @@ export async function syncSpreadsheetTabs(
         const cleanRow = sanitizeRow(rawRow, tab.headers.length);
         const recordId = String(cleanRow[tab.idColumnIndex] ?? '').trim();
         if (!recordId) continue;
+        if (deletedIdSet.has(recordId)) continue;
         if (seenIncomingIds.has(recordId)) continue;
 
         seenIncomingIds.add(recordId);
@@ -1077,11 +1224,33 @@ export async function syncSpreadsheetTabs(
         }
       }
 
-    // Preserve deleted entries in Categories & Brands by marking Status = 'Deleted'
-    if (tab.deletedStatusColumnIndex !== undefined) {
-      const statusColLetter = columnIndexToA1Letter(tab.deletedStatusColumnIndex);
-      for (const [existingId, rowNum] of existingIdToRowNum.entries()) {
-        if (!seenIncomingIds.has(existingId)) {
+      // Preserve deleted entries with explicit Status column ('Deleted')
+      if (tab.deletedStatusColumnIndex !== undefined) {
+        const statusColLetter = columnIndexToA1Letter(tab.deletedStatusColumnIndex);
+        const idsToMarkDeleted = new Set<string>();
+
+        for (const delId of deletedIdSet) {
+          if (existingIdToRowNum.has(delId)) {
+            idsToMarkDeleted.add(delId);
+          }
+        }
+
+        // Only sweep omitted entries during a non-partial full resync on Categories & Brands
+        if (
+          syncMode === 'full_chunked' &&
+          !partialTabSet.has(tabName) &&
+          tabName === 'Categories & Brands'
+        ) {
+          for (const existingId of existingIdToRowNum.keys()) {
+            if (!seenIncomingIds.has(existingId)) {
+              idsToMarkDeleted.add(existingId);
+            }
+          }
+        }
+
+        for (const delId of idsToMarkDeleted) {
+          const rowNum = existingIdToRowNum.get(delId);
+          if (!rowNum) continue;
           const currentStatus = String(
             existingGrid[rowNum - 1]?.[tab.deletedStatusColumnIndex] ?? ''
           ).trim();
@@ -1090,80 +1259,202 @@ export async function syncSpreadsheetTabs(
               range: `${escapeSheetTitleForA1(tabName)}!${statusColLetter}${rowNum}`,
               values: [['Deleted']],
             });
-            updatedRowCount += 1;
+            deletedRowCount += 1;
           }
+        }
+      } else if (deletedIdSet.size > 0) {
+        const rowNumsToRemove: number[] = [];
+        for (const delId of deletedIdSet) {
+          const rowNum = existingIdToRowNum.get(delId);
+          if (rowNum && rowNum >= 2) {
+            rowNumsToRemove.push(rowNum);
+          }
+        }
+        if (rowNumsToRemove.length > 0) {
+          rowsToDeleteByTab.set(tabName, rowNumsToRemove);
+          deletedRowCount += rowNumsToRemove.length;
+        }
+      }
+
+      if (rowsToAppend.length > 0) {
+        const nextStartRow = Math.max(2, existingGrid.length + 1);
+        const nextEndRow = nextStartRow + rowsToAppend.length - 1;
+        batchDataUpdates.push({
+          range: `${escapeSheetTitleForA1(tabName)}!A${nextStartRow}:${endColLetter}${nextEndRow}`,
+          values: rowsToAppend,
+        });
+      }
+    }
+
+    // 2. Handle summary tabs (Daily Summary, Monthly Summary, Staff Performance)
+    for (const tabName of summaryTabs) {
+      const tab = SHEET_TAB_MAP[tabName];
+      const existingGrid = valueRanges[rangeCursor]?.values || [];
+      rangeCursor += 1;
+
+      const endColLetter = columnIndexToA1Letter(tab.headers.length - 1);
+      const incomingRows = (payload[tabName] || []).map((r) => sanitizeRow(r, tab.headers.length));
+
+      if (syncMode === 'delta' || partialTabSet.has(tabName)) {
+        // Group 2 guard: NEVER call batchClear on delta or partial summary updates!
+        const firstRow = existingGrid[0] || [];
+        const headerMatches =
+          firstRow.length >= tab.headers.length &&
+          tab.headers.every((h, idx) => String(firstRow[idx] ?? '').trim() === h);
+
+        if (!headerMatches) {
+          batchDataUpdates.push({
+            range: `${escapeSheetTitleForA1(tabName)}!A1:${endColLetter}1`,
+            values: [[...tab.headers]],
+          });
+        }
+
+        const existingKeyToRowNum = new Map<string, number>();
+        for (let r = 1; r < existingGrid.length; r += 1) {
+          const key = getSummaryRowKey(tabName, existingGrid[r] || []);
+          if (key && !existingKeyToRowNum.has(key)) {
+            existingKeyToRowNum.set(key, r + 1);
+          }
+        }
+
+        const seenKeys = new Set<string>();
+        const rowsToAppend: SheetCellValue[][] = [];
+
+        for (const cleanRow of incomingRows) {
+          const key = getSummaryRowKey(tabName, cleanRow);
+          if (!key || seenKeys.has(key)) continue;
+          seenKeys.add(key);
+
+          const existingRowNum = existingKeyToRowNum.get(key);
+          if (existingRowNum) {
+            batchDataUpdates.push({
+              range: `${escapeSheetTitleForA1(tabName)}!A${existingRowNum}:${endColLetter}${existingRowNum}`,
+              values: [cleanRow],
+            });
+            updatedRowCount += 1;
+          } else {
+            rowsToAppend.push(cleanRow);
+            appendedRowCount += 1;
+          }
+        }
+
+        if (rowsToAppend.length > 0) {
+          const nextStartRow = Math.max(2, existingGrid.length + 1);
+          const nextEndRow = nextStartRow + rowsToAppend.length - 1;
+          batchDataUpdates.push({
+            range: `${escapeSheetTitleForA1(tabName)}!A${nextStartRow}:${endColLetter}${nextEndRow}`,
+            values: rowsToAppend,
+          });
+        }
+      } else {
+        batchDataUpdates.push({
+          range: `${escapeSheetTitleForA1(tabName)}!A1:${endColLetter}1`,
+          values: [[...tab.headers]],
+        });
+
+        if (incomingRows.length > 0) {
+          batchDataUpdates.push({
+            range: `${escapeSheetTitleForA1(tabName)}!A2:${endColLetter}${incomingRows.length + 1}`,
+            values: incomingRows,
+          });
+          updatedRowCount += incomingRows.length;
+        }
+
+        // Clear any stale excess rows ONLY in complete full_chunked replacement
+        const previousDataRows = Math.max(0, existingGrid.length - 1);
+        if (previousDataRows > incomingRows.length) {
+          const clearStart = incomingRows.length + 2;
+          const clearEnd = existingGrid.length + 1;
+          rangesToClear.push(`${escapeSheetTitleForA1(tabName)}!A${clearStart}:${endColLetter}${clearEnd}`);
         }
       }
     }
 
-    if (rowsToAppend.length > 0) {
-      const nextStartRow = Math.max(2, existingGrid.length + 1);
-      const nextEndRow = nextStartRow + rowsToAppend.length - 1;
-      batchDataUpdates.push({
-        range: `${escapeSheetTitleForA1(tabName)}!A${nextStartRow}:${endColLetter}${nextEndRow}`,
-        values: rowsToAppend,
-      });
-    }
-  }
-
-  // 2. Handle replace_sorted_summary tabs (Daily Summary, Monthly Summary, Staff Performance)
-  for (const tabName of summaryTabs) {
-    const tab = SHEET_TAB_MAP[tabName];
-    const existingGrid = valueRanges[rangeCursor]?.values || [];
-    rangeCursor += 1;
-
-    const endColLetter = columnIndexToA1Letter(tab.headers.length - 1);
-    const incomingRows = (payload[tabName] || []).map((r) => sanitizeRow(r, tab.headers.length));
-
-    batchDataUpdates.push({
-      range: `${escapeSheetTitleForA1(tabName)}!A1:${endColLetter}1`,
-      values: [[...tab.headers]],
-    });
-
-    if (incomingRows.length > 0) {
-      batchDataUpdates.push({
-        range: `${escapeSheetTitleForA1(tabName)}!A2:${endColLetter}${incomingRows.length + 1}`,
-        values: incomingRows,
-      });
-      updatedRowCount += incomingRows.length;
+    if (rangesToClear.length > 0) {
+      await sheetsFetch(
+        `${SHEETS_API_BASE}/${encodeURIComponent(spreadsheetId)}/values:batchClear`,
+        accessToken,
+        {
+          method: 'POST',
+          body: JSON.stringify({ ranges: rangesToClear }),
+        },
+        retryOpts
+      );
     }
 
-    // Clear any stale excess rows below the updated summary rows
-    const previousDataRows = Math.max(0, existingGrid.length - 1);
-    if (previousDataRows > incomingRows.length) {
-      const clearStart = incomingRows.length + 2;
-      const clearEnd = existingGrid.length + 1;
-      rangesToClear.push(`${escapeSheetTitleForA1(tabName)}!A${clearStart}:${endColLetter}${clearEnd}`);
+    // Send batch updates in chunks of 400 ranges to remain well under request size limits
+    const CHUNK_SIZE = 400;
+    for (let i = 0; i < batchDataUpdates.length; i += CHUNK_SIZE) {
+      const chunk = batchDataUpdates.slice(i, i + CHUNK_SIZE);
+      await sheetsFetch(
+        `${SHEETS_API_BASE}/${encodeURIComponent(spreadsheetId)}/values:batchUpdate`,
+        accessToken,
+        {
+          method: 'POST',
+          body: JSON.stringify({
+            valueInputOption: 'USER_ENTERED',
+            data: chunk,
+          }),
+        },
+        retryOpts
+      );
     }
-  }
 
-  if (rangesToClear.length > 0) {
-    await sheetsFetch(
-      `${SHEETS_API_BASE}/${encodeURIComponent(spreadsheetId)}/values:batchClear`,
-      accessToken,
-      {
-        method: 'POST',
-        body: JSON.stringify({ ranges: rangesToClear }),
+    // Remove deleted rows from tabs without a Status column (descending row order so indices never shift)
+    if (rowsToDeleteByTab.size > 0) {
+      let sheetIds = ensured.sheetIdsByTitle || {};
+      const missingSheetId = Array.from(rowsToDeleteByTab.keys()).some(
+        (t) => typeof sheetIds[t] !== 'number'
+      );
+      if (missingSheetId) {
+        const meta = await sheetsFetch<SpreadsheetMetaResponse>(
+          `${SHEETS_API_BASE}/${encodeURIComponent(
+            spreadsheetId
+          )}?fields=sheets(properties(sheetId,title))`,
+          accessToken,
+          undefined,
+          retryOpts
+        );
+        const resolved: Record<string, number> = { ...sheetIds };
+        for (const s of meta.sheets || []) {
+          if (s.properties?.title && typeof s.properties.sheetId === 'number') {
+            resolved[s.properties.title] = s.properties.sheetId;
+          }
+        }
+        sheetIds = resolved;
       }
-    );
-  }
 
-  // Send batch updates in chunks of 400 ranges to remain well under request size limits
-  const CHUNK_SIZE = 400;
-  for (let i = 0; i < batchDataUpdates.length; i += CHUNK_SIZE) {
-    const chunk = batchDataUpdates.slice(i, i + CHUNK_SIZE);
-    await sheetsFetch(
-      `${SHEETS_API_BASE}/${encodeURIComponent(spreadsheetId)}/values:batchUpdate`,
-      accessToken,
-      {
-        method: 'POST',
-        body: JSON.stringify({
-          valueInputOption: 'USER_ENTERED',
-          data: chunk,
-        }),
+      const deleteRequests: Array<Record<string, unknown>> = [];
+      for (const [tabName, rowNums] of rowsToDeleteByTab.entries()) {
+        const sheetId = sheetIds[tabName];
+        if (typeof sheetId !== 'number') continue;
+        const sortedDesc = Array.from(new Set(rowNums)).sort((a, b) => b - a);
+        for (const rowNum of sortedDesc) {
+          deleteRequests.push({
+            deleteDimension: {
+              range: {
+                sheetId,
+                dimension: 'ROWS',
+                startIndex: rowNum - 1,
+                endIndex: rowNum,
+              },
+            },
+          });
+        }
       }
-    );
-  }
+
+      if (deleteRequests.length > 0) {
+        await sheetsFetch(
+          `${SHEETS_API_BASE}/${encodeURIComponent(spreadsheetId)}:batchUpdate`,
+          accessToken,
+          {
+            method: 'POST',
+            body: JSON.stringify({ requests: deleteRequests }),
+          },
+          retryOpts
+        );
+      }
+    }
 
     return {
       spreadsheetId,
@@ -1171,6 +1462,8 @@ export async function syncSpreadsheetTabs(
       syncedTabs: targetTabs,
       updatedRowCount,
       appendedRowCount,
+      deletedRowCount,
+      syncMode,
     };
   });
 }

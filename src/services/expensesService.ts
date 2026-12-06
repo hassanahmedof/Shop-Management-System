@@ -104,6 +104,7 @@ export async function createExpense(
       action: 'CREATE_EXPENSE',
       summary: clip(`Expense "${expenseTitle}"`, 180),
       targetSheets: ['Expenses', 'Daily Summary', 'Monthly Summary'],
+      affectedDates: [input.expenseDate],
     });
 
     return ref.id;
@@ -115,49 +116,54 @@ export async function createExpense(
 export async function updateExpense(
   uid: string,
   expenseId: string,
-  input: {
-    title: string;
-    categoryId: string;
-    categoryName: string;
-    amount: number;
-    expenseDate: string;
-    paymentMethod: PaymentMethod;
-    notes: string;
-  }
-): Promise<void> {
-  if (input.amount <= 0) throw new Error('Expense amount must be greater than zero.');
-  const ref = shopDoc(uid, 'expenses', expenseId);
-  try {
-    const batch = writeBatch(db);
-    batch.update(ref, {
-      title: clip(input.title, 150),
-      categoryId: clip(input.categoryId, 128),
-      categoryName: clip(input.categoryName, 100),
-      amount: roundMoney(input.amount),
-      expenseDate: input.expenseDate,
-      paymentMethod: input.paymentMethod,
-      notes: clip(input.notes, 500),
-      updatedAt: serverTimestamp(),
-    });
-    const logRef = doc(shopCol(uid, 'auditLogs'));
-    batch.set(logRef, {
-      ownerUid: uid,
-      action: 'UPDATE_EXPENSE',
-      entityType: 'expense',
-      entityId: expenseId,
-      summary: clip(`Updated expense "${input.title}": PKR ${input.amount}`, 400),
-      createdAt: serverTimestamp(),
-    });
-    await batch.commit();
-    enqueueSheetsBackgroundTask({
-      dedupeId: `${expenseId}:update:${Date.now()}`,
-      shopId: uid,
-      entityType: 'expense',
-      entityId: expenseId,
-      action: 'UPDATE_EXPENSE',
-      summary: clip(`Updated expense "${input.title}"`, 180),
-      targetSheets: ['Expenses', 'Daily Summary', 'Monthly Summary'],
-    });
+    input: {
+      title: string;
+      categoryId: string;
+      categoryName: string;
+      amount: number;
+      expenseDate: string;
+      paymentMethod: PaymentMethod;
+      notes: string;
+    },
+    options?: { previousExpenseDate?: string }
+  ): Promise<void> {
+    if (input.amount <= 0) throw new Error('Expense amount must be greater than zero.');
+    const ref = shopDoc(uid, 'expenses', expenseId);
+    try {
+      const batch = writeBatch(db);
+      batch.update(ref, {
+        title: clip(input.title, 150),
+        categoryId: clip(input.categoryId, 128),
+        categoryName: clip(input.categoryName, 100),
+        amount: roundMoney(input.amount),
+        expenseDate: input.expenseDate,
+        paymentMethod: input.paymentMethod,
+        notes: clip(input.notes, 500),
+        updatedAt: serverTimestamp(),
+      });
+      const logRef = doc(shopCol(uid, 'auditLogs'));
+      batch.set(logRef, {
+        ownerUid: uid,
+        action: 'UPDATE_EXPENSE',
+        entityType: 'expense',
+        entityId: expenseId,
+        summary: clip(`Updated expense "${input.title}": PKR ${input.amount}`, 400),
+        createdAt: serverTimestamp(),
+      });
+      await batch.commit();
+      const affectedDates = Array.from(
+        new Set([input.expenseDate, ...(options?.previousExpenseDate ? [options.previousExpenseDate] : [])])
+      );
+      enqueueSheetsBackgroundTask({
+        dedupeId: `${expenseId}:update:${Date.now()}`,
+        shopId: uid,
+        entityType: 'expense',
+        entityId: expenseId,
+        action: 'UPDATE_EXPENSE',
+        summary: clip(`Updated expense "${input.title}"`, 180),
+        targetSheets: ['Expenses', 'Daily Summary', 'Monthly Summary'],
+        affectedDates,
+      });
   } catch (err) {
     handleFirestoreError(err, OperationType.UPDATE, `shops/${uid}/expenses/${expenseId}`);
   }
@@ -186,6 +192,8 @@ export async function deleteExpense(uid: string, expense: Expense): Promise<void
       action: 'DELETE_EXPENSE',
       summary: clip(`Deleted expense "${expense.title}"`, 180),
       targetSheets: ['Expenses', 'Daily Summary', 'Monthly Summary'],
+      affectedDates: [expense.expenseDate],
+      deletedIds: { Expenses: [expense.id] },
     });
   } catch (err) {
     handleFirestoreError(err, OperationType.DELETE, `shops/${uid}/expenses/${expense.id}`);

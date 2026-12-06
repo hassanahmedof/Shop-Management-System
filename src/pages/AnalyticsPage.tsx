@@ -1,5 +1,5 @@
 import { ArrowDownRight, ArrowUpRight, ChevronDown, Filter, Search, X } from 'lucide-react';
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import {
   Bar,
   BarChart,
@@ -17,13 +17,16 @@ import { CompactExpandableRow, CompactSection } from '../components/CompactSecti
 import { SearchableSelect, type SearchableSelectOption } from '../components/SearchableSelect';
 import { useAuth } from '../contexts/AuthContext';
 import { useShopData } from '../contexts/ShopDataContext';
+import { fetchYearTotalsUnfiltered } from '../services/ledgerQueryService';
 import { computeTopActivityValues } from '../services/recordSearchService';
 import type { PaymentMethod } from '../types/shop';
 import {
   buildProfitTrendSeries,
+  calcGrowthPct,
   computeMonthlyComparison,
   computeProductPerformance,
   computeYearlyComparison,
+  type PeriodComparison,
 } from '../utils/analytics';
 import {
   addDaysToIso,
@@ -32,6 +35,7 @@ import {
   formatPKR,
   getKarachiDateIso,
   getMonthKey,
+  getPreviousMonthKey,
   roundMoney,
 } from '../utils/formatters';
 import { formatStockBreakdown } from '../utils/packaging';
@@ -57,8 +61,12 @@ export function AnalyticsPage() {
     purchases,
     expenses,
     settings,
+    hotWindowCutoffIso,
+    ensureDateRangeLoaded,
+    rangeLoading,
   } = useShopData();
   const todayIso = getKarachiDateIso();
+  const [serverYearlyComp, setServerYearlyComp] = useState<PeriodComparison | null>(null);
 
   const [tab, setTab] = useState<'products' | 'comparison' | 'pnl'>('products');
   const [profitGranularity, setProfitGranularity] = useState<'daily' | 'monthly'>('daily');
@@ -241,15 +249,150 @@ export function AnalyticsPage() {
     }
   }, [insightView, perf]);
 
+  useEffect(() => {
+    if (tab === 'comparison') return;
+    if (!fromDate || !toDate) return;
+    const startMs = Date.parse(`${fromDate}T00:00:00Z`);
+    const endMs = Date.parse(`${toDate}T00:00:00Z`);
+    const spanDays =
+      Number.isFinite(startMs) && Number.isFinite(endMs)
+        ? Math.max(1, Math.round((endMs - startMs) / 86_400_000) + 1)
+        : 30;
+    const prevTo = addDaysToIso(fromDate, -1);
+    const prevFrom = addDaysToIso(prevTo, -(spanDays - 1));
+    const minStart = tab === 'products' && prevFrom < fromDate ? prevFrom : fromDate;
+    if (minStart < hotWindowCutoffIso) {
+      const cols: Array<'sales' | 'saleItems' | 'purchases' | 'expenses'> =
+        tab === 'pnl'
+          ? ['sales', 'saleItems', 'expenses']
+          : supplierId
+            ? ['sales', 'saleItems', 'purchases', 'expenses']
+            : ['sales', 'saleItems'];
+      void ensureDateRangeLoaded(minStart, toDate, cols);
+    }
+  }, [tab, fromDate, toDate, supplierId, hotWindowCutoffIso, ensureDateRangeLoaded]);
+
+  useEffect(() => {
+    if (tab !== 'comparison') return;
+    if (selectedMonth) {
+      const prevMonth = getPreviousMonthKey(selectedMonth);
+      const monthStart = `${prevMonth}-01`;
+      if (monthStart < hotWindowCutoffIso) {
+        void ensureDateRangeLoaded(monthStart, `${selectedMonth}-31`, [
+          'sales',
+          'purchases',
+          'expenses',
+        ]);
+      }
+    }
+  }, [tab, selectedMonth, hotWindowCutoffIso, ensureDateRangeLoaded]);
+
+  const isComparisonUnfiltered = !staffId && !paymentMethod && !supplierId;
+
+  useEffect(() => {
+    if (tab !== 'comparison' || !selectedYear || !activeShopId) {
+      setServerYearlyComp(null);
+      return;
+    }
+    const prevYear = String(Number(selectedYear) - 1);
+    const yearStart = `${prevYear}-01-01`;
+    if (yearStart >= hotWindowCutoffIso) {
+      setServerYearlyComp(null);
+      return;
+    }
+    if (!isComparisonUnfiltered) {
+      setServerYearlyComp(null);
+      void ensureDateRangeLoaded(yearStart, `${selectedYear}-12-31`, [
+        'sales',
+        'purchases',
+        'expenses',
+      ]);
+      return;
+    }
+
+    let cancelled = false;
+    void fetchYearTotalsUnfiltered(activeShopId, [prevYear, selectedYear])
+      .then((yearRows) => {
+        if (cancelled) return;
+        const byYear = new Map(yearRows.map((r) => [r.period, r]));
+        const cur = byYear.get(selectedYear) || {
+          period: selectedYear,
+          sales: 0,
+          cogs: 0,
+          grossProfit: 0,
+          expenses: 0,
+          netProfit: 0,
+          purchases: 0,
+          units: 0,
+        };
+        const prev = byYear.get(prevYear) || {
+          period: prevYear,
+          sales: 0,
+          cogs: 0,
+          grossProfit: 0,
+          expenses: 0,
+          netProfit: 0,
+          purchases: 0,
+          units: 0,
+        };
+        setServerYearlyComp({
+          currentLabel: selectedYear,
+          previousLabel: prevYear,
+          currentSales: cur.sales,
+          previousSales: prev.sales,
+          currentGrossProfit: cur.grossProfit,
+          previousGrossProfit: prev.grossProfit,
+          currentProfit: cur.netProfit,
+          previousProfit: prev.netProfit,
+          currentExpenses: cur.expenses,
+          previousExpenses: prev.expenses,
+          currentPurchases: cur.purchases,
+          previousPurchases: prev.purchases,
+          currentUnitsSold: cur.units,
+          previousUnitsSold: prev.units,
+          revenueGrowthPct: calcGrowthPct(cur.sales, prev.sales),
+          profitGrowthPct: calcGrowthPct(cur.netProfit, prev.netProfit),
+          expenseGrowthPct: calcGrowthPct(cur.expenses, prev.expenses),
+        });
+      })
+      .catch((err) => {
+        console.warn('Yearly server comparison failed, falling back to date range:', err);
+        if (!cancelled) {
+          setServerYearlyComp(null);
+          void ensureDateRangeLoaded(yearStart, `${selectedYear}-12-31`, [
+            'sales',
+            'purchases',
+            'expenses',
+          ]);
+        }
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [
+    tab,
+    selectedYear,
+    activeShopId,
+    isComparisonUnfiltered,
+    hotWindowCutoffIso,
+    ensureDateRangeLoaded,
+    sales.length,
+    purchases.length,
+    expenses.length,
+  ]);
+
   const monthlyComp = useMemo(
     () => computeMonthlyComparison(filteredSales, filteredPurchases, filteredExpenses, selectedMonth),
     [filteredSales, filteredPurchases, filteredExpenses, selectedMonth]
   );
 
-  const yearlyComp = useMemo(
+  const localYearlyComp = useMemo(
     () => computeYearlyComparison(filteredSales, filteredPurchases, filteredExpenses, selectedYear),
     [filteredSales, filteredPurchases, filteredExpenses, selectedYear]
   );
+
+  const yearlyComp = isComparisonUnfiltered && serverYearlyComp ? serverYearlyComp : localYearlyComp;
 
   const pnlBreakdown = useMemo(() => {
     const activeSales = filteredSales.filter(
@@ -407,6 +550,11 @@ export function AnalyticsPage() {
               aria-label="To date"
               className="w-full sm:w-auto px-2.5 py-1.5 min-h-[38px] sm:min-h-0 cm-input border rounded-lg font-mono-num focus:outline-none focus:border-[var(--cm-accent)]"
             />
+            {rangeLoading && (
+              <span className="text-[11px] font-medium text-[var(--cm-text-muted)]">
+                Loading history…
+              </span>
+            )}
             <div className="col-span-2 sm:col-span-1 flex items-center justify-between sm:justify-start gap-2">
               <button
                 type="button"

@@ -60,7 +60,6 @@ import {
   updateShopSettings,
 } from '../services/shopInitService';
 import {
-  fetchAllStockAdjustmentsForExport,
   fetchBackupsCount,
   fetchBackupsPage,
   mergeByIdKeepingPrimary,
@@ -75,6 +74,14 @@ import {
   formatNumber,
   getKarachiDateIso,
 } from '../utils/formatters';
+import { buildPaginatedManualBackupPayload } from '../utils/sheetsWorkbookExport';
+import {
+  getStorefrontCatalogEnabled,
+  loadCatalogProjectionRetries,
+  rebuildAllCatalogProjections,
+  setStorefrontCatalogEnabled,
+  type RebuildCatalogProgress,
+} from '../services/catalogProjectionService';
 
 export function SettingsPage() {
   const { user, shopId } = useAuth();
@@ -96,7 +103,6 @@ export function SettingsPage() {
     expenses,
     stockMovements,
     stockAdjustments,
-    stockAdjustmentsHasMore,
     auditLogs,
     backups,
     backupsHasMore,
@@ -215,7 +221,9 @@ export function SettingsPage() {
     message: string;
   } | null>(null);
   const [exportingBackup, setExportingBackup] = useState(false);
+  const [backupProgressText, setBackupProgressText] = useState<string | null>(null);
   const [exportingWorkbook, setExportingWorkbook] = useState(false);
+  const [workbookProgressText, setWorkbookProgressText] = useState<string | null>(null);
   const [togglingAutoSync, setTogglingAutoSync] = useState(false);
   const [addingCategory, setAddingCategory] = useState(false);
   const [deletingCategoryId, setDeletingCategoryId] = useState<string | null>(null);
@@ -242,6 +250,20 @@ export function SettingsPage() {
   const deletingSupplierIdRef = useRef<string | null>(null);
   const addingExpCategoryLockRef = useRef(false);
   const deletingExpCategoryIdRef = useRef<string | null>(null);
+  const [storefrontCatalogOptIn, setStorefrontCatalogOptIn] = useState<boolean>(() =>
+    getStorefrontCatalogEnabled(activeShopId)
+  );
+  const [rebuildingProjections, setRebuildingProjections] = useState(false);
+  const [rebuildProgress, setRebuildProgress] = useState<RebuildCatalogProgress | null>(null);
+  const [pendingProjectionRetries, setPendingProjectionRetries] = useState<number>(() =>
+    loadCatalogProjectionRetries(activeShopId).length
+  );
+  const rebuildingProjectionsLockRef = useRef(false);
+
+  useEffect(() => {
+    setStorefrontCatalogOptIn(getStorefrontCatalogEnabled(activeShopId));
+    setPendingProjectionRetries(loadCatalogProjectionRetries(activeShopId).length);
+  }, [activeShopId]);
 
   const loadDiscordCapabilities = async () => {
     if (!user || loadingDiscordCapsLockRef.current) return;
@@ -325,36 +347,33 @@ export function SettingsPage() {
     if (!activeShopId || exportingBackupLockRef.current) return;
     exportingBackupLockRef.current = true;
     setExportingBackup(true);
+    setBackupProgressText('Preparing...');
     try {
-      let exportStockAdjustments = stockAdjustments;
-      if (stockAdjustmentsHasMore) {
-        try {
-          const allAdjustments = await fetchAllStockAdjustmentsForExport(activeShopId);
-          exportStockAdjustments = mergeByIdKeepingPrimary(stockAdjustments, allAdjustments);
-        } catch {
-          // Fall back to loaded window if offline
+      const { payload, recordCount } = await buildPaginatedManualBackupPayload(
+        activeShopId,
+        {
+          settings,
+          categories,
+          brands,
+          suppliers,
+          products,
+          expenseCategories,
+          baseLedger: {
+            sales,
+            saleItems,
+            purchases,
+            purchaseItems,
+            expenses,
+            stockMovements,
+            stockAdjustments,
+          },
+        },
+        {
+          onProgress: (p) => {
+            setBackupProgressText(`Exporting (${p.step}/${p.totalSteps})...`);
+          },
         }
-      }
-
-      const payload = {
-        exportedAt: new Date().toISOString(),
-        timezone: 'Asia/Karachi',
-        currency: 'PKR',
-        dateFormat: 'DD-MM-YYYY',
-        settings,
-        categories,
-        brands,
-        suppliers,
-        products,
-        sales,
-        saleItems,
-        purchases,
-        purchaseItems,
-        expenseCategories,
-        expenses,
-        stockMovements,
-        stockAdjustments: exportStockAdjustments,
-      };
+      );
 
       const json = JSON.stringify(payload, null, 2);
       const blob = new Blob([json], { type: 'application/json' });
@@ -365,13 +384,11 @@ export function SettingsPage() {
       a.click();
       URL.revokeObjectURL(url);
 
-      const totalCount =
-        products.length + sales.length + purchases.length + expenses.length + exportStockAdjustments.length;
-      await recordBackupSnapshot(activeShopId, 'manual', totalCount, 'Manual JSON backup downloaded');
+      await recordBackupSnapshot(activeShopId, 'manual', recordCount, 'Manual JSON backup downloaded');
       setBackupsTotalCount((prev) => (prev !== null ? prev + 1 : null));
       showToast({
         title: 'Backup Exported',
-        message: 'Downloaded JSON snapshot for all shop records.',
+        message: `Downloaded complete JSON snapshot (${formatNumber(recordCount)} core records).`,
         tone: 'success',
         durationMs: 3500,
       });
@@ -385,6 +402,7 @@ export function SettingsPage() {
     } finally {
       exportingBackupLockRef.current = false;
       setExportingBackup(false);
+      setBackupProgressText(null);
     }
   };
 
@@ -494,8 +512,13 @@ export function SettingsPage() {
     if (!sheetsSync || exportingWorkbookLockRef.current) return;
     exportingWorkbookLockRef.current = true;
     setExportingWorkbook(true);
+    setWorkbookProgressText('Preparing...');
     try {
-      const { filename, totalRows, tabCount } = await sheetsSync.exportWorkbook();
+      const { filename, totalRows, tabCount } = await sheetsSync.exportWorkbook({
+        onProgress: (p) => {
+          setWorkbookProgressText(`Exporting (${p.step}/${p.totalSteps})...`);
+        },
+      });
       setSheetsActionFeedback({
         tone: 'success',
         message: `Exported ${totalRows} business record rows across ${tabCount} worksheets to ${filename}.`,
@@ -508,6 +531,7 @@ export function SettingsPage() {
     } finally {
       exportingWorkbookLockRef.current = false;
       setExportingWorkbook(false);
+      setWorkbookProgressText(null);
     }
   };
 
@@ -1455,7 +1479,11 @@ export function SettingsPage() {
                     className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-[var(--cm-text-secondary)] cm-surface border hover:bg-[var(--cm-bg-hover)] disabled:opacity-50 rounded-lg cursor-pointer"
                   >
                     <RefreshCw className={`w-3.5 h-3.5 ${sheetsSync.isSyncing ? 'animate-spin' : ''}`} />
-                    {sheetsSync.isSyncing ? 'Syncing...' : 'Sync Now'}
+                    {sheetsSync.isSyncing
+                      ? sheetsSync.syncProgress
+                        ? `${sheetsSync.syncProgress.phase}...`
+                        : 'Syncing...'
+                      : 'Sync Now'}
                   </button>
                 )}
 
@@ -1490,7 +1518,9 @@ export function SettingsPage() {
                   className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-[var(--cm-text-primary)] cm-surface border hover:bg-[var(--cm-bg-hover)] disabled:opacity-50 rounded-lg cursor-pointer"
                 >
                   <Download className="w-3.5 h-3.5" />
-                  {exportingWorkbook ? 'Exporting...' : 'Export 14-Tab Excel (.xlsx)'}
+                  {exportingWorkbook
+                    ? workbookProgressText || 'Exporting...'
+                    : 'Export 14-Tab Excel (.xlsx)'}
                 </button>
 
                 {sheetsSync.integration?.spreadsheetUrl && (
@@ -2058,6 +2088,109 @@ export function SettingsPage() {
         </CompactSection>
       </div>
 
+      {/* Catalog Projections & Storefront Sync */}
+      <section className="cm-surface border rounded-xl p-3.5 sm:p-4 space-y-3">
+        <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2.5">
+          <div>
+            <h2 className="text-sm sm:text-base font-semibold text-[var(--cm-text-primary)]">
+              Catalog Projections &amp; Storefront Sync
+            </h2>
+            <p className="text-[11px] sm:text-xs text-[var(--cm-text-muted)]">
+              Staff and public storefront catalogs update automatically on every product, sale, purchase, or staff change.
+            </p>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
+            <button
+              type="button"
+              role="switch"
+              aria-checked={storefrontCatalogOptIn}
+              aria-label="Toggle public storefront catalog sync"
+              onClick={() => {
+                if (!activeShopId) return;
+                const next = !storefrontCatalogOptIn;
+                setStorefrontCatalogEnabled(activeShopId, next);
+                setStorefrontCatalogOptIn(next);
+                showToast({
+                  title: next ? 'Storefront Catalog Enabled' : 'Storefront Catalog Paused',
+                  message: next
+                    ? 'New catalog changes will write to storefrontCatalog. Click "Rebuild Catalog Projections" to sync existing products now.'
+                    : 'Skipped storefrontCatalog writes on routine updates (staffCatalog continues syncing).',
+                  tone: 'info',
+                  durationMs: 4500,
+                });
+              }}
+              className="inline-flex items-center gap-2 px-3 py-2 min-h-[38px] rounded-lg border border-[var(--cm-border)] bg-[var(--cm-bg-subtle)] hover:bg-[var(--cm-bg-hover)] text-xs font-semibold text-[var(--cm-text-primary)] cursor-pointer"
+            >
+              <span>Public Storefront Sync: {storefrontCatalogOptIn ? 'On' : 'Paused'}</span>
+            </button>
+
+            <button
+              type="button"
+              disabled={rebuildingProjections || !activeShopId}
+              onClick={async () => {
+                if (!activeShopId || rebuildingProjectionsLockRef.current) return;
+                rebuildingProjectionsLockRef.current = true;
+                setRebuildingProjections(true);
+                setRebuildProgress({
+                  processedProducts: 0,
+                  totalProducts: products.length,
+                  writtenOps: 0,
+                  deletedOps: 0,
+                });
+                try {
+                  const res = await rebuildAllCatalogProjections(activeShopId, {
+                    syncStaff: true,
+                    syncStorefront: storefrontCatalogOptIn,
+                    onProgress: (p) => setRebuildProgress(p),
+                  });
+                  setPendingProjectionRetries(loadCatalogProjectionRetries(activeShopId).length);
+                  showToast({
+                    title: 'Catalog Projections Rebuilt',
+                    message: `Synced ${formatNumber(res.processedProducts)} products (${formatNumber(res.writtenOps)} writes, ${formatNumber(res.deletedOps)} pruned).`,
+                    tone: 'success',
+                    durationMs: 4500,
+                  });
+                } catch (err) {
+                  showToast({
+                    title: 'Catalog Rebuild Failed',
+                    message:
+                      err instanceof Error ? err.message : 'Unable to rebuild catalog projections.',
+                    tone: 'error',
+                    durationMs: 5000,
+                  });
+                } finally {
+                  rebuildingProjectionsLockRef.current = false;
+                  setRebuildingProjections(false);
+                }
+              }}
+              className="inline-flex items-center gap-1.5 px-3 py-2 min-h-[38px] text-xs font-semibold text-white bg-[var(--cm-accent)] hover:bg-[var(--cm-accent-hover)] disabled:opacity-50 rounded-lg cursor-pointer"
+            >
+              <RefreshCw className={`w-3.5 h-3.5 ${rebuildingProjections ? 'animate-spin' : ''}`} />
+              {rebuildingProjections ? 'Rebuilding...' : 'Rebuild Catalog Projections'}
+            </button>
+          </div>
+        </div>
+
+        {(rebuildingProjections && rebuildProgress) || pendingProjectionRetries > 0 ? (
+          <div className="p-2.5 cm-subtle border rounded-lg text-xs flex flex-wrap items-center justify-between gap-2">
+            {rebuildingProjections && rebuildProgress ? (
+              <span className="font-mono-num text-[var(--cm-text-primary)]">
+                Rebuilding catalog projections: {formatNumber(rebuildProgress.processedProducts)}
+                {rebuildProgress.totalProducts !== null
+                  ? ` / ${formatNumber(rebuildProgress.totalProducts)}`
+                  : ''}{' '}
+                products processed
+              </span>
+            ) : (
+              <span className="text-[var(--cm-warning)] font-medium">
+                {formatNumber(pendingProjectionRetries)} product projection(s) queued for automatic retry. Click &quot;Rebuild Catalog Projections&quot; to repair immediately.
+              </span>
+            )}
+          </div>
+        ) : null}
+      </section>
+
       {/* Backups & Audit Logs */}
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
         <CompactSection
@@ -2074,7 +2207,7 @@ export function SettingsPage() {
               className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-semibold text-white bg-[var(--cm-accent)] hover:bg-[var(--cm-accent-hover)] disabled:opacity-50 rounded-lg cursor-pointer"
             >
               <Download className="w-3.5 h-3.5" />
-              {exportingBackup ? 'Exporting...' : 'Export JSON'}
+              {exportingBackup ? backupProgressText || 'Exporting...' : 'Export JSON'}
             </button>
           }
           bodyClassName="p-3.5 sm:p-4"

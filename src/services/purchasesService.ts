@@ -26,6 +26,7 @@ import {
 } from '../utils/packaging';
 import { recordPerfMetric, startPerfTimer } from '../utils/perfMonitor';
 import { enqueueSheetsBackgroundTask } from './backgroundTaskQueue';
+import { scheduleCatalogProjectionSync } from './catalogProjectionService';
 import { notifyDiscordTransaction } from './discordNotificationService';
 import {
   clip,
@@ -416,7 +417,10 @@ export async function createPurchase(
         'Daily Summary',
         'Monthly Summary',
       ],
+      affectedDates: [input.purchaseDate],
     });
+
+    scheduleCatalogProjectionSync(uid, Array.from(involvedProductIds));
 
     return purchaseRef.id;
   } catch (err) {
@@ -440,6 +444,7 @@ export async function settlePurchaseBalance(
   }
 
   let settledSummary = `Settled balance for ${purchase.purchaseNumber}`;
+  let settledPurchaseDate = purchase.purchaseDate;
 
   try {
     await runTransaction(db, async (tx) => {
@@ -469,6 +474,7 @@ export async function settlePurchaseBalance(
       const newDue = Math.max(0, roundMoney((curP.totalAmount || 0) - newPaid));
       const purchaseNum = curP.purchaseNumber || purchase.purchaseNumber;
       const supplierName = curP.supplierName || purchase.supplierName;
+      settledPurchaseDate = curP.purchaseDate || purchase.purchaseDate;
       settledSummary = `Settled balance for ${purchaseNum}`;
 
       tx.update(pRef, {
@@ -510,6 +516,7 @@ export async function settlePurchaseBalance(
       action: 'SETTLE_SUPPLIER_BALANCE',
       summary: settledSummary,
       targetSheets: ['Purchases', 'Suppliers', 'Daily Summary', 'Monthly Summary'],
+      affectedDates: settledPurchaseDate ? [settledPurchaseDate] : undefined,
     });
   } catch (err) {
     if (
@@ -816,7 +823,12 @@ export async function cancelPurchase(
         'Daily Summary',
         'Monthly Summary',
       ],
+      affectedDates: Array.from(new Set([purchase.purchaseDate, todayIso].filter(Boolean))),
     });
+    scheduleCatalogProjectionSync(
+      uid,
+      Array.from(new Set(items.map((item) => item.productId)))
+    );
   } catch (err) {
     if (
       err instanceof Error &&

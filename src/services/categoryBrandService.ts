@@ -18,6 +18,8 @@ import {
   resolveCanonicalCategoryName,
 } from '../utils/packaging';
 import { sanitizeBrandCategoryIds } from './catalogBackfillService';
+import { enqueueSheetsBackgroundTask } from './backgroundTaskQueue';
+import { scheduleCatalogProjectionSync } from './catalogProjectionService';
 import { clip, shopCol, shopDoc } from './shopBase';
 
 export async function createCategory(uid: string, name: string, description: string): Promise<string> {
@@ -62,6 +64,15 @@ export async function createCategory(uid: string, name: string, description: str
       description: clip(description, 300),
       createdAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
+    });
+    enqueueSheetsBackgroundTask({
+      dedupeId: `cat_${ref.id}`,
+      shopId: uid,
+      entityType: 'category_brand',
+      entityId: `cat_${ref.id}`,
+      action: 'CREATE_CATEGORY',
+      summary: clip(`Category "${canonicalName}"`, 180),
+      targetSheets: ['Categories & Brands'],
     });
     return ref.id;
   } catch (err) {
@@ -108,6 +119,15 @@ export async function updateCategory(uid: string, id: string, name: string, desc
       description: clip(description, 300),
       updatedAt: serverTimestamp(),
     });
+    enqueueSheetsBackgroundTask({
+      dedupeId: `cat_${id}:update:${Date.now()}`,
+      shopId: uid,
+      entityType: 'category_brand',
+      entityId: `cat_${id}`,
+      action: 'UPDATE_CATEGORY',
+      summary: clip(`Updated category "${canonicalName}"`, 180),
+      targetSheets: ['Categories & Brands'],
+    });
   } catch (err) {
     handleFirestoreError(err, OperationType.UPDATE, `shops/${uid}/categories/${id}`);
   }
@@ -117,6 +137,16 @@ export async function deleteCategory(uid: string, id: string): Promise<void> {
   const ref = shopDoc(uid, 'categories', id);
   try {
     await deleteDoc(ref);
+    enqueueSheetsBackgroundTask({
+      dedupeId: `cat_${id}:delete`,
+      shopId: uid,
+      entityType: 'category_brand',
+      entityId: `cat_${id}`,
+      action: 'DELETE_CATEGORY',
+      summary: 'Deleted category',
+      targetSheets: ['Categories & Brands'],
+      deletedIds: { 'Categories & Brands': [`cat_${id}`] },
+    });
   } catch (err) {
     handleFirestoreError(err, OperationType.DELETE, `shops/${uid}/categories/${id}`);
   }
@@ -166,6 +196,15 @@ export async function createBrand(uid: string, input: BrandInput): Promise<strin
       isActive,
       createdAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
+    });
+    enqueueSheetsBackgroundTask({
+      dedupeId: `brand_${ref.id}`,
+      shopId: uid,
+      entityType: 'category_brand',
+      entityId: `brand_${ref.id}`,
+      action: 'CREATE_BRAND',
+      summary: clip(`Brand "${trimmed}"`, 180),
+      targetSheets: ['Categories & Brands'],
     });
     return ref.id;
   } catch (err) {
@@ -218,6 +257,15 @@ export async function updateBrand(uid: string, id: string, input: BrandInput): P
   const ref = shopDoc(uid, 'brands', id);
   try {
     await updateDoc(ref, updatePayload);
+    enqueueSheetsBackgroundTask({
+      dedupeId: `brand_${id}:update:${Date.now()}`,
+      shopId: uid,
+      entityType: 'category_brand',
+      entityId: `brand_${id}`,
+      action: 'UPDATE_BRAND',
+      summary: clip(`Updated brand "${clippedName}"`, 180),
+      targetSheets: nameChanged ? ['Categories & Brands', 'Products', 'Inventory'] : ['Categories & Brands'],
+    });
   } catch (err) {
     handleFirestoreError(err, OperationType.UPDATE, `shops/${uid}/brands/${id}`);
   }
@@ -240,6 +288,10 @@ export async function updateBrand(uid: string, id: string, input: BrandInput): P
           }
           await batch.commit();
         }
+        scheduleCatalogProjectionSync(
+          uid,
+          prodSnap.docs.map((d) => d.id)
+        );
       }
       const tplSnap = await getDocs(
         query(shopCol(uid, 'productTemplates'), where('ownerUid', '==', uid), where('brandId', '==', id))
@@ -271,6 +323,15 @@ export async function toggleBrandStatus(uid: string, id: string, isActive: boole
       isActive: Boolean(isActive),
       updatedAt: serverTimestamp(),
     });
+    enqueueSheetsBackgroundTask({
+      dedupeId: `brand_${id}:toggle:${Date.now()}`,
+      shopId: uid,
+      entityType: 'category_brand',
+      entityId: `brand_${id}`,
+      action: 'UPDATE_BRAND',
+      summary: 'Updated brand status',
+      targetSheets: ['Categories & Brands'],
+    });
   } catch (err) {
     handleFirestoreError(err, OperationType.UPDATE, `shops/${uid}/brands/${id}`);
   }
@@ -280,6 +341,16 @@ export async function deleteBrand(uid: string, id: string): Promise<void> {
   const ref = shopDoc(uid, 'brands', id);
   try {
     await deleteDoc(ref);
+    enqueueSheetsBackgroundTask({
+      dedupeId: `brand_${id}:delete`,
+      shopId: uid,
+      entityType: 'category_brand',
+      entityId: `brand_${id}`,
+      action: 'DELETE_BRAND',
+      summary: 'Deleted brand',
+      targetSheets: ['Categories & Brands'],
+      deletedIds: { 'Categories & Brands': [`brand_${id}`] },
+    });
   } catch (err) {
     handleFirestoreError(err, OperationType.DELETE, `shops/${uid}/brands/${id}`);
   }

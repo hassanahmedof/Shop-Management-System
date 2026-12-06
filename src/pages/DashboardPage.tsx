@@ -13,7 +13,7 @@ import {
   TrendingUp,
   Wallet,
 } from 'lucide-react';
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import {
   Area,
   AreaChart,
@@ -66,8 +66,20 @@ const CATEGORY_BAR_COLORS = [
 ];
 
 export function DashboardPage({ onNavigate }: DashboardPageProps) {
-  const { products, sales, saleItems, purchases, expenses, auditLogs, settings, loading } =
-    useShopData();
+  const {
+    products,
+    sales,
+    saleItems,
+    purchases,
+    expenses,
+    auditLogs,
+    settings,
+    loading,
+    hotWindowCutoffIso,
+    lifetimeKPIs,
+    ensureDateRangeLoaded,
+    rangeLoading,
+  } = useShopData();
   const sheetsSync = useGoogleSheetsSync();
 
   const todayIso = getKarachiDateIso();
@@ -90,10 +102,35 @@ export function DashboardPage({ onNavigate }: DashboardPageProps) {
 
   const safeThreshold = Math.max(1, Math.floor(Number(reorderThresholdInput) || 10));
 
-  const summary = useMemo(
-    () => computeDashboardSummary(products, sales, saleItems, purchases, expenses, settings),
-    [products, sales, saleItems, purchases, expenses, settings]
-  );
+  useEffect(() => {
+    if (!fromDate || !toDate) return;
+    const startMs = Date.parse(`${fromDate}T00:00:00Z`);
+    const endMs = Date.parse(`${toDate}T00:00:00Z`);
+    const spanDays =
+      Number.isFinite(startMs) && Number.isFinite(endMs)
+        ? Math.max(1, Math.round((endMs - startMs) / 86_400_000) + 1)
+        : 30;
+    const prevTo = addDaysToIso(fromDate, -1);
+    const prevFrom = addDaysToIso(prevTo, -(spanDays - 1));
+    const minStart = prevFrom < fromDate ? prevFrom : fromDate;
+    if (minStart < hotWindowCutoffIso) {
+      void ensureDateRangeLoaded(minStart, toDate, ['sales', 'saleItems', 'expenses']);
+    }
+  }, [fromDate, toDate, hotWindowCutoffIso, ensureDateRangeLoaded]);
+
+  const summary = useMemo(() => {
+    const base = computeDashboardSummary(products, sales, saleItems, purchases, expenses, settings);
+    if (!lifetimeKPIs) return base;
+    return {
+      ...base,
+      overallRevenue: lifetimeKPIs.overallRevenue,
+      overallCogs: lifetimeKPIs.overallCogs,
+      overallGrossProfit: lifetimeKPIs.overallGrossProfit,
+      totalExpenses: lifetimeKPIs.totalExpenses,
+      totalPurchases: lifetimeKPIs.totalPurchases,
+      overallNetProfit: lifetimeKPIs.overallNetProfit,
+    };
+  }, [products, sales, saleItems, purchases, expenses, settings, lifetimeKPIs]);
 
   const timeSeries = useMemo(
     () => buildSalesAndPnLSeries(sales, expenses, salesGranularity, fromDate, toDate),
@@ -318,6 +355,7 @@ export function DashboardPage({ onNavigate }: DashboardPageProps) {
             </h2>
             <p className="text-[11px] sm:text-xs text-[var(--cm-text-muted)] font-mono-num">
               Active period: {formatDateDDMMYYYY(fromDate)} – {formatDateDDMMYYYY(toDate)}
+              {rangeLoading ? ' · Loading history…' : ''}
             </p>
           </div>
 

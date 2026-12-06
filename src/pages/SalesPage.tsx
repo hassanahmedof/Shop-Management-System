@@ -22,6 +22,7 @@ import {
 } from '../services/productSearchService';
 import { computeTopActivityValues } from '../services/recordSearchService';
 import { selectMinimalFifoBatchPrefix } from '../services/inventoryBatchService';
+import { fetchSaleItemsBySaleId } from '../services/ledgerQueryService';
 import {
   cancelSale,
   createSale,
@@ -129,11 +130,21 @@ export function SalesPage() {
     adminMembers,
     settings,
     inventoryBatches,
+    hotWindowCutoffIso,
+    lifetimeKPIs,
+    ensureDateRangeLoaded,
+    loadOlderSales,
+    hasOlderSales,
+    loadingOlderSales,
+    syncHistoricalSaleRecord,
   } = useShopData();
   const { showToast } = useToast();
   const sheetsSync = useGoogleSheetsSync();
   const todayIso = getKarachiDateIso();
   const isHistoryDesktop = useIsDesktopViewport('(min-width: 768px)');
+  const [extraSaleItemsBySaleId, setExtraSaleItemsBySaleId] = useState<
+    Record<string, SaleItem[]>
+  >({});
 
   // New Sale Form State
   const [saleDate, setSaleDate] = useState(todayIso);
@@ -388,13 +399,58 @@ export function SalesPage() {
 
   const saleItemsBySaleId = useMemo(() => {
     const map = new Map<string, SaleItem[]>();
-    for (const item of saleItems) {
+    const seenBySale = new Map<string, Set<string>>();
+    const pushItem = (item: SaleItem) => {
+      let seen = seenBySale.get(item.saleId);
+      if (!seen) {
+        seen = new Set<string>();
+        seenBySale.set(item.saleId, seen);
+      }
+      if (seen.has(item.id)) return;
+      seen.add(item.id);
       const list = map.get(item.saleId) || [];
       list.push(item);
       map.set(item.saleId, list);
+    };
+    for (const item of saleItems) {
+      pushItem(item);
+    }
+    for (const extraList of Object.values(extraSaleItemsBySaleId)) {
+      for (const item of extraList) {
+        pushItem(item);
+      }
     }
     return map;
-  }, [saleItems]);
+  }, [saleItems, extraSaleItemsBySaleId]);
+
+  useEffect(() => {
+    if (filterFrom && filterFrom < hotWindowCutoffIso) {
+      void ensureDateRangeLoaded(filterFrom, filterTo || todayIso, ['sales', 'saleItems']);
+    }
+  }, [filterFrom, filterTo, todayIso, hotWindowCutoffIso, ensureDateRangeLoaded]);
+
+  const ensureSaleItemsLoaded = useCallback(
+    async (sale: Sale): Promise<SaleItem[]> => {
+      const existing = saleItemsBySaleId.get(sale.id) || [];
+      if (!activeShopId || sale.itemCount <= 0 || existing.length >= sale.itemCount) {
+        return existing;
+      }
+      try {
+        const fetched = await fetchSaleItemsBySaleId(activeShopId, sale.id);
+        if (fetched.length > 0) {
+          setExtraSaleItemsBySaleId((prev) => ({
+            ...prev,
+            [sale.id]: fetched,
+          }));
+          return fetched;
+        }
+      } catch (err) {
+        console.warn('Failed to load historical sale items:', err);
+      }
+      return existing;
+    },
+    [activeShopId, saleItemsBySaleId]
+  );
 
   // Daily, Monthly, Yearly totals
   const salesTotals = useMemo(() => {
@@ -409,8 +465,11 @@ export function SalesPage() {
       if (getMonthKey(s.saleDate) === currentMonth) monthly = roundMoney(monthly + s.totalAmount);
       if (s.saleDate.slice(0, 4) === currentYear) yearly = roundMoney(yearly + s.totalAmount);
     }
+    if (lifetimeKPIs && lifetimeKPIs.yearStr === currentYear) {
+      yearly = lifetimeKPIs.yearlySales;
+    }
     return { daily, monthly, yearly };
-  }, [sales, todayIso]);
+  }, [sales, todayIso, lifetimeKPIs]);
 
   const triggerAddedConfirmation = (
     rowKey: string,
@@ -837,14 +896,8 @@ export function SalesPage() {
     }
   };
 
-  const openEditModal = (sale: Sale) => {
-    const items = saleItemsBySaleId.get(sale.id) || [];
-    setEditingSale(sale);
-    setEditDate(sale.saleDate);
-    setEditPayment(sale.paymentMethod);
-    setEditWhatsapp(sale.customerWhatsapp || '');
-    setEditNotes(sale.notes);
-    setEditRows(
+  const mapSaleItemsToFormRows = useCallback(
+    (items: SaleItem[]): LineFormRow[] =>
       items.map((item) => {
         const prod = productMap.get(item.productId);
         const fallbackUnit = prod ? getEffectiveBaseUnit(prod) : 'Piece';
@@ -856,9 +909,28 @@ export function SalesPage() {
           quantity: String(item.unitQuantity ?? item.quantity),
           salePricePerUnit: String(item.salePricePerUnit),
         };
-      })
-    );
+      }),
+    [productMap]
+  );
+
+  const openEditModal = async (sale: Sale) => {
+    const initialItems = saleItemsBySaleId.get(sale.id) || [];
+    setEditingSale(sale);
+    setEditDate(sale.saleDate);
+    setEditPayment(sale.paymentMethod);
+    setEditWhatsapp(sale.customerWhatsapp || '');
+    setEditNotes(sale.notes);
+    setEditRows(mapSaleItemsToFormRows(initialItems));
     setEditError(null);
+    if (sale.itemCount > 0 && initialItems.length < sale.itemCount) {
+      const fullItems = await ensureSaleItemsLoaded(sale);
+      setEditingSale((current) => {
+        if (current?.id === sale.id) {
+          setEditRows(mapSaleItemsToFormRows(fullItems));
+        }
+        return current;
+      });
+    }
   };
 
   const handleSaveEdit = async (e: React.FormEvent) => {
@@ -934,6 +1006,9 @@ export function SalesPage() {
         },
         { allowStockOverride }
       );
+      if (editingSale.saleDate < hotWindowCutoffIso || editDate < hotWindowCutoffIso) {
+        await syncHistoricalSaleRecord(editingSale.id);
+      }
       setEditingSale(null);
     } catch (err) {
       setEditError(err instanceof Error ? err.message : 'Failed to update sale.');
@@ -950,6 +1025,9 @@ export function SalesPage() {
     setCancellingSaleId(sale.id);
     try {
       await cancelSale(activeShopId, sale, 'Cancelled from sales history');
+      if (sale.saleDate < hotWindowCutoffIso) {
+        await syncHistoricalSaleRecord(sale.id);
+      }
       const autoSyncOn = sheetsSync?.integration?.autoSyncEnabled !== false;
       if (sheetsSync?.sheetsAuthorized && autoSyncOn) {
         showToast({
@@ -1516,9 +1594,13 @@ export function SalesPage() {
                         )
                       }
                       isExpanded={expandedHistoryId === sale.id}
-                      onToggle={() =>
-                        setExpandedHistoryId((cur) => (cur === sale.id ? null : sale.id))
-                      }
+                      onToggle={() => {
+                        const willExpand = expandedHistoryId !== sale.id;
+                        setExpandedHistoryId(willExpand ? sale.id : null);
+                        if (willExpand) {
+                          void ensureSaleItemsLoaded(sale);
+                        }
+                      }}
                       expandedContent={
                         <div className="space-y-2">
                           <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-[var(--cm-text-secondary)]">
@@ -1679,26 +1761,40 @@ export function SalesPage() {
               </div>
             )}
 
-            {filteredSales.length > visibleHistorySales.length && (
+            {(filteredSales.length > visibleHistorySales.length || hasOlderSales) && (
               <div className="px-4 py-3 border-t border-[var(--cm-border)] bg-[var(--cm-bg-subtle)] flex flex-wrap items-center justify-between gap-2 text-xs">
                 <span className="text-[var(--cm-text-muted)] font-mono-num">
                   Showing {formatNumber(visibleHistorySales.length)} of {formatNumber(filteredSales.length)} sales
                 </span>
-                <div className="flex items-center gap-2">
-                  <button
-                    type="button"
-                    onClick={() => setHistoryRenderLimit((n) => n + SALES_HISTORY_PAGE_SIZE)}
-                    className="min-h-[34px] px-3 py-1 font-medium text-[var(--cm-text-primary)] cm-surface border hover:bg-[var(--cm-bg-hover)] rounded-lg cursor-pointer"
-                  >
-                    Show {Math.min(SALES_HISTORY_PAGE_SIZE, filteredSales.length - visibleHistorySales.length)} more
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setHistoryRenderLimit(filteredSales.length)}
-                    className="min-h-[34px] px-3 py-1 font-medium text-[var(--cm-accent-text)] hover:underline cursor-pointer"
-                  >
-                    Show all ({formatNumber(filteredSales.length)})
-                  </button>
+                <div className="flex flex-wrap items-center gap-2">
+                  {filteredSales.length > visibleHistorySales.length && (
+                    <>
+                      <button
+                        type="button"
+                        onClick={() => setHistoryRenderLimit((n) => n + SALES_HISTORY_PAGE_SIZE)}
+                        className="min-h-[34px] px-3 py-1 font-medium text-[var(--cm-text-primary)] cm-surface border hover:bg-[var(--cm-bg-hover)] rounded-lg cursor-pointer"
+                      >
+                        Show {Math.min(SALES_HISTORY_PAGE_SIZE, filteredSales.length - visibleHistorySales.length)} more
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setHistoryRenderLimit(filteredSales.length)}
+                        className="min-h-[34px] px-3 py-1 font-medium text-[var(--cm-accent-text)] hover:underline cursor-pointer"
+                      >
+                        Show all ({formatNumber(filteredSales.length)})
+                      </button>
+                    </>
+                  )}
+                  {hasOlderSales && (
+                    <button
+                      type="button"
+                      disabled={loadingOlderSales}
+                      onClick={() => void loadOlderSales()}
+                      className="min-h-[34px] px-3 py-1 font-medium text-[var(--cm-text-primary)] cm-surface border hover:bg-[var(--cm-bg-hover)] rounded-lg disabled:opacity-50 cursor-pointer"
+                    >
+                      {loadingOlderSales ? 'Loading older sales…' : 'Load Older Sales'}
+                    </button>
+                  )}
                 </div>
               </div>
             )}

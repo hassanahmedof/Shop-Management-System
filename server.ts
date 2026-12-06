@@ -5,7 +5,13 @@ import path from 'node:path';
 import express from 'express';
 import type { NextFunction, Request, Response } from 'express';
 import type { DiscordTransactionNotificationPayload } from './shared/discordSchema.ts';
-import type { SheetSyncPayload } from './shared/googleSheetsSchema.ts';
+import {
+  SHEET_TAB_MAP,
+  type SheetDeletedIdsMap,
+  type SheetSyncPayload,
+  type SheetTabName,
+  type SheetsSyncExecutionMode,
+} from './shared/googleSheetsSchema.ts';
 import {
   getDiscordCapabilities,
   removeDiscordWebhookForOwner,
@@ -1478,6 +1484,44 @@ export function createCaremartApp(overrides: Partial<ServerDependencies> = {}) {
     const spreadsheetId =
       typeof req.body?.spreadsheetId === 'string' ? req.body.spreadsheetId.trim() : undefined;
     const sheets = (req.body?.sheets || {}) as SheetSyncPayload;
+    const rawSyncMode = req.body?.syncMode;
+    const syncMode: SheetsSyncExecutionMode =
+      rawSyncMode === 'delta' ? 'delta' : 'full_chunked';
+    const chunkIndex =
+      typeof req.body?.chunkIndex === 'number' && Number.isFinite(req.body.chunkIndex)
+        ? Math.max(0, Math.floor(req.body.chunkIndex))
+        : undefined;
+    const totalChunks =
+      typeof req.body?.totalChunks === 'number' && Number.isFinite(req.body.totalChunks)
+        ? Math.max(1, Math.floor(req.body.totalChunks))
+        : undefined;
+    const partialTabs = Array.isArray(req.body?.partialTabs)
+      ? Array.from(
+          new Set(
+            (req.body.partialTabs as unknown[])
+              .map((t) => String(t || '').trim())
+              .filter((t): t is SheetTabName => Boolean(SHEET_TAB_MAP[t as SheetTabName]))
+          )
+        )
+      : undefined;
+
+    let deletedIds: SheetDeletedIdsMap | undefined;
+    const rawDeletedIds = req.body?.deletedIds;
+    if (rawDeletedIds && typeof rawDeletedIds === 'object' && !Array.isArray(rawDeletedIds)) {
+      const sanitized: SheetDeletedIdsMap = {};
+      for (const [tabKey, idsVal] of Object.entries(rawDeletedIds as Record<string, unknown>)) {
+        if (!SHEET_TAB_MAP[tabKey as SheetTabName] || !Array.isArray(idsVal)) continue;
+        const cleanIds = Array.from(
+          new Set(idsVal.map((id) => String(id || '').trim()).filter(Boolean))
+        ).slice(0, 1000);
+        if (cleanIds.length > 0) {
+          sanitized[tabKey as SheetTabName] = cleanIds;
+        }
+      }
+      if (Object.keys(sanitized).length > 0) {
+        deletedIds = sanitized;
+      }
+    }
 
     if (!sheets || typeof sheets !== 'object' || Array.isArray(sheets)) {
       res.status(400).json({ error: 'Invalid Google Sheets sync payload.' });
@@ -1498,7 +1542,13 @@ export function createCaremartApp(overrides: Partial<ServerDependencies> = {}) {
         return;
       }
 
-      const result = await syncSpreadsheetTabs(accessToken, spreadsheetId, sheets);
+      const result = await syncSpreadsheetTabs(accessToken, spreadsheetId, sheets, {
+        syncMode,
+        chunkIndex,
+        totalChunks,
+        partialTabs,
+        deletedIds,
+      });
       res.json(result);
     } catch (err) {
       if (err instanceof GoogleSheetsApiError) {

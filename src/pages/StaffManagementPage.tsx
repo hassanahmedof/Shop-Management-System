@@ -13,7 +13,7 @@ import {
   UserX,
   X,
 } from 'lucide-react';
-import { useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Bar,
   BarChart,
@@ -34,6 +34,10 @@ import {
   updateAdminMember,
 } from '../services/adminService';
 import { computeTopActivityValues } from '../services/recordSearchService';
+import {
+  fetchStaffAllTimeStats,
+  type StaffAllTimeServerStats,
+} from '../services/ledgerQueryService';
 import {
   createStaffMember,
   getShopCode,
@@ -71,7 +75,22 @@ function formatSaleItemLabel(i: SaleItem): string {
 export function StaffManagementPage() {
   const { user, shopId } = useAuth();
   const activeShopId = shopId || user?.uid || '';
-  const { staffMembers, adminMembers, products, staffCatalog, sales, saleItems, settings } = useShopData();
+  const {
+    staffMembers,
+    adminMembers,
+    products,
+    sales,
+    saleItems,
+    settings,
+    hotWindowCutoffIso,
+    ensureDateRangeLoaded,
+    loadOlderSales,
+    hasOlderSales,
+    loadingOlderSales,
+  } = useShopData();
+  const [serverStaffStats, setServerStaffStats] = useState<
+    Record<string, StaffAllTimeServerStats>
+  >({});
   const { showToast } = useToast();
 
   const todayIso = getKarachiDateIso();
@@ -188,6 +207,33 @@ export function StaffManagementPage() {
     [sales]
   );
 
+  useEffect(() => {
+    if (!activeShopId || staffMembers.length === 0) {
+      setServerStaffStats({});
+      return;
+    }
+    let cancelled = false;
+    void fetchStaffAllTimeStats(
+      activeShopId,
+      staffMembers.map((s) => s.id)
+    )
+      .then((res) => {
+        if (!cancelled) setServerStaffStats(res);
+      })
+      .catch((err) => {
+        console.warn('Staff all-time stats fetch skipped:', err);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [activeShopId, staffMembers, sales.length]);
+
+  useEffect(() => {
+    if (historyFrom && historyFrom < hotWindowCutoffIso) {
+      void ensureDateRangeLoaded(historyFrom, historyTo || todayIso, ['sales', 'saleItems']);
+    }
+  }, [historyFrom, historyTo, todayIso, hotWindowCutoffIso, ensureDateRangeLoaded]);
+
   // Compute per-staff performance metrics
   const staffPerformance = useMemo(() => {
     return staffMembers.map((member) => {
@@ -233,21 +279,36 @@ export function StaffManagementPage() {
         }
       }
 
+      const srv = serverStaffStats[member.id];
+      const effectiveAllTimeRevenue = srv ? srv.allTimeRevenue : allTimeRevenue;
+      const effectiveAllTimeProfit = srv ? srv.allTimeProfit : allTimeProfit;
+      const effectiveCashTotal = srv ? srv.cashTotal : cashTotal;
+      const effectiveOnlineTotal = srv ? srv.onlineTotal : onlineTotal;
+      const effectiveTotalOrders = srv ? srv.totalOrders : memberSales.length;
+
       return {
         member,
         dailyRevenue,
         weeklyRevenue,
         monthlyRevenue,
-        allTimeRevenue,
-        allTimeProfit,
-        cashTotal,
-        onlineTotal,
-        totalOrders: memberSales.length,
-        periodRevenue,
-        periodOrders,
+        allTimeRevenue: effectiveAllTimeRevenue,
+        allTimeProfit: effectiveAllTimeProfit,
+        cashTotal: effectiveCashTotal,
+        onlineTotal: effectiveOnlineTotal,
+        totalOrders: effectiveTotalOrders,
+        periodRevenue: perfPeriod === 'all' && srv ? srv.allTimeRevenue : periodRevenue,
+        periodOrders: perfPeriod === 'all' && srv ? srv.totalOrders : periodOrders,
       };
     });
-  }, [staffMembers, completedSales, todayIso, weekStartIso, currentMonthKey, perfPeriod]);
+  }, [
+    staffMembers,
+    completedSales,
+    todayIso,
+    weekStartIso,
+    currentMonthKey,
+    perfPeriod,
+    serverStaffStats,
+  ]);
 
   const sortedPerformance = useMemo(
     () => [...staffPerformance].sort((a, b) => b.periodRevenue - a.periodRevenue),
@@ -347,8 +408,7 @@ export function StaffManagementPage() {
             permissions: { canAddSales, canViewOwnSales, canViewStock },
           },
           products,
-          staffMembers,
-          staffCatalog
+          staffMembers
         );
         setFormSuccess(
           `Registered Sales Staff "${name.trim()}" (@${username.trim()}). Share their username and password so they can log in on the Sales Staff tab.`
@@ -392,8 +452,7 @@ export function StaffManagementPage() {
           permissions: member.permissions,
         },
         products,
-        staffMembers,
-        staffCatalog
+        staffMembers
       );
       setFormSuccess(
         `${member.name} has been ${!member.isActive ? 'activated' : 'deactivated'}.`
@@ -471,8 +530,7 @@ export function StaffManagementPage() {
           permissions: editPerms,
         },
         products,
-        staffMembers,
-        staffCatalog
+        staffMembers
       );
       setEditingStaff(null);
       setFormSuccess(`Updated settings and permissions for ${editName.trim()}.`);
@@ -511,8 +569,7 @@ export function StaffManagementPage() {
           resetTarget.member,
           newPassword,
           products,
-          staffMembers,
-          staffCatalog
+          staffMembers
         );
       }
       setFormSuccess(
@@ -1421,6 +1478,21 @@ export function StaffManagementPage() {
                 );
               })}
             </div>
+            {hasOlderSales && (
+              <div className="px-4 py-3 border-t border-[var(--cm-border)] bg-[var(--cm-bg-subtle)] flex items-center justify-between gap-2 text-xs">
+                <span className="text-[var(--cm-text-muted)]">
+                  Loaded {sales.length} shop sales
+                </span>
+                <button
+                  type="button"
+                  disabled={loadingOlderSales}
+                  onClick={() => void loadOlderSales()}
+                  className="min-h-[36px] px-3.5 py-1.5 font-medium text-[var(--cm-text-primary)] cm-surface border hover:bg-[var(--cm-bg-hover)] rounded-lg disabled:opacity-50 cursor-pointer"
+                >
+                  {loadingOlderSales ? 'Loading older history…' : 'Load Older History'}
+                </button>
+              </div>
+            )}
           </>
         )}
       </CompactSection>

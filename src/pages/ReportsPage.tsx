@@ -1,18 +1,32 @@
 import { ChevronDown, Download, FileSpreadsheet, FileText, Filter, X } from 'lucide-react';
-import { useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { CompactExpandableRow, CompactSection } from '../components/CompactSection';
 import { SearchableSelect, type SearchableSelectOption } from '../components/SearchableSelect';
 import { useAuth } from '../contexts/AuthContext';
 import { useShopData } from '../contexts/ShopDataContext';
 import { useToast } from '../contexts/ToastContext';
+import {
+  buildMonthRangeList,
+  discoverFiscalYearBounds,
+  fetchMonthTotalsUnfiltered,
+  fetchYearTotalsUnfiltered,
+  type HistoricalLedgerCollection,
+} from '../services/ledgerQueryService';
 import { computeTopActivityValues } from '../services/recordSearchService';
 import type { PaymentMethod } from '../types/shop';
-import { addDaysToIso, getKarachiDateIso } from '../utils/formatters';
+import {
+  addDaysToIso,
+  formatDateDDMMYYYY,
+  formatMonthLabel,
+  getKarachiDateIso,
+  roundMoney,
+} from '../utils/formatters';
 import { formatStockBreakdown } from '../utils/packaging';
 import {
   buildReportData,
   exportReportExcel,
   exportReportPDF,
+  type ReportTableData,
   type ReportType,
 } from '../utils/reports';
 import {
@@ -53,8 +67,13 @@ export function ReportsPage() {
     expenses,
     stockMovements,
     settings,
+    hotWindowCutoffIso,
+    ensureDateRangeLoaded,
+    rangeLoading,
   } = useShopData();
   const todayIso = getKarachiDateIso();
+  const [serverFiscalReport, setServerFiscalReport] = useState<ReportTableData | null>(null);
+  const [loadingFiscalReport, setLoadingFiscalReport] = useState(false);
 
   const [reportType, setReportType] = useState<ReportType>('sales');
   const [fromDate, setFromDate] = useState(() => addDaysToIso(todayIso, -29));
@@ -272,7 +291,210 @@ export function ReportsPage() {
     return stockMovements.filter((m) => matchingProductIds.has(m.productId));
   }, [stockMovements, hasProductDimensionFilter, matchingProductIds]);
 
-  const report = useMemo(
+  useEffect(() => {
+    if (!activeShopId) return;
+
+    // 1) Yearly Business report: unfiltered uses lightweight server totals; filtered loads fiscal bounds
+    if (reportType === 'yearly_business') {
+      if (hasAnyFilter) {
+        setServerFiscalReport(null);
+        setLoadingFiscalReport(true);
+        let cancelled = false;
+        void discoverFiscalYearBounds(activeShopId)
+          .then((bounds) => {
+            if (cancelled) return;
+            const cols: HistoricalLedgerCollection[] = hasProductDimensionFilter
+              ? ['sales', 'saleItems', 'purchases', 'expenses']
+              : ['sales', 'purchases', 'expenses'];
+            return ensureDateRangeLoaded(`${bounds.minYear}-01-01`, `${bounds.maxYear}-12-31`, cols);
+          })
+          .finally(() => {
+            if (!cancelled) setLoadingFiscalReport(false);
+          });
+        return () => {
+          cancelled = true;
+        };
+      }
+
+      let cancelled = false;
+      setLoadingFiscalReport(true);
+      void discoverFiscalYearBounds(activeShopId)
+        .then(async (bounds) => {
+          const yearRows = await fetchYearTotalsUnfiltered(activeShopId, bounds.years);
+          if (cancelled) return;
+          const byYear = new Map(yearRows.map((r) => [r.period, r]));
+          const rows: (string | number)[][] = [];
+          for (const yr of bounds.years) {
+            const b = byYear.get(yr);
+            if (!b) continue;
+            if (
+              b.sales === 0 &&
+              b.cogs === 0 &&
+              b.expenses === 0 &&
+              b.purchases === 0 &&
+              b.units === 0
+            ) {
+              continue;
+            }
+            const gp = roundMoney(b.sales - b.cogs);
+            const np = roundMoney(gp - b.expenses);
+            rows.push([yr, b.units, b.sales, b.cogs, gp, b.expenses, np, b.purchases]);
+          }
+          setServerFiscalReport({
+            title: 'Yearly Business Summary Report',
+            subtitle: 'All Recorded Fiscal Years',
+            columns: [
+              'Year',
+              'Units Sold',
+              'Sales (PKR)',
+              'COGS (PKR)',
+              'Gross Profit (PKR)',
+              'Expenses (PKR)',
+              'Net Profit (PKR)',
+              'Purchases (PKR)',
+            ],
+            rows,
+            summaryLines: [{ label: 'Years Included', value: String(rows.length) }],
+          });
+        })
+        .catch((err) => {
+          console.warn('Yearly report server fetch skipped:', err);
+          if (!cancelled) setServerFiscalReport(null);
+        })
+        .finally(() => {
+          if (!cancelled) setLoadingFiscalReport(false);
+        });
+      return () => {
+        cancelled = true;
+      };
+    }
+
+    // 2) Monthly Business report: unfiltered >12 months (or full-month historical) uses server aggregates
+    if (reportType === 'monthly_business' && !hasAnyFilter && fromDate && toDate) {
+      const months = buildMonthRangeList(fromDate, toDate);
+      const isFullStart = fromDate.slice(8, 10) === '01';
+      if (fromDate < hotWindowCutoffIso && (months.length > 12 || isFullStart)) {
+        let cancelled = false;
+        setLoadingFiscalReport(true);
+        void fetchMonthTotalsUnfiltered(activeShopId, months)
+          .then((monthRows) => {
+            if (cancelled) return;
+            const byMonth = new Map(monthRows.map((r) => [r.period, r]));
+            const rows: (string | number)[][] = [];
+            for (const mk of months) {
+              const b = byMonth.get(mk);
+              if (!b) continue;
+              if (
+                b.sales === 0 &&
+                b.cogs === 0 &&
+                b.expenses === 0 &&
+                b.purchases === 0 &&
+                b.units === 0
+              ) {
+                continue;
+              }
+              const gp = roundMoney(b.sales - b.cogs);
+              const np = roundMoney(gp - b.expenses);
+              rows.push([
+                formatMonthLabel(mk),
+                b.units,
+                b.sales,
+                b.cogs,
+                gp,
+                b.expenses,
+                np,
+                b.purchases,
+              ]);
+            }
+            const rangeLabel = `${formatDateDDMMYYYY(fromDate)} to ${formatDateDDMMYYYY(toDate)}`;
+            setServerFiscalReport({
+              title: 'Monthly Business Summary Report',
+              subtitle: `Period: ${rangeLabel}`,
+              columns: [
+                'Month',
+                'Units Sold',
+                'Sales (PKR)',
+                'COGS (PKR)',
+                'Gross Profit (PKR)',
+                'Expenses (PKR)',
+                'Net Profit (PKR)',
+                'Purchases (PKR)',
+              ],
+              rows,
+              summaryLines: [{ label: 'Months Included', value: String(rows.length) }],
+            });
+          })
+          .catch((err) => {
+            console.warn('Monthly report server fetch skipped:', err);
+            if (!cancelled) {
+              setServerFiscalReport(null);
+              void ensureDateRangeLoaded(fromDate, toDate, ['sales', 'purchases', 'expenses']);
+            }
+          })
+          .finally(() => {
+            if (!cancelled) setLoadingFiscalReport(false);
+          });
+        return () => {
+          cancelled = true;
+        };
+      }
+    }
+
+    setServerFiscalReport(null);
+    setLoadingFiscalReport(false);
+
+    if (reportType === 'inventory' || !fromDate || !toDate) return;
+
+    let minStart = fromDate;
+    if (reportType === 'product_performance') {
+      const startMs = Date.parse(`${fromDate}T00:00:00Z`);
+      const endMs = Date.parse(`${toDate}T00:00:00Z`);
+      const spanDays =
+        Number.isFinite(startMs) && Number.isFinite(endMs)
+          ? Math.max(1, Math.round((endMs - startMs) / 86_400_000) + 1)
+          : 30;
+      const prevTo = addDaysToIso(fromDate, -1);
+      const prevFrom = addDaysToIso(prevTo, -(spanDays - 1));
+      if (prevFrom < minStart) minStart = prevFrom;
+    }
+
+    if (minStart >= hotWindowCutoffIso) return;
+
+    let cols: HistoricalLedgerCollection[] = [];
+    if (reportType === 'sales' || reportType === 'seller_performance') {
+      cols = hasProductDimensionFilter ? ['sales', 'saleItems'] : ['sales'];
+    } else if (reportType === 'purchases') {
+      cols = ['purchases'];
+    } else if (reportType === 'expenses') {
+      cols = ['expenses'];
+    } else if (reportType === 'stock_movements') {
+      cols = ['stockMovements'];
+    } else if (reportType === 'profit_loss' || reportType === 'product_performance') {
+      cols = ['sales', 'saleItems', 'expenses'];
+    } else if (reportType === 'monthly_business') {
+      cols = hasProductDimensionFilter
+        ? ['sales', 'saleItems', 'purchases', 'expenses']
+        : ['sales', 'purchases', 'expenses'];
+    }
+
+    if (cols.length > 0) {
+      void ensureDateRangeLoaded(minStart, toDate, cols);
+    }
+  }, [
+    activeShopId,
+    reportType,
+    fromDate,
+    toDate,
+    hasAnyFilter,
+    hasProductDimensionFilter,
+    hotWindowCutoffIso,
+    ensureDateRangeLoaded,
+    sales.length,
+    purchases.length,
+    expenses.length,
+  ]);
+
+  const localReport = useMemo(
     () =>
       buildReportData(reportType, {
         fromDate,
@@ -307,6 +529,8 @@ export function ReportsPage() {
     ]
   );
 
+  const report = serverFiscalReport ?? localReport;
+
   const shopName = settings?.shopName || 'CareMart Shop Manager';
 
   const clearReportFilters = () => {
@@ -336,6 +560,7 @@ export function ReportsPage() {
             <h2 className="text-sm sm:text-base font-semibold text-[var(--cm-text-primary)]">Business Reports</h2>
             <p className="text-[11px] sm:text-xs text-[var(--cm-text-muted)]">
               Preview and export in PDF or Excel format.
+              {(rangeLoading || loadingFiscalReport) ? ' · Loading historical data…' : ''}
             </p>
           </div>
 

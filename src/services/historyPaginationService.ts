@@ -265,18 +265,39 @@ export async function fetchAllStockAdjustmentsForExport(
   shopId: string
 ): Promise<StockAdjustment[]> {
   const path = `shops/${shopId}/stockAdjustments`;
+  const PAGE_SIZE = 500;
   try {
-    const snap = await getDocs(
-      query(
-        collection(db, 'shops', shopId, 'stockAdjustments'),
+    const colRef = collection(db, 'shops', shopId, 'stockAdjustments');
+    const items: StockAdjustment[] = [];
+    const seenIds = new Set<string>();
+    let cursor: QueryDocumentSnapshot | null = null;
+
+    while (true) {
+      const constraints: QueryConstraint[] = [
         where('ownerUid', '==', shopId),
-        orderBy('createdAt', 'desc')
-      )
-    );
-    return snap.docs.map((d) => ({
-      id: d.id,
-      ...(d.data() as Omit<StockAdjustment, 'id'>),
-    }));
+        orderBy('createdAt', 'desc'),
+      ];
+      if (cursor) {
+        constraints.push(startAfter(cursor));
+      }
+      constraints.push(limit(PAGE_SIZE));
+
+      const snap = await getDocs(query(colRef, ...constraints));
+      for (const d of snap.docs) {
+        if (seenIds.has(d.id)) continue;
+        seenIds.add(d.id);
+        items.push({
+          id: d.id,
+          ...(d.data() as Omit<StockAdjustment, 'id'>),
+        });
+      }
+      if (snap.docs.length < PAGE_SIZE) {
+        break;
+      }
+      cursor = snap.docs[snap.docs.length - 1];
+    }
+
+    return items;
   } catch (err) {
     handleFirestoreError(err, OperationType.LIST, path);
   }

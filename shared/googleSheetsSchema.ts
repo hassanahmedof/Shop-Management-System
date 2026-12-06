@@ -114,6 +114,7 @@ export const SHEET_TABS: readonly SheetTabDefinition[] = [
     ],
     syncMode: 'upsert_by_id',
     idColumnIndex: 0,
+    deletedStatusColumnIndex: 11,
     columnFormats: [
       'text',
       'text',
@@ -176,11 +177,13 @@ export const SHEET_TABS: readonly SheetTabDefinition[] = [
       'Payment Method (Cash/Online)',
       'Notes',
       'Created Date',
+      'Status',
     ],
     syncMode: 'upsert_by_id',
     idColumnIndex: 0,
-    columnFormats: ['text', 'date', 'text', 'text', 'currency', 'text', 'text', 'date'],
-    columnWidths: [170, 120, 210, 155, 130, 185, 240, 145],
+    deletedStatusColumnIndex: 8,
+    columnFormats: ['text', 'date', 'text', 'text', 'currency', 'text', 'text', 'date', 'text'],
+    columnWidths: [170, 120, 210, 155, 130, 185, 240, 145, 110],
   },
   {
     name: 'Inventory',
@@ -376,3 +379,21 @@ export const SHEET_TAB_MAP: Record<SheetTabName, SheetTabDefinition> = SHEET_TAB
 export type SheetCellValue = string | number | boolean;
 
 export type SheetSyncPayload = Partial<Record<SheetTabName, SheetCellValue[][]>>;
+
+export type SheetsSyncExecutionMode = 'delta' | 'full_chunked';
+
+export type SheetDeletedIdsMap = Partial<Record<SheetTabName, string[]>>;
+
+export const SUMMARY_SHEET_TABS: readonly SheetTabName[] = [
+  'Daily Summary',
+  'Monthly Summary',
+  'Staff Performance',
+];
+
+export interface SheetsSyncRequestMeta {
+  syncMode?: SheetsSyncExecutionMode;
+  chunkIndex?: number;
+  totalChunks?: number;
+  partialTabs?: SheetTabName[];
+  deletedIds?: SheetDeletedIdsMap;
+}

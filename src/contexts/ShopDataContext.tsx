@@ -1,6 +1,8 @@
 import {
   collection,
   doc,
+  getDoc,
+  getDocs,
   limit,
   onSnapshot,
   orderBy,
@@ -14,6 +16,7 @@ import type { ReactNode } from 'react';
 import {
   createContext,
   startTransition,
+  useCallback,
   useContext,
   useEffect,
   useMemo,
@@ -42,9 +45,7 @@ import {
 } from '../services/catalogBackfillService';
 import {
   ensureUsernameStaffLookupIndexes,
-  getCatalogAllowedUids,
   reconcileStaffSaleToOwnerLedger,
-  syncStaffCatalogDocuments,
 } from '../services/staffService';
 import { scheduleCatalogIntelligenceBuild } from '../services/catalogIntelligenceService';
 import {
@@ -68,6 +69,25 @@ import {
   STAFF_SALES_LIVE_LIMIT,
   STOCK_ADJUSTMENTS_LIVE_LIMIT,
 } from '../services/historyPaginationService';
+import {
+  DEFAULT_CURSOR_PAGE_SIZE,
+  ENABLE_GROUP2_WINDOWING,
+  fetchDateRangeCollection,
+  fetchPaginatedCollectionPage,
+  fetchPurchaseItemsByPurchaseId,
+  fetchSaleItemsBySaleId,
+  fetchShopLifetimeKPIs,
+  fetchUndatedLedgerDocs,
+  getHotWindowCutoffIso,
+  HISTORICAL_LEDGER_DATE_FIELDS,
+  type HistoricalLedgerCollection,
+  invalidateRangeCache,
+  mergeLedgerCollections,
+  RANGE_CACHE_MAX_DOCS,
+  type ShopCompletenessStatus,
+  type ShopLifetimeKPIs,
+  verifyCollectionDateCompleteness,
+} from '../services/ledgerQueryService';
 import type {
   AdminMember,
   AuditLog,
@@ -95,18 +115,19 @@ import type {
   WebsiteOrderHeader,
   WebsiteOrderItem,
 } from '../types/shop';
+import { syncStorefrontMeta } from '../services/websiteOrderService';
 import {
-  computePendingWebsiteReservedByProduct,
-  syncStorefrontCatalogDocuments,
-  syncStorefrontMeta,
-} from '../services/websiteOrderService';
-import { getKarachiDateIso, roundMoney } from '../utils/formatters';
+  computeAllowedStaffUidsFromList,
+  computePendingReservationsFromOrders,
+  flushPendingCatalogProjectionRetries,
+  probeStorefrontCatalogEnabled,
+  setCachedCatalogProjectionContext,
+  syncCatalogProjectionsForStaffChange,
+} from '../services/catalogProjectionService';
+import { addDaysToIso, getKarachiDateIso } from '../utils/formatters';
 import {
   getEffectiveBaseUnit,
-  roundStockQty,
   sortCategoriesForDisplay,
-  toStaffPackagingUnits,
-  toStorefrontPackagingUnits,
 } from '../utils/packaging';
 import { useAuth } from './AuthContext';
 
@@ -135,6 +156,32 @@ interface ShopDataContextValue {
   storefrontCatalog: StorefrontCatalogItem[];
   websiteOrders: WebsiteOrder[];
   loading: boolean;
+  hotWindowCutoffIso: string;
+  lifetimeKPIs: ShopLifetimeKPIs | null;
+  lifetimeKPIsLoading: boolean;
+  refreshLifetimeKPIs: () => Promise<void>;
+  ensureDateRangeLoaded: (
+    fromDate: string,
+    toDate: string,
+    collections?: HistoricalLedgerCollection[]
+  ) => Promise<void>;
+  rangeLoading: boolean;
+  completenessStatus: ShopCompletenessStatus | null;
+  loadOlderSales: () => Promise<void>;
+  hasOlderSales: boolean;
+  loadingOlderSales: boolean;
+  loadOlderPurchases: () => Promise<void>;
+  hasOlderPurchases: boolean;
+  loadingOlderPurchases: boolean;
+  loadOlderExpenses: () => Promise<void>;
+  hasOlderExpenses: boolean;
+  loadingOlderExpenses: boolean;
+  loadOlderStockMovements: () => Promise<void>;
+  hasOlderStockMovements: boolean;
+  loadingOlderStockMovements: boolean;
+  syncHistoricalSaleRecord: (saleId: string) => Promise<void>;
+  syncHistoricalPurchaseRecord: (purchaseId: string) => Promise<void>;
+  syncHistoricalExpenseRecord: (expenseId: string, deleted?: boolean) => Promise<void>;
   auditLogsHasMore?: boolean;
   auditLogsLastDoc?: QueryDocumentSnapshot | null;
   backupsHasMore?: boolean;
@@ -162,13 +209,20 @@ export function ShopDataProvider({ children }: { children: ReactNode }) {
   const [suppliers, setSuppliers] = useState<Supplier[]>([]);
   const [products, setProducts] = useState<Product[]>([]);
   const [productTemplates, setProductTemplates] = useState<ProductTemplate[]>([]);
-  const [sales, setSales] = useState<Sale[]>([]);
-  const [saleItems, setSaleItems] = useState<SaleItem[]>([]);
-  const [purchases, setPurchases] = useState<Purchase[]>([]);
-  const [purchaseItems, setPurchaseItems] = useState<PurchaseItem[]>([]);
+  const [liveSales, setLiveSales] = useState<Sale[]>([]);
+  const [historicalSales, setHistoricalSales] = useState<Sale[]>([]);
+  const [liveSaleItems, setLiveSaleItems] = useState<SaleItem[]>([]);
+  const [historicalSaleItems, setHistoricalSaleItems] = useState<SaleItem[]>([]);
+  const [livePurchases, setLivePurchases] = useState<Purchase[]>([]);
+  const [unpaidPurchases, setUnpaidPurchases] = useState<Purchase[]>([]);
+  const [historicalPurchases, setHistoricalPurchases] = useState<Purchase[]>([]);
+  const [livePurchaseItems, setLivePurchaseItems] = useState<PurchaseItem[]>([]);
+  const [historicalPurchaseItems, setHistoricalPurchaseItems] = useState<PurchaseItem[]>([]);
   const [expenseCategories, setExpenseCategories] = useState<ExpenseCategory[]>([]);
-  const [expenses, setExpenses] = useState<Expense[]>([]);
-  const [stockMovements, setStockMovements] = useState<StockMovement[]>([]);
+  const [liveExpenses, setLiveExpenses] = useState<Expense[]>([]);
+  const [historicalExpenses, setHistoricalExpenses] = useState<Expense[]>([]);
+  const [liveStockMovements, setLiveStockMovements] = useState<StockMovement[]>([]);
+  const [historicalStockMovements, setHistoricalStockMovements] = useState<StockMovement[]>([]);
   const [stockAdjustments, setStockAdjustments] = useState<StockAdjustment[]>([]);
   const [inventoryBatches, setInventoryBatches] = useState<InventoryBatch[]>([]);
   const [auditLogs, setAuditLogs] = useState<AuditLog[]>([]);
@@ -193,8 +247,22 @@ export function ShopDataProvider({ children }: { children: ReactNode }) {
     useState<QueryDocumentSnapshot | null>(null);
   const [staffSalesHasMore, setStaffSalesHasMore] = useState(false);
   const [staffSalesLastDoc, setStaffSalesLastDoc] = useState<QueryDocumentSnapshot | null>(null);
+  const [lifetimeKPIs, setLifetimeKPIs] = useState<ShopLifetimeKPIs | null>(null);
+  const [lifetimeKPIsLoading, setLifetimeKPIsLoading] = useState(false);
+  const [rangeLoadingCount, setRangeLoadingCount] = useState(0);
+  const [completenessStatus, setCompletenessStatus] = useState<ShopCompletenessStatus | null>(null);
+  const [hasOlderSales, setHasOlderSales] = useState(false);
+  const [loadingOlderSales, setLoadingOlderSales] = useState(false);
+  const [hasOlderPurchases, setHasOlderPurchases] = useState(false);
+  const [loadingOlderPurchases, setLoadingOlderPurchases] = useState(false);
+  const [hasOlderExpenses, setHasOlderExpenses] = useState(false);
+  const [loadingOlderExpenses, setLoadingOlderExpenses] = useState(false);
+  const [hasOlderStockMovements, setHasOlderStockMovements] = useState(false);
+  const [loadingOlderStockMovements, setLoadingOlderStockMovements] = useState(false);
   const [loading, setLoading] = useState(true);
   const [liveListenersSettled, setLiveListenersSettled] = useState(false);
+
+  const hotWindowCutoffIso = useMemo(() => getHotWindowCutoffIso(), []);
 
   const websiteOrderItemUnsubsRef = useRef<{
     scopeKey: string;
@@ -234,42 +302,6 @@ function haveSameRawPackaging(
   return true;
 }
 
-function isProductSameForStaffSync(a: Product | undefined, b: Product): boolean {
-  if (!a) return false;
-  return (
-    a.name === b.name &&
-    a.categoryName === b.categoryName &&
-    a.brandName === b.brandName &&
-    a.salePrice === b.salePrice &&
-    (a.wholesalePrice ?? 0) === (b.wholesalePrice ?? 0) &&
-    a.currentStock === b.currentStock &&
-    (a.baseUnit || a.unit) === (b.baseUnit || b.unit) &&
-    (a.originType || '') === (b.originType || '') &&
-    (a.bottleSize || '') === (b.bottleSize || '') &&
-    (a.storageLocation || '') === (b.storageLocation || '') &&
-    Boolean(a.isReturnable) === Boolean(b.isReturnable) &&
-    (a.returnableUnitName || '') === (b.returnableUnitName || '') &&
-    (a.depositPerReturnable ?? 0) === (b.depositPerReturnable ?? 0) &&
-    Boolean(a.isActive) === Boolean(b.isActive) &&
-    haveSameRawPackaging(a.packagingUnits, b.packagingUnits)
-  );
-}
-
-function isProductSameForStorefrontSync(a: Product | undefined, b: Product): boolean {
-  if (!a) return false;
-  return (
-    a.name === b.name &&
-    a.categoryName === b.categoryName &&
-    a.brandName === b.brandName &&
-    a.salePrice === b.salePrice &&
-    a.currentStock === b.currentStock &&
-    (a.baseUnit || a.unit) === (b.baseUnit || b.unit) &&
-    (a.image || '') === (b.image || '') &&
-    Boolean(a.isActive) === Boolean(b.isActive) &&
-    haveSameRawPackaging(a.packagingUnits, b.packagingUnits)
-  );
-}
-
 function isProductSameForIntelligence(a: Product | undefined, b: Product): boolean {
   if (!a) return false;
   return (
@@ -290,134 +322,14 @@ function isProductSameForIntelligence(a: Product | undefined, b: Product): boole
   );
 }
 
-function clipField(val: string | undefined | null, maxLen: number): string {
-  return (val || '').trim().slice(0, maxLen);
-}
-
-function isStaffCatalogEntryInSync(
-  p: Product,
-  cur: StaffCatalogItem | undefined,
-  allowedStaffUidsKey: string
-): boolean {
-  if (!cur) return false;
-  const curAllowedKey = [...(cur.allowedStaffUids || [])].sort().join(',');
-  if (curAllowedKey !== allowedStaffUidsKey) return false;
-  const baseUnit = clipField(getEffectiveBaseUnit(p), 40);
-  if (
-    cur.name !== clipField(p.name, 180) ||
-    cur.categoryName !== clipField(p.categoryName, 100) ||
-    cur.brandName !== clipField(p.brandName, 100) ||
-    cur.salePrice !== Math.max(0, roundMoney(p.salePrice)) ||
-    (cur.wholesalePrice ?? 0) !== Math.max(0, roundMoney(p.wholesalePrice || 0)) ||
-    cur.currentStock !== Math.max(0, roundStockQty(p.currentStock)) ||
-    cur.unit !== baseUnit ||
-    (cur.baseUnit || cur.unit) !== baseUnit ||
-    (cur.originType || '') !== (p.originType || '') ||
-    (cur.bottleSize || '') !== clipField(p.bottleSize, 40) ||
-    (cur.storageLocation || '') !== clipField(p.storageLocation, 80) ||
-    Boolean(cur.isReturnable) !== Boolean(p.isReturnable) ||
-    (cur.returnableUnitName || '') !== clipField(p.returnableUnitName, 40) ||
-    (cur.depositPerReturnable ?? 0) !== Math.max(0, roundMoney(p.depositPerReturnable || 0)) ||
-    cur.isActive !== (p.isActive !== false)
-  ) {
-    return false;
-  }
-  const nextPkgs = toStaffPackagingUnits(p.packagingUnits, baseUnit);
-  const curPkgs = Array.isArray(cur.packagingUnits) ? cur.packagingUnits : [];
-  if (curPkgs.length !== nextPkgs.length) return false;
-  for (let i = 0; i < nextPkgs.length; i += 1) {
-    const a = curPkgs[i];
-    const b = nextPkgs[i];
-    if (
-      !a ||
-      a.unitName !== b.unitName ||
-      a.conversionQty !== b.conversionQty ||
-      (a.containsQty ?? 0) !== (b.containsQty ?? 0) ||
-      (a.parentUnitName || '') !== (b.parentUnitName || '') ||
-      Boolean(a.allowSale) !== Boolean(b.allowSale) ||
-      a.salePrice !== b.salePrice ||
-      (a.wholesalePrice ?? 0) !== (b.wholesalePrice ?? 0) ||
-      Boolean(a.isDefaultSale) !== Boolean(b.isDefaultSale)
-    ) {
-      return false;
-    }
-  }
-  return true;
-}
-
-function isStorefrontCatalogEntryInSync(
-  shopId: string,
-  p: Product,
-  cur: StorefrontCatalogItem | undefined,
-  pendingReservedQty: number
-): boolean {
-  if (!cur) return false;
-  const baseUnit = clipField(getEffectiveBaseUnit(p), 40) || 'Piece';
-  const availStock = Math.max(0, roundStockQty((p.currentStock || 0) - pendingReservedQty));
-  if (
-    cur.ownerUid !== shopId ||
-    cur.productId !== p.id ||
-    cur.name !== (clipField(p.name, 180) || 'Product') ||
-    (cur.category || '') !== clipField(p.categoryName, 100) ||
-    (cur.brand || '') !== clipField(p.brandName, 100) ||
-    cur.salePrice !== Math.max(0, roundMoney(p.salePrice)) ||
-    cur.currentStock !== availStock ||
-    cur.unit !== baseUnit ||
-    (cur.baseUnit || cur.unit) !== baseUnit ||
-    (cur.image || '') !== clipField(p.image, 500) ||
-    Boolean(cur.isActive) !== Boolean(p.isActive)
-  ) {
-    return false;
-  }
-  const nextPkgs = toStorefrontPackagingUnits(p.packagingUnits, baseUnit);
-  const curPkgs = Array.isArray(cur.packagingUnits) ? cur.packagingUnits : [];
-  if (curPkgs.length !== nextPkgs.length) return false;
-  for (let i = 0; i < nextPkgs.length; i += 1) {
-    const a = curPkgs[i];
-    const b = nextPkgs[i];
-    if (
-      !a ||
-      a.unitName !== b.unitName ||
-      a.conversionQty !== b.conversionQty ||
-      (a.containsQty ?? 0) !== (b.containsQty ?? 0) ||
-      (a.parentUnitName || '') !== (b.parentUnitName || '') ||
-      Boolean(a.allowSale) !== Boolean(b.allowSale) ||
-      a.salePrice !== b.salePrice ||
-      Boolean(a.isDefaultSale) !== Boolean(b.isDefaultSale)
-    ) {
-      return false;
-    }
-  }
-  return true;
-}
-
   const autoBackupAttemptedRef = useRef<string>('');
   const defaultCatsCheckedRef = useRef<string>('');
-  const prevStaffSyncStateRef = useRef<{
-    shopId: string;
-    productsById: Map<string, Product>;
-    staffMembers: StaffMember[] | null;
-    staffCatalog: StaffCatalogItem[] | null;
-  }>({
-    shopId: '',
-    productsById: new Map(),
-    staffMembers: null,
-    staffCatalog: null,
-  });
-  const staffSyncTimerRef = useRef<number | null>(null);
   const storefrontMetaSigRef = useRef<string>('');
-  const prevStorefrontSyncStateRef = useRef<{
-    shopId: string;
-    productsById: Map<string, Product>;
-    websiteOrders: WebsiteOrder[] | null;
-    storefrontCatalog: StorefrontCatalogItem[] | null;
-  }>({
+  const prevSettledAllowedStaffSigRef = useRef<{ shopId: string; sig: string }>({
     shopId: '',
-    productsById: new Map(),
-    websiteOrders: null,
-    storefrontCatalog: null,
+    sig: '',
   });
-  const storefrontSyncTimerRef = useRef<number | null>(null);
+  const catalogRetryFlushedShopRef = useRef<string>('');
   const catalogIntelPrevRef = useRef<{
     shopId: string;
     categories: Category[] | null;
@@ -441,6 +353,42 @@ function isStorefrontCatalogEntryInSync(
     staffSalesLen: 0,
     map: new Map(),
   });
+  const olderCursorsRef = useRef<{
+    sales: QueryDocumentSnapshot | null;
+    purchases: QueryDocumentSnapshot | null;
+    expenses: QueryDocumentSnapshot | null;
+    stockMovements: QueryDocumentSnapshot | null;
+  }>({
+    sales: null,
+    purchases: null,
+    expenses: null,
+    stockMovements: null,
+  });
+  const loadingOlderFlagsRef = useRef<{
+    sales: boolean;
+    purchases: boolean;
+    expenses: boolean;
+    stockMovements: boolean;
+  }>({
+    sales: false,
+    purchases: false,
+    expenses: false,
+    stockMovements: false,
+  });
+  const loadedRangesRef = useRef<
+    Array<{ shopId: string; col: HistoricalLedgerCollection; start: string; end: string }>
+  >([]);
+  const inFlightRangesRef = useRef<Map<string, Promise<void>>>(new Map());
+  const settledShopBootstrapRef = useRef<string>('');
+  const prevLiveLedgerRef = useRef<{
+    shopId: string;
+    liveSales: Sale[];
+    liveSaleItems: SaleItem[];
+    livePurchases: Purchase[];
+    liveExpenses: Expense[];
+    liveStockMovements: StockMovement[];
+  } | null>(null);
+  const kpiRefreshTimerRef = useRef<number | null>(null);
   const ownerCacheSaveTimerRef = useRef<number | null>(null);
   const ownerCacheIdleRef = useRef<number | null>(null);
   const cachedOwnerCatalogRef = useRef<{
@@ -451,10 +399,53 @@ function isStorefrontCatalogEntryInSync(
     hasTemplates: boolean;
   } | null>(null);
 
+  const resetGroup2LedgerState = useCallback(() => {
+    setHistoricalSales([]);
+    setHistoricalSaleItems([]);
+    setUnpaidPurchases([]);
+    setHistoricalPurchases([]);
+    setHistoricalPurchaseItems([]);
+    setHistoricalExpenses([]);
+    setHistoricalStockMovements([]);
+    setLifetimeKPIs(null);
+    setLifetimeKPIsLoading(false);
+    setRangeLoadingCount(0);
+    setCompletenessStatus(null);
+    setHasOlderSales(false);
+    setHasOlderPurchases(false);
+    setHasOlderExpenses(false);
+    setHasOlderStockMovements(false);
+    setLoadingOlderSales(false);
+    setLoadingOlderPurchases(false);
+    setLoadingOlderExpenses(false);
+    setLoadingOlderStockMovements(false);
+    olderCursorsRef.current = {
+      sales: null,
+      purchases: null,
+      expenses: null,
+      stockMovements: null,
+    };
+    loadingOlderFlagsRef.current = {
+      sales: false,
+      purchases: false,
+      expenses: false,
+      stockMovements: false,
+    };
+    loadedRangesRef.current = [];
+    inFlightRangesRef.current.clear();
+    settledShopBootstrapRef.current = '';
+    prevLiveLedgerRef.current = null;
+    if (kpiRefreshTimerRef.current !== null) {
+      window.clearTimeout(kpiRefreshTimerRef.current);
+      kpiRefreshTimerRef.current = null;
+    }
+  }, []);
+
   useEffect(() => {
     if (!user || !shopId || !sessionRole || initializingShop || !shopReady) {
       setLoading(true);
       setLiveListenersSettled(false);
+      resetGroup2LedgerState();
       setAuditLogsHasMore(false);
       setAuditLogsLastDoc(null);
       setBackupsHasMore(false);
@@ -468,19 +459,20 @@ function isStorefrontCatalogEntryInSync(
 
     // Strict RBAC Data Isolation: Sales Staff NEVER subscribe to business financial/product/supplier collections
     if (sessionRole === 'sales_staff') {
+      resetGroup2LedgerState();
       setSettings(null);
       setCategories([]);
       setBrands([]);
       setSuppliers([]);
       setProducts([]);
       setProductTemplates([]);
-      setSales([]);
-      setSaleItems([]);
-      setPurchases([]);
-      setPurchaseItems([]);
+      setLiveSales([]);
+      setLiveSaleItems([]);
+      setLivePurchases([]);
+      setLivePurchaseItems([]);
       setExpenseCategories([]);
-      setExpenses([]);
-      setStockMovements([]);
+      setLiveExpenses([]);
+      setLiveStockMovements([]);
       setStockAdjustments([]);
       setInventoryBatches([]);
       setAuditLogs([]);
@@ -556,7 +548,9 @@ function isStorefrontCatalogEntryInSync(
         const catPath = `shops/${shopId}/staffCatalog`;
         const catQ = query(
           collection(db, 'shops', shopId, 'staffCatalog'),
-          where('allowedStaffUids', 'array-contains', user.uid)
+          where('allowedStaffUids', 'array-contains', user.uid),
+          where('isActive', '==', true),
+          orderBy('name', 'asc')
         );
         let first = true;
         unsubs.push(
@@ -689,6 +683,9 @@ function isStorefrontCatalogEntryInSync(
     // Owner Workspace Subscriptions + Offline-First Permanent Catalog Warm-Start
     const uid = shopId;
     setLiveListenersSettled(false);
+    resetGroup2LedgerState();
+    setStaffCatalog([]);
+    setStorefrontCatalog([]);
 
     const cachedCatalog = loadCachedOwnerCatalog(uid);
     cachedOwnerCatalogRef.current = cachedCatalog
@@ -729,7 +726,7 @@ function isStorefrontCatalogEntryInSync(
     }
 
     let settledCount = 0;
-    const totalListeners = 23;
+    const totalListeners = ENABLE_GROUP2_WINDOWING ? 22 : 21;
     const markSettled = () => {
       settledCount += 1;
       if (settledCount >= totalListeners) {
@@ -838,13 +835,80 @@ function isStorefrontCatalogEntryInSync(
       listenList<ProductTemplate>('productTemplates', setProductTemplates, {
         protectEmptyOfflineCache: Boolean(cachedOwnerCatalogRef.current?.hasTemplates),
       }),
-      listenList<Sale>('sales', setSales, { transitionOnUpdates: true }),
-      listenList<SaleItem>('saleItems', setSaleItems, { transitionOnUpdates: true }),
-      listenList<Purchase>('purchases', setPurchases),
-      listenList<PurchaseItem>('purchaseItems', setPurchaseItems),
+      listenList<Sale>('sales', setLiveSales, {
+        transitionOnUpdates: true,
+        ...(ENABLE_GROUP2_WINDOWING
+          ? {
+              extraConstraints: [
+                where('saleDate', '>=', hotWindowCutoffIso),
+                orderBy('saleDate', 'desc'),
+              ],
+            }
+          : {}),
+      }),
+      listenList<SaleItem>('saleItems', setLiveSaleItems, {
+        transitionOnUpdates: true,
+        ...(ENABLE_GROUP2_WINDOWING
+          ? {
+              extraConstraints: [
+                where('saleDate', '>=', hotWindowCutoffIso),
+                orderBy('saleDate', 'desc'),
+              ],
+            }
+          : {}),
+      }),
+      listenList<Purchase>('purchases', setLivePurchases, {
+        ...(ENABLE_GROUP2_WINDOWING
+          ? {
+              extraConstraints: [
+                where('purchaseDate', '>=', hotWindowCutoffIso),
+                orderBy('purchaseDate', 'desc'),
+              ],
+            }
+          : {}),
+      }),
+      ...(ENABLE_GROUP2_WINDOWING
+        ? [
+            listenList<Purchase>('purchases', setUnpaidPurchases, {
+              extraConstraints: [
+                where('balanceDue', '>', 0),
+                orderBy('balanceDue', 'desc'),
+              ],
+            }),
+          ]
+        : []),
+      listenList<PurchaseItem>('purchaseItems', setLivePurchaseItems, {
+        ...(ENABLE_GROUP2_WINDOWING
+          ? {
+              extraConstraints: [
+                where('purchaseDate', '>=', hotWindowCutoffIso),
+                orderBy('purchaseDate', 'desc'),
+              ],
+            }
+          : {}),
+      }),
       listenList<ExpenseCategory>('expenseCategories', setExpenseCategories),
-      listenList<Expense>('expenses', setExpenses),
-      listenList<StockMovement>('stockMovements', setStockMovements, { transitionOnUpdates: true }),
+      listenList<Expense>('expenses', setLiveExpenses, {
+        ...(ENABLE_GROUP2_WINDOWING
+          ? {
+              extraConstraints: [
+                where('expenseDate', '>=', hotWindowCutoffIso),
+                orderBy('expenseDate', 'desc'),
+              ],
+            }
+          : {}),
+      }),
+      listenList<StockMovement>('stockMovements', setLiveStockMovements, {
+        transitionOnUpdates: true,
+        ...(ENABLE_GROUP2_WINDOWING
+          ? {
+              extraConstraints: [
+                where('movementDate', '>=', hotWindowCutoffIso),
+                orderBy('movementDate', 'desc'),
+              ],
+            }
+          : {}),
+      }),
       listenList<StockAdjustment>('stockAdjustments', setStockAdjustments, {
         transitionOnUpdates: true,
         extraConstraints: [orderBy('createdAt', 'desc'), limit(STOCK_ADJUSTMENTS_LIVE_LIMIT)],
@@ -877,11 +941,9 @@ function isStorefrontCatalogEntryInSync(
       }),
       listenList<StaffMember>('staff', setStaffMembers),
       listenList<AdminMember>('adminMembers', setAdminMembers),
-      listenList<StaffCatalogItem>('staffCatalog', setStaffCatalog),
       listenList<StaffSale>('staffSales', setStaffSales, {
         extraConstraints: [where('syncedToLedger', '==', false)],
       }),
-      listenList<StorefrontCatalogItem>('storefrontCatalog', setStorefrontCatalog),
       listenList<WebsiteOrderHeader & { items?: WebsiteOrderItem[] }>(
         'websiteOrders',
         setRawWebsiteOrders,
@@ -903,6 +965,8 @@ function isStorefrontCatalogEntryInSync(
     shopId,
     initializingShop,
     shopReady,
+    hotWindowCutoffIso,
+    resetGroup2LedgerState,
     staffProfile?.isActive,
     staffProfile?.permissions?.canViewStock,
     staffProfile?.permissions?.canAddSales,
@@ -1017,6 +1081,622 @@ function isStorefrontCatalogEntryInSync(
     };
   }, []);
 
+  const sales = useMemo(
+    () =>
+      ENABLE_GROUP2_WINDOWING
+        ? mergeLedgerCollections(liveSales, historicalSales)
+        : liveSales,
+    [liveSales, historicalSales]
+  );
+
+  const saleItems = useMemo(
+    () =>
+      ENABLE_GROUP2_WINDOWING
+        ? mergeLedgerCollections(liveSaleItems, historicalSaleItems)
+        : liveSaleItems,
+    [liveSaleItems, historicalSaleItems]
+  );
+
+  const purchases = useMemo(() => {
+    if (!ENABLE_GROUP2_WINDOWING) return livePurchases;
+    // Note: cancelPurchase preserves balanceDue > 0 on cancelled POs, so exclude cancelled from unpaidPurchases
+    const openUnpaid = unpaidPurchases.filter((p) => p.status !== 'cancelled');
+    return mergeLedgerCollections(
+      mergeLedgerCollections(livePurchases, openUnpaid),
+      historicalPurchases
+    );
+  }, [livePurchases, unpaidPurchases, historicalPurchases]);
+
+  const purchaseItems = useMemo(
+    () =>
+      ENABLE_GROUP2_WINDOWING
+        ? mergeLedgerCollections(livePurchaseItems, historicalPurchaseItems)
+        : livePurchaseItems,
+    [livePurchaseItems, historicalPurchaseItems]
+  );
+
+  const expenses = useMemo(
+    () =>
+      ENABLE_GROUP2_WINDOWING
+        ? mergeLedgerCollections(liveExpenses, historicalExpenses)
+        : liveExpenses,
+    [liveExpenses, historicalExpenses]
+  );
+
+  const stockMovements = useMemo(
+    () =>
+      ENABLE_GROUP2_WINDOWING
+        ? mergeLedgerCollections(liveStockMovements, historicalStockMovements)
+        : liveStockMovements,
+    [liveStockMovements, historicalStockMovements]
+  );
+
+  const refreshLifetimeKPIs = useCallback(async () => {
+    if (!ENABLE_GROUP2_WINDOWING || sessionRole !== 'owner' || !shopId) return;
+    setLifetimeKPIsLoading(true);
+    try {
+      const kpis = await fetchShopLifetimeKPIs(shopId);
+      setLifetimeKPIs(kpis);
+    } catch (err) {
+      console.warn('Failed to refresh lifetime KPIs:', err);
+    } finally {
+      setLifetimeKPIsLoading(false);
+    }
+  }, [sessionRole, shopId]);
+
+  const ensureDateRangeLoaded = useCallback(
+    async (
+      fromDate: string,
+      toDate: string,
+      collections: HistoricalLedgerCollection[] = ['sales', 'saleItems', 'purchases', 'expenses']
+    ): Promise<void> => {
+      if (!ENABLE_GROUP2_WINDOWING || sessionRole !== 'owner' || !shopId) return;
+      if (!fromDate || !toDate) return;
+      const start = fromDate <= toDate ? fromDate : toDate;
+      const end = fromDate <= toDate ? toDate : fromDate;
+      if (start >= hotWindowCutoffIso) return;
+      const dayBeforeCutoff = addDaysToIso(hotWindowCutoffIso, -1);
+      const fetchEnd = end < hotWindowCutoffIso ? end : dayBeforeCutoff;
+      if (fetchEnd < start) return;
+
+      const uniqueCols = Array.from(new Set(collections));
+      const pendingTasks: Promise<void>[] = [];
+
+      for (const col of uniqueCols) {
+        const covered = loadedRangesRef.current.some(
+          (r) => r.shopId === shopId && r.col === col && r.start <= start && r.end >= fetchEnd
+        );
+        if (covered) continue;
+
+        const flightKey = `${shopId}:${col}:${start}:${fetchEnd}`;
+        let task = inFlightRangesRef.current.get(flightKey);
+        if (!task) {
+          const dateField = HISTORICAL_LEDGER_DATE_FIELDS[col];
+          task = (async () => {
+            const rows = await fetchDateRangeCollection<{ id: string }>(
+              shopId,
+              col,
+              dateField,
+              start,
+              fetchEnd
+            );
+            loadedRangesRef.current.push({ shopId, col, start, end: fetchEnd });
+            if (rows.length > 0) {
+              if (col === 'sales') {
+                setHistoricalSales((prev) =>
+                  mergeLedgerCollections(rows as Sale[], prev).slice(0, RANGE_CACHE_MAX_DOCS)
+                );
+              } else if (col === 'saleItems') {
+                setHistoricalSaleItems((prev) =>
+                  mergeLedgerCollections(rows as SaleItem[], prev).slice(0, RANGE_CACHE_MAX_DOCS)
+                );
+              } else if (col === 'purchases') {
+                setHistoricalPurchases((prev) =>
+                  mergeLedgerCollections(rows as Purchase[], prev).slice(0, RANGE_CACHE_MAX_DOCS)
+                );
+              } else if (col === 'purchaseItems') {
+                setHistoricalPurchaseItems((prev) =>
+                  mergeLedgerCollections(rows as PurchaseItem[], prev).slice(0, RANGE_CACHE_MAX_DOCS)
+                );
+              } else if (col === 'expenses') {
+                setHistoricalExpenses((prev) =>
+                  mergeLedgerCollections(rows as Expense[], prev).slice(0, RANGE_CACHE_MAX_DOCS)
+                );
+              } else if (col === 'stockMovements') {
+                setHistoricalStockMovements((prev) =>
+                  mergeLedgerCollections(rows as StockMovement[], prev).slice(0, RANGE_CACHE_MAX_DOCS)
+                );
+              }
+            }
+          })().finally(() => {
+            inFlightRangesRef.current.delete(flightKey);
+          });
+          inFlightRangesRef.current.set(flightKey, task);
+        }
+        pendingTasks.push(task);
+      }
+
+      if (pendingTasks.length === 0) return;
+      setRangeLoadingCount((c) => c + 1);
+      try {
+        await Promise.all(pendingTasks);
+      } finally {
+        setRangeLoadingCount((c) => Math.max(0, c - 1));
+      }
+    },
+    [sessionRole, shopId, hotWindowCutoffIso]
+  );
+
+  const loadOlderSales = useCallback(async () => {
+    if (
+      !ENABLE_GROUP2_WINDOWING ||
+      sessionRole !== 'owner' ||
+      !shopId ||
+      loadingOlderFlagsRef.current.sales
+    ) {
+      return;
+    }
+    loadingOlderFlagsRef.current.sales = true;
+    setLoadingOlderSales(true);
+    try {
+      const res = await fetchPaginatedCollectionPage<Sale>(shopId, 'sales', 'saleDate', {
+        pageSize: DEFAULT_CURSOR_PAGE_SIZE,
+        afterDoc: olderCursorsRef.current.sales,
+        direction: 'desc',
+        extraConstraints: [where('saleDate', '<', hotWindowCutoffIso)],
+      });
+      olderCursorsRef.current.sales = res.lastDoc;
+      setHasOlderSales(res.hasMore);
+      if (res.items.length > 0) {
+        setHistoricalSales((prev) => mergeLedgerCollections(prev, res.items));
+        const validDates = res.items
+          .map((s) => s.saleDate)
+          .filter((d) => /^\d{4}-\d{2}-\d{2}$/.test(d))
+          .sort();
+        if (validDates.length > 0) {
+          try {
+            const pageItems = await fetchDateRangeCollection<SaleItem>(
+              shopId,
+              'saleItems',
+              'saleDate',
+              validDates[0],
+              validDates[validDates.length - 1]
+            );
+            if (pageItems.length > 0) {
+              setHistoricalSaleItems((prev) => mergeLedgerCollections(prev, pageItems));
+            }
+          } catch {
+            // Line items will still load on demand on click/edit
+          }
+        }
+      }
+    } finally {
+      loadingOlderFlagsRef.current.sales = false;
+      setLoadingOlderSales(false);
+    }
+  }, [sessionRole, shopId, hotWindowCutoffIso]);
+
+  const loadOlderPurchases = useCallback(async () => {
+    if (
+      !ENABLE_GROUP2_WINDOWING ||
+      sessionRole !== 'owner' ||
+      !shopId ||
+      loadingOlderFlagsRef.current.purchases
+    ) {
+      return;
+    }
+    loadingOlderFlagsRef.current.purchases = true;
+    setLoadingOlderPurchases(true);
+    try {
+      const res = await fetchPaginatedCollectionPage<Purchase>(
+        shopId,
+        'purchases',
+        'purchaseDate',
+        {
+          pageSize: DEFAULT_CURSOR_PAGE_SIZE,
+          afterDoc: olderCursorsRef.current.purchases,
+          direction: 'desc',
+          extraConstraints: [where('purchaseDate', '<', hotWindowCutoffIso)],
+        }
+      );
+      olderCursorsRef.current.purchases = res.lastDoc;
+      setHasOlderPurchases(res.hasMore);
+      if (res.items.length > 0) {
+        setHistoricalPurchases((prev) => mergeLedgerCollections(prev, res.items));
+        const validDates = res.items
+          .map((p) => p.purchaseDate)
+          .filter((d) => /^\d{4}-\d{2}-\d{2}$/.test(d))
+          .sort();
+        if (validDates.length > 0) {
+          try {
+            const pageItems = await fetchDateRangeCollection<PurchaseItem>(
+              shopId,
+              'purchaseItems',
+              'purchaseDate',
+              validDates[0],
+              validDates[validDates.length - 1]
+            );
+            if (pageItems.length > 0) {
+              setHistoricalPurchaseItems((prev) => mergeLedgerCollections(prev, pageItems));
+            }
+          } catch {
+            // Line items will still load on demand
+          }
+        }
+      }
+    } finally {
+      loadingOlderFlagsRef.current.purchases = false;
+      setLoadingOlderPurchases(false);
+    }
+  }, [sessionRole, shopId, hotWindowCutoffIso]);
+
+  const loadOlderExpenses = useCallback(async () => {
+    if (
+      !ENABLE_GROUP2_WINDOWING ||
+      sessionRole !== 'owner' ||
+      !shopId ||
+      loadingOlderFlagsRef.current.expenses
+    ) {
+      return;
+    }
+    loadingOlderFlagsRef.current.expenses = true;
+    setLoadingOlderExpenses(true);
+    try {
+      const res = await fetchPaginatedCollectionPage<Expense>(
+        shopId,
+        'expenses',
+        'expenseDate',
+        {
+          pageSize: DEFAULT_CURSOR_PAGE_SIZE,
+          afterDoc: olderCursorsRef.current.expenses,
+          direction: 'desc',
+          extraConstraints: [where('expenseDate', '<', hotWindowCutoffIso)],
+        }
+      );
+      olderCursorsRef.current.expenses = res.lastDoc;
+      setHasOlderExpenses(res.hasMore);
+      if (res.items.length > 0) {
+        setHistoricalExpenses((prev) => mergeLedgerCollections(prev, res.items));
+      }
+    } finally {
+      loadingOlderFlagsRef.current.expenses = false;
+      setLoadingOlderExpenses(false);
+    }
+  }, [sessionRole, shopId, hotWindowCutoffIso]);
+
+  const loadOlderStockMovements = useCallback(async () => {
+    if (
+      !ENABLE_GROUP2_WINDOWING ||
+      sessionRole !== 'owner' ||
+      !shopId ||
+      loadingOlderFlagsRef.current.stockMovements
+    ) {
+      return;
+    }
+    loadingOlderFlagsRef.current.stockMovements = true;
+    setLoadingOlderStockMovements(true);
+    try {
+      const res = await fetchPaginatedCollectionPage<StockMovement>(
+        shopId,
+        'stockMovements',
+        'movementDate',
+        {
+          pageSize: DEFAULT_CURSOR_PAGE_SIZE,
+          afterDoc: olderCursorsRef.current.stockMovements,
+          direction: 'desc',
+          extraConstraints: [where('movementDate', '<', hotWindowCutoffIso)],
+        }
+      );
+      olderCursorsRef.current.stockMovements = res.lastDoc;
+      setHasOlderStockMovements(res.hasMore);
+      if (res.items.length > 0) {
+        setHistoricalStockMovements((prev) => mergeLedgerCollections(prev, res.items));
+      }
+    } finally {
+      loadingOlderFlagsRef.current.stockMovements = false;
+      setLoadingOlderStockMovements(false);
+    }
+  }, [sessionRole, shopId, hotWindowCutoffIso]);
+
+  const syncHistoricalSaleRecord = useCallback(
+    async (saleId: string) => {
+      if (!shopId || sessionRole !== 'owner' || !saleId) return;
+      try {
+        const [saleSnap, nextItems] = await Promise.all([
+          getDoc(doc(db, 'shops', shopId, 'sales', saleId)),
+          fetchSaleItemsBySaleId(shopId, saleId),
+        ]);
+        if (saleSnap.exists()) {
+          const freshSale = {
+            id: saleSnap.id,
+            ...(saleSnap.data() as Omit<Sale, 'id'>),
+          };
+          setHistoricalSales((prev) => {
+            if (freshSale.saleDate >= hotWindowCutoffIso) {
+              return prev.filter((s) => s.id !== saleId);
+            }
+            const exists = prev.some((s) => s.id === saleId);
+            return exists
+              ? prev.map((s) => (s.id === saleId ? freshSale : s))
+              : [freshSale, ...prev];
+          });
+        }
+        setHistoricalSaleItems((prev) => {
+          const withoutSale = prev.filter((i) => i.saleId !== saleId);
+          const olderItems = nextItems.filter((i) => i.saleDate < hotWindowCutoffIso);
+          return olderItems.length > 0
+            ? mergeLedgerCollections(olderItems, withoutSale)
+            : withoutSale;
+        });
+        invalidateRangeCache(shopId, 'sales');
+        invalidateRangeCache(shopId, 'saleItems');
+        loadedRangesRef.current = loadedRangesRef.current.filter(
+          (r) => !(r.shopId === shopId && (r.col === 'sales' || r.col === 'saleItems'))
+        );
+        void refreshLifetimeKPIs();
+      } catch (err) {
+        console.warn('Failed to sync historical sale record:', err);
+      }
+    },
+    [shopId, sessionRole, hotWindowCutoffIso, refreshLifetimeKPIs]
+  );
+
+  const syncHistoricalPurchaseRecord = useCallback(
+    async (purchaseId: string) => {
+      if (!shopId || sessionRole !== 'owner' || !purchaseId) return;
+      try {
+        const [poSnap, nextItems] = await Promise.all([
+          getDoc(doc(db, 'shops', shopId, 'purchases', purchaseId)),
+          fetchPurchaseItemsByPurchaseId(shopId, purchaseId),
+        ]);
+        if (poSnap.exists()) {
+          const freshPo = {
+            id: poSnap.id,
+            ...(poSnap.data() as Omit<Purchase, 'id'>),
+          };
+          setHistoricalPurchases((prev) => {
+            if (freshPo.purchaseDate >= hotWindowCutoffIso) {
+              return prev.filter((p) => p.id !== purchaseId);
+            }
+            const exists = prev.some((p) => p.id === purchaseId);
+            return exists
+              ? prev.map((p) => (p.id === purchaseId ? freshPo : p))
+              : [freshPo, ...prev];
+          });
+        }
+        setHistoricalPurchaseItems((prev) => {
+          const withoutPo = prev.filter((i) => i.purchaseId !== purchaseId);
+          const olderItems = nextItems.filter((i) => i.purchaseDate < hotWindowCutoffIso);
+          return olderItems.length > 0
+            ? mergeLedgerCollections(olderItems, withoutPo)
+            : withoutPo;
+        });
+        invalidateRangeCache(shopId, 'purchases');
+        invalidateRangeCache(shopId, 'purchaseItems');
+        loadedRangesRef.current = loadedRangesRef.current.filter(
+          (r) => !(r.shopId === shopId && (r.col === 'purchases' || r.col === 'purchaseItems'))
+        );
+        void refreshLifetimeKPIs();
+      } catch (err) {
+        console.warn('Failed to sync historical purchase record:', err);
+      }
+    },
+    [shopId, sessionRole, hotWindowCutoffIso, refreshLifetimeKPIs]
+  );
+
+  const syncHistoricalExpenseRecord = useCallback(
+    async (expenseId: string, deleted = false) => {
+      if (!shopId || sessionRole !== 'owner' || !expenseId) return;
+      try {
+        if (deleted) {
+          setHistoricalExpenses((prev) => prev.filter((e) => e.id !== expenseId));
+        } else {
+          const expSnap = await getDoc(doc(db, 'shops', shopId, 'expenses', expenseId));
+          if (expSnap.exists()) {
+            const freshExp = {
+              id: expSnap.id,
+              ...(expSnap.data() as Omit<Expense, 'id'>),
+            };
+            setHistoricalExpenses((prev) => {
+              if (freshExp.expenseDate >= hotWindowCutoffIso) {
+                return prev.filter((e) => e.id !== expenseId);
+              }
+              const exists = prev.some((e) => e.id === expenseId);
+              return exists
+                ? prev.map((e) => (e.id === expenseId ? freshExp : e))
+                : [freshExp, ...prev];
+            });
+          } else {
+            setHistoricalExpenses((prev) => prev.filter((e) => e.id !== expenseId));
+          }
+        }
+        invalidateRangeCache(shopId, 'expenses');
+        loadedRangesRef.current = loadedRangesRef.current.filter(
+          (r) => !(r.shopId === shopId && r.col === 'expenses')
+        );
+        void refreshLifetimeKPIs();
+      } catch (err) {
+        console.warn('Failed to sync historical expense record:', err);
+      }
+    },
+    [shopId, sessionRole, hotWindowCutoffIso, refreshLifetimeKPIs]
+  );
+
+  // Bootstrap Group 2 KPIs, completeness check, older-page availability & live mutation invalidation
+  useEffect(() => {
+    if (!ENABLE_GROUP2_WINDOWING || sessionRole !== 'owner' || !shopId || !liveListenersSettled) {
+      return;
+    }
+
+    if (settledShopBootstrapRef.current !== shopId) {
+      settledShopBootstrapRef.current = shopId;
+      prevLiveLedgerRef.current = {
+        shopId,
+        liveSales,
+        liveSaleItems,
+        livePurchases,
+        liveExpenses,
+        liveStockMovements,
+      };
+
+      void refreshLifetimeKPIs();
+
+      void verifyCollectionDateCompleteness(shopId)
+        .then(async (status) => {
+          setCompletenessStatus(status);
+          if (status.allComplete) return;
+          const tasks: Promise<void>[] = [];
+          if (status.collections.sales.missingCount > 0) {
+            tasks.push(
+              fetchUndatedLedgerDocs<Sale>(shopId, 'sales').then((rows) => {
+                if (rows.length > 0) {
+                  setHistoricalSales((prev) => mergeLedgerCollections(prev, rows));
+                }
+              })
+            );
+          }
+          if (status.collections.saleItems.missingCount > 0) {
+            tasks.push(
+              fetchUndatedLedgerDocs<SaleItem>(shopId, 'saleItems').then((rows) => {
+                if (rows.length > 0) {
+                  setHistoricalSaleItems((prev) => mergeLedgerCollections(prev, rows));
+                }
+              })
+            );
+          }
+          if (status.collections.purchases.missingCount > 0) {
+            tasks.push(
+              fetchUndatedLedgerDocs<Purchase>(shopId, 'purchases').then((rows) => {
+                if (rows.length > 0) {
+                  setHistoricalPurchases((prev) => mergeLedgerCollections(prev, rows));
+                }
+              })
+            );
+          }
+          if (status.collections.purchaseItems.missingCount > 0) {
+            tasks.push(
+              fetchUndatedLedgerDocs<PurchaseItem>(shopId, 'purchaseItems').then((rows) => {
+                if (rows.length > 0) {
+                  setHistoricalPurchaseItems((prev) => mergeLedgerCollections(prev, rows));
+                }
+              })
+            );
+          }
+          if (status.collections.expenses.missingCount > 0) {
+            tasks.push(
+              fetchUndatedLedgerDocs<Expense>(shopId, 'expenses').then((rows) => {
+                if (rows.length > 0) {
+                  setHistoricalExpenses((prev) => mergeLedgerCollections(prev, rows));
+                }
+              })
+            );
+          }
+          if (status.collections.stockMovements.missingCount > 0) {
+            tasks.push(
+              fetchUndatedLedgerDocs<StockMovement>(shopId, 'stockMovements').then((rows) => {
+                if (rows.length > 0) {
+                  setHistoricalStockMovements((prev) => mergeLedgerCollections(prev, rows));
+                }
+              })
+            );
+          }
+          await Promise.all(tasks);
+        })
+        .catch((err) => {
+          console.warn('Collection date completeness check skipped:', err);
+        });
+
+      const probeOlderExists = async (
+        colName: 'sales' | 'purchases' | 'expenses' | 'stockMovements',
+        dateField: string
+      ): Promise<boolean> => {
+        try {
+          const snap = await getDocs(
+            query(
+              collection(db, 'shops', shopId, colName),
+              where('ownerUid', '==', shopId),
+              where(dateField, '<', hotWindowCutoffIso),
+              orderBy(dateField, 'desc'),
+              limit(1)
+            )
+          );
+          return !snap.empty;
+        } catch {
+          return false;
+        }
+      };
+
+      void Promise.all([
+        probeOlderExists('sales', 'saleDate').then(setHasOlderSales),
+        probeOlderExists('purchases', 'purchaseDate').then(setHasOlderPurchases),
+        probeOlderExists('expenses', 'expenseDate').then(setHasOlderExpenses),
+        probeOlderExists('stockMovements', 'movementDate').then(setHasOlderStockMovements),
+      ]);
+      return;
+    }
+
+    const prev = prevLiveLedgerRef.current;
+    if (!prev || prev.shopId !== shopId) {
+      prevLiveLedgerRef.current = {
+        shopId,
+        liveSales,
+        liveSaleItems,
+        livePurchases,
+        liveExpenses,
+        liveStockMovements,
+      };
+      return;
+    }
+
+    const changedCols: HistoricalLedgerCollection[] = [];
+    if (prev.liveSales !== liveSales) changedCols.push('sales');
+    if (prev.liveSaleItems !== liveSaleItems) changedCols.push('saleItems');
+    if (prev.livePurchases !== livePurchases) changedCols.push('purchases');
+    if (prev.liveExpenses !== liveExpenses) changedCols.push('expenses');
+    if (prev.liveStockMovements !== liveStockMovements) changedCols.push('stockMovements');
+
+    prevLiveLedgerRef.current = {
+      shopId,
+      liveSales,
+      liveSaleItems,
+      livePurchases,
+      liveExpenses,
+      liveStockMovements,
+    };
+
+    if (changedCols.length === 0) return;
+
+    for (const col of changedCols) {
+      invalidateRangeCache(shopId, col);
+    }
+    const changedSet = new Set(changedCols);
+    loadedRangesRef.current = loadedRangesRef.current.filter(
+      (r) => !(r.shopId === shopId && changedSet.has(r.col))
+    );
+
+    const kpiAffected = changedCols.some((c) => c !== 'stockMovements');
+    if (kpiAffected) {
+      if (kpiRefreshTimerRef.current !== null) {
+        window.clearTimeout(kpiRefreshTimerRef.current);
+      }
+      kpiRefreshTimerRef.current = window.setTimeout(() => {
+        kpiRefreshTimerRef.current = null;
+        void refreshLifetimeKPIs();
+      }, 800);
+    }
+  }, [
+    sessionRole,
+    shopId,
+    liveListenersSettled,
+    hotWindowCutoffIso,
+    liveSales,
+    liveSaleItems,
+    livePurchases,
+    liveExpenses,
+    liveStockMovements,
+    refreshLifetimeKPIs,
+  ]);
+
   const websiteOrders = useMemo<WebsiteOrder[]>(
     () =>
       rawWebsiteOrders.map((header) => {
@@ -1104,99 +1784,44 @@ function isStorefrontCatalogEntryInSync(
       });
   }, [sessionRole, shopId, liveListenersSettled, categories, brands, products, productTemplates]);
 
-  // Owner: keep sanitized staffCatalog synchronized incrementally (debounced, zero JSON.stringify)
+  // Owner: maintain write-through projection context cache (no live listeners on staffCatalog/storefrontCatalog)
   useEffect(() => {
     if (sessionRole !== 'owner' || !shopId || !liveListenersSettled) return;
-    const allowedUids = getCatalogAllowedUids(staffMembers);
-    if ((staffMembers.length === 0 || allowedUids.length === 0) && staffCatalog.length === 0) {
+    const allowedStaffUids = computeAllowedStaffUidsFromList(staffMembers);
+    const pendingReservedByProduct = computePendingReservationsFromOrders(websiteOrders);
+    setCachedCatalogProjectionContext(shopId, {
+      allowedStaffUids,
+      pendingReservedByProduct,
+    });
+
+    const sig = [...allowedStaffUids].sort().join(',');
+    const prev = prevSettledAllowedStaffSigRef.current;
+    if (prev.shopId !== shopId) {
+      prevSettledAllowedStaffSigRef.current = { shopId, sig };
       return;
     }
-
-    const prev = prevStaffSyncStateRef.current;
-    const isSameShop = prev.shopId === shopId;
-    const staffMembersChanged = !isSameShop || prev.staffMembers !== staffMembers;
-    const staffCatalogChanged = !isSameShop || prev.staffCatalog !== staffCatalog;
-
-    const changedProductIds = new Set<string>();
-    const nextProductsById = new Map<string, Product>();
-    let countOrKeysChanged = !isSameShop || products.length !== prev.productsById.size;
-
-    for (const p of products) {
-      nextProductsById.set(p.id, p);
-      const prevProd = prev.productsById.get(p.id);
-      if (!prevProd) {
-        countOrKeysChanged = true;
-      } else if (!isProductSameForStaffSync(prevProd, p)) {
-        changedProductIds.add(p.id);
+    if (prev.sig !== sig) {
+      prevSettledAllowedStaffSigRef.current = { shopId, sig };
+      if (products.length > 0) {
+        void syncCatalogProjectionsForStaffChange(shopId, staffMembers, products).catch((err) => {
+          console.error('Staff catalog write-through sync error:', err);
+        });
       }
     }
+  }, [sessionRole, shopId, liveListenersSettled, staffMembers, websiteOrders, products]);
 
-    prevStaffSyncStateRef.current = {
-      shopId,
-      productsById: nextProductsById,
-      staffMembers,
-      staffCatalog,
-    };
+  // Owner: probe storefront opt-in flag & flush any deferred catalog projection retries once per shop load
+  useEffect(() => {
+    if (sessionRole !== 'owner' || !shopId || !liveListenersSettled) return;
+    if (catalogRetryFlushedShopRef.current === shopId) return;
+    catalogRetryFlushedShopRef.current = shopId;
 
-    const allowedUidsKey = [...allowedUids].sort().join(',');
-    const canScopeToChangedIds =
-      !staffMembersChanged &&
-      !staffCatalogChanged &&
-      !countOrKeysChanged &&
-      changedProductIds.size > 0 &&
-      staffCatalog.length === products.length;
-
-    if (
-      !staffMembersChanged &&
-      !staffCatalogChanged &&
-      !countOrKeysChanged &&
-      changedProductIds.size === 0
-    ) {
-      return;
-    }
-
-    const existingMap = new Map(staffCatalog.map((c) => [c.productId, c]));
-    let anyDiff = staffCatalog.length !== products.length;
-    if (!anyDiff) {
-      const targetList = canScopeToChangedIds
-        ? products.filter((p) => changedProductIds.has(p.id))
-        : products;
-      for (const p of targetList) {
-        if (!isStaffCatalogEntryInSync(p, existingMap.get(p.id), allowedUidsKey)) {
-          anyDiff = true;
-          break;
-        }
-      }
-    }
-
-    if (!anyDiff) return;
-
-    if (staffSyncTimerRef.current !== null) {
-      window.clearTimeout(staffSyncTimerRef.current);
-      staffSyncTimerRef.current = null;
-    }
-
-    const scopedIds = canScopeToChangedIds ? changedProductIds : undefined;
-    staffSyncTimerRef.current = window.setTimeout(() => {
-      staffSyncTimerRef.current = null;
-      void syncStaffCatalogDocuments(
-        shopId,
-        products,
-        staffMembers,
-        staffCatalog,
-        scopedIds ? { onlyProductIds: scopedIds } : undefined
-      ).catch((err) => {
-        console.error('Staff catalog sync error:', err);
+    void probeStorefrontCatalogEnabled(shopId, products.length > 0)
+      .then(() => flushPendingCatalogProjectionRetries(shopId))
+      .catch((err) => {
+        console.warn('Catalog projection retry flush skipped:', err);
       });
-    }, 650);
-
-    return () => {
-      if (staffSyncTimerRef.current !== null) {
-        window.clearTimeout(staffSyncTimerRef.current);
-        staffSyncTimerRef.current = null;
-      }
-    };
-  }, [sessionRole, shopId, liveListenersSettled, products, staffMembers, staffCatalog]);
+  }, [sessionRole, shopId, liveListenersSettled, products.length]);
 
   // Owner: keep public storefront/meta synchronized with shop settings
   useEffect(() => {
@@ -1209,108 +1834,6 @@ function isStorefrontCatalogEntryInSync(
       console.error('Storefront meta sync error:', err);
     });
   }, [sessionRole, shopId, liveListenersSettled, settings]);
-
-  // Owner: keep public storefrontCatalog synchronized incrementally (debounced, zero JSON.stringify)
-  useEffect(() => {
-    if (sessionRole !== 'owner' || !shopId || !liveListenersSettled) return;
-    if (products.length === 0 && storefrontCatalog.length === 0) return;
-    // Wait until every Pending Confirmation order's /items subcollection has hydrated
-    if (websiteOrders.some((o) => o.status === 'Pending Confirmation' && !o.itemsLoaded)) {
-      return;
-    }
-
-    const prev = prevStorefrontSyncStateRef.current;
-    const isSameShop = prev.shopId === shopId;
-    const ordersChanged = !isSameShop || prev.websiteOrders !== websiteOrders;
-    const sfCatalogChanged = !isSameShop || prev.storefrontCatalog !== storefrontCatalog;
-
-    const changedProductIds = new Set<string>();
-    const nextProductsById = new Map<string, Product>();
-    let countOrKeysChanged = !isSameShop || products.length !== prev.productsById.size;
-
-    for (const p of products) {
-      nextProductsById.set(p.id, p);
-      const prevProd = prev.productsById.get(p.id);
-      if (!prevProd) {
-        countOrKeysChanged = true;
-      } else if (!isProductSameForStorefrontSync(prevProd, p)) {
-        changedProductIds.add(p.id);
-      }
-    }
-
-    prevStorefrontSyncStateRef.current = {
-      shopId,
-      productsById: nextProductsById,
-      websiteOrders,
-      storefrontCatalog,
-    };
-
-    const canScopeToChangedIds =
-      !ordersChanged &&
-      !sfCatalogChanged &&
-      !countOrKeysChanged &&
-      changedProductIds.size > 0 &&
-      storefrontCatalog.length === products.length;
-
-    if (
-      !ordersChanged &&
-      !sfCatalogChanged &&
-      !countOrKeysChanged &&
-      changedProductIds.size === 0
-    ) {
-      return;
-    }
-
-    const pendingReserved = computePendingWebsiteReservedByProduct(websiteOrders);
-    const existingMap = new Map(storefrontCatalog.map((item) => [item.productId || item.id, item]));
-    let anyDiff = storefrontCatalog.length !== products.length;
-    if (!anyDiff) {
-      const targetList = canScopeToChangedIds
-        ? products.filter((p) => changedProductIds.has(p.id))
-        : products;
-      for (const p of targetList) {
-        if (
-          !isStorefrontCatalogEntryInSync(
-            shopId,
-            p,
-            existingMap.get(p.id),
-            pendingReserved.get(p.id) || 0
-          )
-        ) {
-          anyDiff = true;
-          break;
-        }
-      }
-    }
-
-    if (!anyDiff) return;
-
-    if (storefrontSyncTimerRef.current !== null) {
-      window.clearTimeout(storefrontSyncTimerRef.current);
-      storefrontSyncTimerRef.current = null;
-    }
-
-    const scopedIds = canScopeToChangedIds ? changedProductIds : undefined;
-    storefrontSyncTimerRef.current = window.setTimeout(() => {
-      storefrontSyncTimerRef.current = null;
-      void syncStorefrontCatalogDocuments(
-        shopId,
-        products,
-        websiteOrders,
-        storefrontCatalog,
-        scopedIds ? { onlyProductIds: scopedIds } : undefined
-      ).catch((err) => {
-        console.error('Storefront catalog sync error:', err);
-      });
-    }, 650);
-
-    return () => {
-      if (storefrontSyncTimerRef.current !== null) {
-        window.clearTimeout(storefrontSyncTimerRef.current);
-        storefrontSyncTimerRef.current = null;
-      }
-    };
-  }, [sessionRole, shopId, liveListenersSettled, products, websiteOrders, storefrontCatalog]);
 
   // Owner: backfill username-only staffLookup documents (u_<username>) for any pre-existing staff
   useEffect(() => {
@@ -1390,7 +1913,7 @@ function isStorefrontCatalogEntryInSync(
     let skipBecauseIncrementallyHandled = false;
     if (sessionRole === 'owner') {
       const productIdsBySaleId = new Map<string, string[]>();
-      for (const item of saleItems) {
+      for (const item of liveSaleItems) {
         if (item.status === 'cancelled' || !item.saleId || !item.productId) continue;
         const arr = productIdsBySaleId.get(item.saleId);
         if (arr) {
@@ -1400,7 +1923,7 @@ function isStorefrontCatalogEntryInSync(
         }
       }
 
-      const orderedOwnerSales = [...sales].sort((a, b) => {
+      const orderedOwnerSales = [...liveSales].sort((a, b) => {
         const dateCmp = (a.saleDate || '').localeCompare(b.saleDate || '');
         if (dateCmp !== 0) return dateCmp;
         const aSec = (a.createdAt as { seconds?: number } | undefined)?.seconds ?? 0;
@@ -1515,7 +2038,7 @@ function isStorefrontCatalogEntryInSync(
     return () => {
       window.clearTimeout(timer);
     };
-  }, [user, sessionRole, shopId, liveListenersSettled, sales, saleItems, staffSales]);
+  }, [user, sessionRole, shopId, liveListenersSettled, liveSales, liveSaleItems, staffSales]);
 
   // Background incremental semantic & cross-category index builder (skips stock-only updates)
   useEffect(() => {
@@ -1690,6 +2213,28 @@ function isStorefrontCatalogEntryInSync(
       storefrontCatalog: sortedStorefrontCatalog,
       websiteOrders: sortedWebsiteOrders,
       loading,
+      hotWindowCutoffIso,
+      lifetimeKPIs,
+      lifetimeKPIsLoading,
+      refreshLifetimeKPIs,
+      ensureDateRangeLoaded,
+      rangeLoading: rangeLoadingCount > 0,
+      completenessStatus,
+      loadOlderSales,
+      hasOlderSales,
+      loadingOlderSales,
+      loadOlderPurchases,
+      hasOlderPurchases,
+      loadingOlderPurchases,
+      loadOlderExpenses,
+      hasOlderExpenses,
+      loadingOlderExpenses,
+      loadOlderStockMovements,
+      hasOlderStockMovements,
+      loadingOlderStockMovements,
+      syncHistoricalSaleRecord,
+      syncHistoricalPurchaseRecord,
+      syncHistoricalExpenseRecord,
       auditLogsHasMore,
       auditLogsLastDoc,
       backupsHasMore,
@@ -1724,6 +2269,28 @@ function isStorefrontCatalogEntryInSync(
       sortedStorefrontCatalog,
       sortedWebsiteOrders,
       loading,
+      hotWindowCutoffIso,
+      lifetimeKPIs,
+      lifetimeKPIsLoading,
+      refreshLifetimeKPIs,
+      ensureDateRangeLoaded,
+      rangeLoadingCount,
+      completenessStatus,
+      loadOlderSales,
+      hasOlderSales,
+      loadingOlderSales,
+      loadOlderPurchases,
+      hasOlderPurchases,
+      loadingOlderPurchases,
+      loadOlderExpenses,
+      hasOlderExpenses,
+      loadingOlderExpenses,
+      loadOlderStockMovements,
+      hasOlderStockMovements,
+      loadingOlderStockMovements,
+      syncHistoricalSaleRecord,
+      syncHistoricalPurchaseRecord,
+      syncHistoricalExpenseRecord,
       auditLogsHasMore,
       auditLogsLastDoc,
       backupsHasMore,

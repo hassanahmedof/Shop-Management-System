@@ -62,6 +62,9 @@ export function InventoryPage() {
     stockAdjustmentsLastDoc,
     inventoryBatches,
     settings,
+    loadOlderStockMovements,
+    hasOlderStockMovements,
+    loadingOlderStockMovements,
   } = useShopData();
   const { showToast } = useToast();
   const todayIso = getKarachiDateIso();
@@ -1113,26 +1116,42 @@ export function InventoryPage() {
                   </table>
                 </div>
 
-                {stockMovements.length > visibleMovements.length && (
+                {(stockMovements.length > visibleMovements.length || hasOlderStockMovements) && (
                   <div className="px-4 py-3 border-t border-[var(--cm-border)] bg-[var(--cm-bg-subtle)] flex flex-wrap items-center justify-between gap-2 text-xs">
                     <span className="text-[var(--cm-text-muted)] font-mono-num">
                       Showing {formatNumber(visibleMovements.length)} of {formatNumber(stockMovements.length)} movements
                     </span>
-                    <div className="flex items-center gap-2">
-                      <button
-                        type="button"
-                        onClick={() => setMovementRenderLimit((n) => n + 50)}
-                        className="min-h-[34px] px-3 py-1 font-medium text-[var(--cm-text-primary)] cm-surface border hover:bg-[var(--cm-bg-hover)] rounded-lg cursor-pointer"
-                      >
-                        Show {Math.min(50, stockMovements.length - visibleMovements.length)} more
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => setMovementRenderLimit(stockMovements.length)}
-                        className="min-h-[34px] px-3 py-1 font-medium text-[var(--cm-accent-text)] hover:underline cursor-pointer"
-                      >
-                        Show all ({formatNumber(stockMovements.length)})
-                      </button>
+                    <div className="flex flex-wrap items-center gap-2">
+                      {stockMovements.length > visibleMovements.length && (
+                        <>
+                          <button
+                            type="button"
+                            onClick={() => setMovementRenderLimit((n) => n + 50)}
+                            className="min-h-[34px] px-3 py-1 font-medium text-[var(--cm-text-primary)] cm-surface border hover:bg-[var(--cm-bg-hover)] rounded-lg cursor-pointer"
+                          >
+                            Show {Math.min(50, stockMovements.length - visibleMovements.length)} more
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setMovementRenderLimit(stockMovements.length)}
+                            className="min-h-[34px] px-3 py-1 font-medium text-[var(--cm-accent-text)] hover:underline cursor-pointer"
+                          >
+                            Show all ({formatNumber(stockMovements.length)})
+                          </button>
+                        </>
+                      )}
+                      {hasOlderStockMovements && (
+                        <button
+                          type="button"
+                          disabled={loadingOlderStockMovements}
+                          onClick={() => void loadOlderStockMovements()}
+                          className="min-h-[34px] px-3 py-1 font-medium text-[var(--cm-text-primary)] cm-surface border hover:bg-[var(--cm-bg-hover)] rounded-lg disabled:opacity-50 cursor-pointer"
+                        >
+                          {loadingOlderStockMovements
+                            ? 'Loading older movements…'
+                            : 'Load Older Movements'}
+                        </button>
+                      )}
                     </div>
                   </div>
                 )}

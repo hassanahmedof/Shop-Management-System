@@ -1,11 +1,12 @@
 import { Ban, CheckCircle2, ChevronDown, ChevronRight, Edit3, Filter, Plus, Search, Trash2, Wallet, X } from 'lucide-react';
-import { useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { CompactExpandableRow, CompactSection } from '../components/CompactSection';
 import { SearchableSelect, type SearchableSelectOption } from '../components/SearchableSelect';
 import { SupplierEditModal } from '../components/SupplierEditModal';
 import { useAuth } from '../contexts/AuthContext';
 import { useShopData } from '../contexts/ShopDataContext';
 import { useToast } from '../contexts/ToastContext';
+import { fetchPurchaseItemsByPurchaseId } from '../services/ledgerQueryService';
 import {
   computeTopActivityValues,
   queryOwnerCollectionSlice,
@@ -56,9 +57,18 @@ export function PurchasesPage() {
     purchases,
     purchaseItems,
     inventoryBatches = [],
+    hotWindowCutoffIso,
+    ensureDateRangeLoaded,
+    loadOlderPurchases,
+    hasOlderPurchases,
+    loadingOlderPurchases,
+    syncHistoricalPurchaseRecord,
   } = useShopData();
   const { showToast } = useToast();
   const todayIso = getKarachiDateIso();
+  const [extraPurchaseItemsByPo, setExtraPurchaseItemsByPo] = useState<
+    Record<string, PurchaseItem[]>
+  >({});
 
   const [purchaseDate, setPurchaseDate] = useState(todayIso);
   const [supplierId, setSupplierId] = useState('');
@@ -188,13 +198,59 @@ export function PurchasesPage() {
 
   const purchaseItemsByPo = useMemo(() => {
     const map = new Map<string, PurchaseItem[]>();
-    for (const item of purchaseItems) {
+    const seenByPo = new Map<string, Set<string>>();
+    const pushItem = (item: PurchaseItem) => {
+      let seen = seenByPo.get(item.purchaseId);
+      if (!seen) {
+        seen = new Set<string>();
+        seenByPo.set(item.purchaseId, seen);
+      }
+      if (seen.has(item.id)) return;
+      seen.add(item.id);
       const arr = map.get(item.purchaseId) || [];
       arr.push(item);
       map.set(item.purchaseId, arr);
+    };
+    for (const item of purchaseItems) {
+      pushItem(item);
+    }
+    for (const extraList of Object.values(extraPurchaseItemsByPo)) {
+      for (const item of extraList) {
+        pushItem(item);
+      }
     }
     return map;
-  }, [purchaseItems]);
+  }, [purchaseItems, extraPurchaseItemsByPo]);
+
+  useEffect(() => {
+    if (filterFrom && filterFrom < hotWindowCutoffIso) {
+      void ensureDateRangeLoaded(filterFrom, filterTo || todayIso, [
+        'purchases',
+        'purchaseItems',
+      ]);
+    }
+  }, [filterFrom, filterTo, todayIso, hotWindowCutoffIso, ensureDateRangeLoaded]);
+
+  const ensurePurchaseItemsLoaded = useCallback(
+    async (purchase: Purchase) => {
+      const existing = purchaseItemsByPo.get(purchase.id) || [];
+      if (!activeShopId || purchase.itemCount <= 0 || existing.length >= purchase.itemCount) {
+        return;
+      }
+      try {
+        const fetched = await fetchPurchaseItemsByPurchaseId(activeShopId, purchase.id);
+        if (fetched.length > 0) {
+          setExtraPurchaseItemsByPo((prev) => ({
+            ...prev,
+            [purchase.id]: fetched,
+          }));
+        }
+      } catch (err) {
+        console.warn('Failed to load historical purchase items:', err);
+      }
+    },
+    [activeShopId, purchaseItemsByPo]
+  );
 
   const totalPurchaseAmount = useMemo(() => {
     let total = 0;
@@ -480,6 +536,9 @@ export function PurchasesPage() {
     setSettling(true);
     try {
       await settlePurchaseBalance(activeShopId, settlingPurchase, Number(settleAmount) || 0, settleMethod);
+      if (settlingPurchase.purchaseDate < hotWindowCutoffIso) {
+        await syncHistoricalPurchaseRecord(settlingPurchase.id);
+      }
       setSettlingPurchase(null);
     } catch (err) {
       setSettleErr(err instanceof Error ? err.message : 'Failed to record payment.');
@@ -499,6 +558,9 @@ export function PurchasesPage() {
         preloadedItems: purchaseItemsByPo.get(purchase.id),
         knownPurchaseBatches: inventoryBatches.filter((b) => b.purchaseId === purchase.id),
       });
+      if (purchase.purchaseDate < hotWindowCutoffIso) {
+        await syncHistoricalPurchaseRecord(purchase.id);
+      }
       showToast({
         title: 'Purchase cancelled',
         message: `${purchase.purchaseNumber} cancelled and stock reversed.`,
@@ -1509,9 +1571,13 @@ export function PurchasesPage() {
                       )
                     }
                     isExpanded={expandedPurchaseId === p.id}
-                    onToggle={() =>
-                      setExpandedPurchaseId((cur) => (cur === p.id ? null : p.id))
-                    }
+                    onToggle={() => {
+                      const willExpand = expandedPurchaseId !== p.id;
+                      setExpandedPurchaseId(willExpand ? p.id : null);
+                      if (willExpand) {
+                        void ensurePurchaseItemsLoaded(p);
+                      }
+                    }}
                     expandedContent={
                       <div className="space-y-2">
                         <div className="space-y-1 cm-surface border rounded-lg p-2">
@@ -1678,6 +1744,21 @@ export function PurchasesPage() {
                 </tbody>
               </table>
             </div>
+            {hasOlderPurchases && (
+              <div className="px-4 py-3 border-t border-[var(--cm-border)] bg-[var(--cm-bg-subtle)] flex items-center justify-between gap-2 text-xs">
+                <span className="text-[var(--cm-text-muted)]">
+                  Loaded {purchases.length} purchases
+                </span>
+                <button
+                  type="button"
+                  disabled={loadingOlderPurchases}
+                  onClick={() => void loadOlderPurchases()}
+                  className="min-h-[36px] px-3.5 py-1.5 font-medium text-[var(--cm-text-primary)] cm-surface border hover:bg-[var(--cm-bg-hover)] rounded-lg disabled:opacity-50 cursor-pointer"
+                >
+                  {loadingOlderPurchases ? 'Loading older purchases…' : 'Load Older Purchases'}
+                </button>
+              </div>
+            )}
           </>
         )}
       </CompactSection>

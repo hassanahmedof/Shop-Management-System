@@ -32,6 +32,10 @@ import {
   toStaffPackagingUnits,
 } from '../utils/packaging';
 import { enqueueSheetsBackgroundTask } from './backgroundTaskQueue';
+import {
+  scheduleCatalogProjectionSync,
+  syncCatalogProjectionsForStaffChange,
+} from './catalogProjectionService';
 import { notifyDiscordTransaction } from './discordNotificationService';
 import { enqueueSaleCooccurrenceUpdate } from './upsellCooccurrenceService';
 import { recordPerfMetric, startPerfTimer } from '../utils/perfMonitor';
@@ -301,9 +305,9 @@ export async function createStaffMember(
     password: string;
     permissions: StaffPermissions;
   },
-  products: Product[],
-  existingStaff: StaffMember[],
-  existingCatalog: StaffCatalogItem[]
+  products: Product[] = [],
+  existingStaff: StaffMember[] = [],
+  _existingCatalog?: StaffCatalogItem[]
 ): Promise<string> {
   const name = clip(input.name, 120);
   const phone = clip(input.phone, 40);
@@ -436,7 +440,7 @@ export async function createStaffMember(
   }
 
   const updatedStaffList: StaffMember[] = [...existingStaff, { id: staffRef.id, ...newStaffRecord }];
-  await syncStaffCatalogDocuments(ownerUid, products, updatedStaffList, existingCatalog);
+  await syncCatalogProjectionsForStaffChange(ownerUid, updatedStaffList, products);
 
   return staffRef.id;
 }
@@ -450,9 +454,9 @@ export async function updateStaffMember(
     isActive: boolean;
     permissions: StaffPermissions;
   },
-  products: Product[],
-  allStaff: StaffMember[],
-  existingCatalog: StaffCatalogItem[]
+  products: Product[] = [],
+  allStaff: StaffMember[] = [],
+  _existingCatalog?: StaffCatalogItem[]
 ): Promise<void> {
   const name = clip(updates.name, 120);
   if (!name) throw new Error('Staff full name is required.');
@@ -543,7 +547,7 @@ export async function updateStaffMember(
           }
         : s
     );
-    await syncStaffCatalogDocuments(ownerUid, products, nextStaffList, existingCatalog);
+    await syncCatalogProjectionsForStaffChange(ownerUid, nextStaffList, products);
   } catch (err) {
     handleFirestoreError(err, OperationType.UPDATE, `shops/${ownerUid}/staff/${staff.id}`);
   }
@@ -553,9 +557,9 @@ export async function resetStaffPassword(
   ownerUid: string,
   staff: StaffMember,
   newPassword: string,
-  products: Product[],
-  allStaff: StaffMember[],
-  existingCatalog: StaffCatalogItem[]
+  products: Product[] = [],
+  allStaff: StaffMember[] = [],
+  _existingCatalog?: StaffCatalogItem[]
 ): Promise<void> {
   if (!newPassword || newPassword.length < 6) {
     throw new Error('New password must be at least 6 characters.');
@@ -656,7 +660,7 @@ export async function resetStaffPassword(
     const nextStaffList = allStaff.map((s) =>
       s.id === staff.id ? { ...s, authUid: newAuthUid, loginVersion: nextVersion } : s
     );
-    await syncStaffCatalogDocuments(ownerUid, products, nextStaffList, existingCatalog);
+    await syncCatalogProjectionsForStaffChange(ownerUid, nextStaffList, products);
   } catch (err) {
     handleFirestoreError(err, OperationType.UPDATE, `shops/${ownerUid}/staff/${staff.id}`);
   }
@@ -1403,7 +1407,10 @@ export async function reconcileStaffSaleToOwnerLedger(
         'Monthly Summary',
         'Staff Performance',
       ],
+      affectedDates: staffSale.saleDate ? [staffSale.saleDate] : undefined,
     });
+
+    scheduleCatalogProjectionSync(ownerUid, involvedProductIds);
   } catch (err) {
     if (err instanceof Error && err.message.includes('500-write atomic transaction limit')) {
       throw err;

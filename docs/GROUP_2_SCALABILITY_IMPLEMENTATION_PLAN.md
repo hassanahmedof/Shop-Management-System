@@ -298,3 +298,64 @@ Please confirm approval on these items before any code, `firestore.rules`, or `f
 3. **Approve Decision C (Catalog Write-Through Sync):** Remove owner `staffCatalog`/`storefrontCatalog` listeners & reactive diff loops, replace with write-through `syncCatalogProjectionsForProducts`, add Staff `isActive == true` filter, and add `storefrontCatalogEnabled` + Settings `"Rebuild Catalog Projections"` button.
 4. **Approve Group 2 Firestore Indexes (Section 4.2):** Approve creating and deploying the 18 composite indexes in `firestore.indexes.json` and confirming all are `Enabled` before deploying client changes.
 5. **Confirm Sequential Phase Order & Non-Production Verification:** Approve proceeding Phase 1 → Phase 2 → Phase 3 → Phase 4 → Phase 5 strictly with Vitest / Emulator verification and zero production database writes.
+
+
+---
+
+## 9. Group 2 Implementation Summary & Pre-Publish Index Checklist
+
+All 5 implementation phases of Group 2 Scalability have been completed locally with **zero modifications to production Firestore data, `firestore.rules`, or live deployments**.
+
+### 9.1 Implemented Changes Summary
+
+1. **Phase 1 — Query Foundation & Indexes (`firestore.indexes.json`, `src/services/ledgerQueryService.ts`):**
+   - Added all **18 Group 2 composite indexes** to `firestore.indexes.json` (lines 215–366).
+   - Implemented `ledgerQueryService.ts` with `Total − Cancelled` `getAggregateFromServer` helpers (preserving `sales.totalAmount`, `saleItems.lineCost`, `sales.totalCost`, and `sales.totalProfit` per-metric), `verifyCollectionDateCompleteness` undated-document completeness checks, `startAfter(QueryDocumentSnapshot)` cursor pagination, bounded in-memory range cache + `ensureDateRangeLoaded`, on-demand `fetchSaleItemsBySaleId` / `fetchPurchaseItemsByPurchaseId`, and `fetchFullShopSnapshotPaginated`.
+2. **Phase 2 — Windowed Listeners, Server Aggregations & UI Historical Ranges (`ShopDataContext.tsx`, operational & reporting pages, `salesService.ts`, `purchasesService.ts`):**
+   - Bounded live owner listeners for `sales`, `saleItems`, `purchases`, `purchaseItems`, `expenses`, and `stockMovements` to the rolling **90-day hot window**, plus a dedicated live **Unpaid Purchase Orders** listener (`balanceDue > 0`, client-filtered `status !== 'cancelled'`) so unpaid PO balances of any age remain visible while excluding cancelled POs.
+   - Wired `DashboardPage`, `AnalyticsPage`, `ReportsPage`, `SalesPage`, `PurchasesPage`, `ExpensesPage`, `StaffManagementPage`, and `InventoryPage` to server aggregations, `"Load Older"` cursor pagination, on-demand date-range loading (including 6-month `monthly` profit trends and prior-period product performance), and pre-action parent line-item loading for >90-day edits/cancellations.
+3. **Phase 3 — Owner Catalog Write-Through Sync (`catalogProjectionService.ts`, `ShopDataContext.tsx`, `staffService.ts`, `SettingsPage.tsx`, write services):**
+   - Removed both full-collection owner `onSnapshot` listeners (`staffCatalog`, `storefrontCatalog`) and reactive diff loops; replaced them with immediate write-through projection updates (`syncCatalogProjectionsForProducts`) plus retry queueing and `"Rebuild Catalog Projections"` in `SettingsPage.tsx`.
+   - Narrowed Staff POS `staffCatalog` listener with `where('isActive', '==', true), orderBy('name', 'asc')` and switched staff admin catalog updates to on-demand reads.
+4. **Phase 4 — Google Sheets Delta Sync, Keyed Summary Upserts & Chunked Full Resync (`GoogleSheetsSyncContext.tsx`, `googleSheetsMapper.ts`, `server/googleSheetsService.ts`, `server.ts`, `ExpensesPage.tsx`, `SettingsPage.tsx`):**
+   - Restricted signature comparison to the hot window so viewing older reports never triggers full-sheet resyncs.
+   - Added `syncMode: 'delta'` (entity/date-scoped reads, explicit `deletedIds` handling, delta `Expenses` Status column, keyed in-place updates on `Daily Summary` / `Monthly Summary` / `Staff Performance` with `batchClear` disabled) and `syncMode: 'full_chunked'` (500-row streaming chunks with exponential backoff retry on HTTP `429`/`5xx`).
+5. **Phase 5 — Paginated Manual Backups & Full-History Excel Workbook Export (`ledgerQueryService.ts`, `sheetsWorkbookExport.ts`, `GoogleSheetsSyncContext.tsx`, `SettingsPage.tsx`):**
+   - Upgraded both manual JSON backup export and 14-tab Excel workbook export to use `fetchFullShopSnapshotPaginated` (`limit(500)` + `startAfter`), failing safely if `getCountFromServer` detects incomplete counts rather than writing partial backups.
+
+### 9.2 Verification Results (Local / Non-Production)
+
+- **Vitest (`npm test`):** **42 test files passed, 206 tests passed** (including `group2LedgerQuery.test.ts`, `group2Phase2Parity.test.ts`, `group2Phase3CatalogSync.test.ts`, `group2Phase4SheetsSync.test.ts`, and `group2Phase5ExportPagination.test.ts`).
+- **TypeScript (`npx tsc --noEmit`):** Passed with **0 errors**.
+- **Security Rules Lint (`npx eslint firestore.rules`):** Passed with **0 errors**.
+- **Production Build (`npm run build`):** Passed cleanly — generated frontend `dist/index.html` + assets and backend `dist-server/server.js` (`187.7 kb`).
+
+### 9.3 Manual Firebase Console Index Creation Checklist (Required Before Publishing)
+
+Before deploying or publishing the Group 2 build to the live app, manually create all **18 composite indexes** below in **Firebase Console** for:
+- **Firebase Project:** `gen-lang-client-0942179409`
+- **Firestore Database:** `ai-studio-36596f53-ce10-4ba0-aae2-9d7f9051d6fe`
+- **Query Scope for all 18 indexes:** `Collection`
+
+Wait until every index shows status **Enabled** before publishing.
+
+| # | Collection ID | Fields to Index (in exact order & direction) | Query Scope |
+|---|---|---|---|
+| 1 | `sales` | `ownerUid` (Ascending), `saleDate` (Descending) | Collection |
+| 2 | `sales` | `ownerUid` (Ascending), `saleDate` (Ascending) | Collection |
+| 3 | `sales` | `ownerUid` (Ascending), `status` (Ascending), `saleDate` (Descending) | Collection |
+| 4 | `sales` | `ownerUid` (Ascending), `staffId` (Ascending), `status` (Ascending) | Collection |
+| 5 | `sales` | `ownerUid` (Ascending), `staffId` (Ascending), `paymentMethod` (Ascending), `status` (Ascending) | Collection |
+| 6 | `saleItems` | `ownerUid` (Ascending), `saleDate` (Descending) | Collection |
+| 7 | `saleItems` | `ownerUid` (Ascending), `status` (Ascending), `saleDate` (Descending) | Collection |
+| 8 | `purchases` | `ownerUid` (Ascending), `purchaseDate` (Descending) | Collection |
+| 9 | `purchases` | `ownerUid` (Ascending), `purchaseDate` (Ascending) | Collection |
+| 10 | `purchases` | `ownerUid` (Ascending), `status` (Ascending), `purchaseDate` (Descending) | Collection |
+| 11 | `purchases` | `ownerUid` (Ascending), `balanceDue` (Descending) | Collection |
+| 12 | `purchaseItems` | `ownerUid` (Ascending), `purchaseDate` (Descending) | Collection |
+| 13 | `expenses` | `ownerUid` (Ascending), `expenseDate` (Descending) | Collection |
+| 14 | `expenses` | `ownerUid` (Ascending), `expenseDate` (Ascending) | Collection |
+| 15 | `expenses` | `ownerUid` (Ascending), `categoryId` (Ascending) | Collection |
+| 16 | `stockMovements` | `ownerUid` (Ascending), `movementDate` (Descending) | Collection |
+| 17 | `stockMovements` | `ownerUid` (Ascending), `productId` (Ascending), `movementDate` (Descending) | Collection |
+| 18 | `storefrontCatalog` | `ownerUid` (Ascending), `isActive` (Ascending), `name` (Ascending) | Collection |

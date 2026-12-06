@@ -30,6 +30,7 @@ import {
 import { recordPerfMetric, startPerfTimer } from '../utils/perfMonitor';
 import { formatOwnerAdminLabel, OWNER_PRIMARY_ID } from '../utils/sellerAttribution';
 import { enqueueSheetsBackgroundTask } from './backgroundTaskQueue';
+import { scheduleCatalogProjectionSync } from './catalogProjectionService';
 import { notifyDiscordTransaction } from './discordNotificationService';
 import { fetchCandidateActiveBatchIdsWithStats } from './inventoryBatchService';
 import {
@@ -431,6 +432,7 @@ export async function createSale(
         'Monthly Summary',
         'Staff Performance',
       ],
+      affectedDates: [input.saleDate],
     });
 
     enqueueSaleCooccurrenceUpdate(
@@ -440,6 +442,8 @@ export async function createSale(
       () => (auth.currentUser ? auth.currentUser.getIdToken() : Promise.resolve(null)),
       { isOwner: true }
     );
+
+    scheduleCatalogProjectionSync(uid, involvedPids);
 
     return saleRef.id;
   } catch (err) {
@@ -520,13 +524,19 @@ export async function editSale(
     }
   }
 
+  let effectiveExistingItems = existingItems;
+  if (sale.itemCount > 0 && effectiveExistingItems.length < sale.itemCount) {
+    const fetched = await fetchSaleItemsAndReferencedBatches(uid, sale.id);
+    effectiveExistingItems = fetched.items;
+  }
+
   // Group old items safely (supporting legacy single-row-per-product and new multi-unit keys)
   const oldItemsById = new Map<string, SaleItem>();
   const oldKeyMap = new Map<string, SaleItem>();
   const oldProductIds = new Set<string>();
   const referencedBatchIds = new Set<string>();
 
-  for (const item of existingItems) {
+  for (const item of effectiveExistingItems) {
     oldItemsById.set(item.id, item);
     oldProductIds.add(item.productId);
     const uKey = `${item.productId}::${(item.unitName || '').trim().toLowerCase() || '__base__'}`;
@@ -573,12 +583,14 @@ export async function editSale(
 
   try {
     let missingActiveProductIds: string[] = [];
+    let deletedSaleItemIds: string[] = [];
     await runTxWithLegacyProductActiveHeal(
       uid,
       () => missingActiveProductIds,
       () =>
         runTransaction(db, async (tx) => {
           missingActiveProductIds = [];
+          deletedSaleItemIds = [];
           const saleRef = shopDoc(uid, 'sales', sale.id);
           const ssRef = shopDoc(uid, 'staffSales', sale.id);
           const [saleSnap, ssSnap, prodSnaps, batchSnaps] = await Promise.all([
@@ -617,7 +629,7 @@ export async function editSale(
 
       // Compute total old vs new base quantities per product
       const oldBaseByProduct = new Map<string, number>();
-      for (const item of existingItems) {
+      for (const item of effectiveExistingItems) {
         if (item.status === 'cancelled') continue;
         const baseQ = roundStockQty(item.baseQuantity ?? item.quantity * (item.conversionFactor || 1));
         oldBaseByProduct.set(item.productId, roundStockQty((oldBaseByProduct.get(item.productId) || 0) + baseQ));
@@ -641,7 +653,7 @@ export async function editSale(
       }
 
       // Restore batch allocations from active existing items in memory
-      for (const item of existingItems) {
+      for (const item of effectiveExistingItems) {
         if (item.status === 'cancelled' || !Array.isArray(item.batchAllocations)) continue;
         for (const alloc of item.batchAllocations) {
           const b = batchMap.get(alloc.batchId);
@@ -713,7 +725,7 @@ export async function editSale(
           reusedItemIds.add(direct.id);
         } else {
           // Fallback for legacy item missing unitName
-          const fallback = existingItems.find(
+          const fallback = effectiveExistingItems.find(
             (i) => i.productId === line.productId && !reusedItemIds.has(i.id)
           );
           if (fallback) {
@@ -726,6 +738,7 @@ export async function editSale(
       // Delete any old items not reused
       for (const oldItem of oldItemsById.values()) {
         if (!reusedItemIds.has(oldItem.id)) {
+          deletedSaleItemIds.push(oldItem.id);
           tx.delete(shopDoc(uid, 'saleItems', oldItem.id));
         }
       }
@@ -919,9 +932,15 @@ export async function editSale(
         'Monthly Summary',
         'Staff Performance',
       ],
+      affectedDates: Array.from(new Set([sale.saleDate, updated.saleDate])),
+      ...(deletedSaleItemIds.length > 0
+        ? { deletedIds: { 'Sales Details': deletedSaleItemIds } }
+        : {}),
     });
 
     enqueueCooccurrenceMutationReconcile(uid, sale.id);
+
+    scheduleCatalogProjectionSync(uid, allProductIds);
   } catch (err) {
     if (
       err instanceof Error &&
@@ -1020,9 +1039,12 @@ export async function cancelSale(uid: string, sale: Sale, reason = 'Cancelled by
         'Monthly Summary',
         'Staff Performance',
       ],
+      affectedDates: Array.from(new Set([sale.saleDate, todayIso])),
     });
 
     enqueueCooccurrenceMutationReconcile(uid, sale.id);
+
+    scheduleCatalogProjectionSync(uid, uniqueProdIds);
   } catch (err) {
     if (err instanceof Error && err.message.includes('already cancelled')) throw err;
     handleFirestoreError(err, OperationType.UPDATE, `shops/${uid}/sales/${sale.id}`);

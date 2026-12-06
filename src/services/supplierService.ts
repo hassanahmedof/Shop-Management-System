@@ -14,6 +14,7 @@ import {
 import { db, handleFirestoreError, OperationType } from '../lib/firebase';
 import type { Supplier } from '../types/shop';
 import { roundMoney } from '../utils/formatters';
+import { enqueueSheetsBackgroundTask } from './backgroundTaskQueue';
 import { clip, shopCol, shopDoc } from './shopBase';
 
 function normalizeSupplierNameKey(name: string): string {
@@ -73,6 +74,15 @@ export async function createSupplier(
       notes: clip((input.notes || '').trim(), 500),
       createdAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
+    });
+    enqueueSheetsBackgroundTask({
+      dedupeId: ref.id,
+      shopId: uid,
+      entityType: 'supplier',
+      entityId: ref.id,
+      action: 'CREATE_SUPPLIER',
+      summary: clip(`Supplier "${clippedName}"`, 180),
+      targetSheets: ['Suppliers'],
     });
     return ref.id;
   } catch (err) {
@@ -163,6 +173,15 @@ export async function updateSupplier(
       ...(includeEmailField ? { email: clippedEmail } : {}),
       notes: clip((input.notes || '').trim(), 500),
       updatedAt: serverTimestamp(),
+    });
+    enqueueSheetsBackgroundTask({
+      dedupeId: `${id}:update:${Date.now()}`,
+      shopId: uid,
+      entityType: 'supplier',
+      entityId: id,
+      action: 'UPDATE_SUPPLIER',
+      summary: clip(`Updated supplier "${clippedName}"`, 180),
+      targetSheets: nameChanged ? ['Suppliers', 'Products'] : ['Suppliers'],
     });
   } catch (err) {
     const code =
@@ -271,6 +290,16 @@ export async function deleteSupplier(
     }
 
     await deleteDoc(ref);
+    enqueueSheetsBackgroundTask({
+      dedupeId: `${id}:delete`,
+      shopId: uid,
+      entityType: 'supplier',
+      entityId: id,
+      action: 'DELETE_SUPPLIER',
+      summary: clip(`Deleted supplier "${sup.name || 'Supplier'}"`, 180),
+      targetSheets: ['Suppliers'],
+      deletedIds: { Suppliers: [id] },
+    });
   } catch (err) {
     if (err instanceof Error && err.message.startsWith('Cannot delete supplier')) {
       throw err;

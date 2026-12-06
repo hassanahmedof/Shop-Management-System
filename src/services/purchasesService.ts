@@ -19,6 +19,7 @@ import {
   calcProfitMarginPct,
   getKarachiDateIso,
   roundMoney,
+  roundMoneyUp,
 } from '../utils/formatters';
 import {
   getEffectiveBaseUnit,
@@ -84,21 +85,22 @@ export async function createPurchase(
     const unitQty = roundStockQty(Number(row.quantity) || 0);
     const conv = roundStockQty(Number(row.conversionFactor) || 1);
     const baseQty = roundStockQty(unitQty * conv);
-    const unitCost = roundMoney(Number(row.purchasePricePerUnit));
+    const parsedUnitCost = Number(row.purchasePricePerUnit);
+    if (!Number.isFinite(parsedUnitCost) || parsedUnitCost <= 0) {
+      throw new Error('Purchase price must be greater than zero.');
+    }
+    const unitCost = roundMoneyUp(parsedUnitCost);
     if (unitQty <= 0) throw new Error('Quantity purchased must be greater than zero.');
     if (conv <= 0) throw new Error('Unit conversion factor must be greater than zero.');
     if (baseQty <= 0) throw new Error('Converted base quantity must be greater than zero.');
-    if (!Number.isFinite(unitCost) || unitCost <= 0) {
-      throw new Error('Purchase price must be greater than zero.');
-    }
 
     let nextUnitSell: number | undefined;
     if (row.salePricePerUnit !== undefined) {
-      const parsedSell = roundMoney(Number(row.salePricePerUnit));
-      if (!Number.isFinite(parsedSell) || parsedSell < unitCost) {
+      const rawSell = Number(row.salePricePerUnit);
+      if (!Number.isFinite(rawSell) || roundMoneyUp(rawSell) < unitCost) {
         throw new Error('Sell price cannot be less than purchase cost.');
       }
-      nextUnitSell = parsedSell;
+      nextUnitSell = roundMoneyUp(rawSell);
     }
 
     const cleanUnit = clip(row.unitName || '', 40);
@@ -188,7 +190,7 @@ export async function createPurchase(
         runningProductState.set(pid, {
           currentStock: roundStockQty(Math.max(0, prod.currentStock)),
           purchasePrice: Math.max(0, roundMoney(prod.purchasePrice)),
-          salePrice: Math.max(0, roundMoney(prod.salePrice)),
+          salePrice: Math.max(0, roundMoneyUp(prod.salePrice)),
           packagingUnits: Array.isArray(prod.packagingUnits)
             ? prod.packagingUnits.map((pkg) => ({ ...pkg }))
             : undefined,
@@ -199,11 +201,11 @@ export async function createPurchase(
         const product = productMap.get(line.productId)!;
         const baseUnit = getEffectiveBaseUnit(product);
         const unitLabel = line.unitName || baseUnit;
-        const lineTotal = roundMoney(line.unitQuantity * line.purchasePricePerUnit);
+        const lineTotal = roundMoneyUp(line.unitQuantity * line.purchasePricePerUnit);
         const unitCostInBase =
           line.baseQuantity > 0 ? roundMoney(lineTotal / line.baseQuantity) : 0;
 
-        totalAmount = roundMoney(totalAmount + lineTotal);
+        totalAmount = roundMoneyUp(totalAmount + lineTotal);
         totalQuantity = roundStockQty(totalQuantity + line.baseQuantity);
 
         discordItems.push({
@@ -230,8 +232,8 @@ export async function createPurchase(
         if (line.salePricePerUnit !== undefined) {
           const nextBaseSalePrice =
             line.conversionFactor > 1
-              ? roundMoney(line.salePricePerUnit / line.conversionFactor)
-              : roundMoney(line.salePricePerUnit);
+              ? roundMoneyUp(line.salePricePerUnit / line.conversionFactor)
+              : roundMoneyUp(line.salePricePerUnit);
           state.salePrice = Math.max(0, nextBaseSalePrice);
           state.salePriceUpdated = true;
           if (Array.isArray(state.packagingUnits) && state.packagingUnits.length > 0) {
@@ -244,7 +246,7 @@ export async function createPurchase(
               ) {
                 return {
                   ...pkg,
-                  salePrice: roundMoney(line.salePricePerUnit!),
+                  salePrice: roundMoneyUp(line.salePricePerUnit!),
                 };
               }
               return pkg;
@@ -339,8 +341,8 @@ export async function createPurchase(
       const safeAmountPaidInput = Number.isFinite(Number(input.amountPaid))
         ? Number(input.amountPaid)
         : 0;
-      const amountPaid = Math.min(totalAmount, Math.max(0, roundMoney(safeAmountPaidInput)));
-      const balanceDue = Math.max(0, roundMoney(totalAmount - amountPaid));
+      const amountPaid = Math.min(totalAmount, Math.max(0, roundMoneyUp(safeAmountPaidInput)));
+      const balanceDue = Math.max(0, roundMoneyUp(totalAmount - amountPaid));
 
       tx.set(purchaseRef, {
         ownerUid: uid,
@@ -438,10 +440,11 @@ export async function settlePurchaseBalance(
   paymentMethod: PaymentMethod
 ): Promise<void> {
   if (purchase.status === 'cancelled') throw new Error('Cannot pay a cancelled purchase.');
-  const pay = roundMoney(paymentAmount);
-  if (!Number.isFinite(pay) || pay <= 0) {
+  const rawPay = Number(paymentAmount);
+  if (!Number.isFinite(rawPay) || rawPay <= 0) {
     throw new Error('Payment amount must be greater than zero.');
   }
+  const pay = roundMoneyUp(rawPay);
 
   let settledSummary = `Settled balance for ${purchase.purchaseNumber}`;
   let settledPurchaseDate = purchase.purchaseDate;
@@ -458,9 +461,10 @@ export async function settlePurchaseBalance(
         throw new Error('Cannot pay a cancelled purchase.');
       }
 
-      const currentDue = roundMoney(
+      const rawCurrentDue = roundMoney(
         curP.balanceDue ?? Math.max(0, (curP.totalAmount || 0) - (curP.amountPaid || 0))
       );
+      const currentDue = roundMoneyUp(rawCurrentDue);
       if (currentDue <= 0) {
         throw new Error('Purchase balance is already fully paid.');
       }
@@ -470,8 +474,12 @@ export async function settlePurchaseBalance(
         );
       }
 
-      const newPaid = roundMoney((curP.amountPaid || 0) + pay);
-      const newDue = Math.max(0, roundMoney((curP.totalAmount || 0) - newPaid));
+      const newPaid =
+        pay >= rawCurrentDue
+          ? roundMoneyUp(curP.totalAmount || (curP.amountPaid || 0) + pay)
+          : roundMoneyUp((curP.amountPaid || 0) + pay);
+      const newDue =
+        pay >= rawCurrentDue ? 0 : Math.max(0, roundMoneyUp(rawCurrentDue - pay));
       const purchaseNum = curP.purchaseNumber || purchase.purchaseNumber;
       const supplierName = curP.supplierName || purchase.supplierName;
       settledPurchaseDate = curP.purchaseDate || purchase.purchaseDate;

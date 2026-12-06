@@ -42,6 +42,7 @@ import {
   getKarachiDateIso,
   getProductStockStatus,
   roundMoney,
+  roundMoneyUp,
 } from '../utils/formatters';
 import {
   formatStockBreakdown,
@@ -209,12 +210,12 @@ function computeDerivedBasePrices(
     }
     const sVal = Number(row.salePrice);
     if (sale === null && Number.isFinite(sVal) && sVal > 0) {
-      sale = roundMoney(sVal / conv);
+      sale = roundMoneyUp(sVal / conv);
       sourceUnit.sale = row.unitName;
     }
     const wVal = Number(row.wholesalePrice);
     if (wholesale === null && Number.isFinite(wVal) && wVal > 0) {
-      wholesale = roundMoney(wVal / conv);
+      wholesale = roundMoneyUp(wVal / conv);
       sourceUnit.wholesale = row.unitName;
     }
   }
@@ -660,11 +661,11 @@ export function ProductsPage({ onOpenCatalogSettings }: ProductsPageProps = {}) 
           : '',
       salePrice:
         tpl.suggestedSalePrice !== undefined && tpl.suggestedSalePrice > 0
-          ? String(tpl.suggestedSalePrice)
+          ? String(roundMoneyUp(tpl.suggestedSalePrice))
           : '',
       wholesalePrice:
         tpl.suggestedWholesalePrice !== undefined && tpl.suggestedWholesalePrice > 0
-          ? String(tpl.suggestedWholesalePrice)
+          ? String(roundMoneyUp(tpl.suggestedWholesalePrice))
           : '0',
       bottleSize: tpl.bottleSize || '',
       storageLocation: tpl.storageLocation || '',
@@ -888,9 +889,9 @@ export function ProductsPage({ onOpenCatalogSettings }: ProductsPageProps = {}) 
         parentUnitName: resolved.parentUnitName,
         allowPurchase: pkg.allowPurchase,
         allowSale: pkg.allowSale,
-        purchasePrice: Math.max(0, Number(pkg.purchasePrice) || 0),
-        salePrice: Math.max(0, Number(pkg.salePrice) || 0),
-        wholesalePrice: Math.max(0, Number(pkg.wholesalePrice) || 0),
+        purchasePrice: Math.max(0, roundMoneyUp(Number(pkg.purchasePrice) || 0)),
+        salePrice: Math.max(0, roundMoneyUp(Number(pkg.salePrice) || 0)),
+        wholesalePrice: Math.max(0, roundMoneyUp(Number(pkg.wholesalePrice) || 0)),
         isDefaultPurchase: pkg.isDefaultPurchase,
         isDefaultSale: pkg.isDefaultSale,
       });
@@ -912,9 +913,9 @@ export function ProductsPage({ onOpenCatalogSettings }: ProductsPageProps = {}) 
         categoryName: cat?.name || 'Other Products',
         brandId: brand?.id || '',
         brandName: brand?.name || 'Generic',
-        purchasePrice: Number(form.purchasePrice) || 0,
-        salePrice: Number(form.salePrice) || 0,
-        wholesalePrice: Number(form.wholesalePrice) || 0,
+        purchasePrice: Math.max(0, roundMoney(Number(form.purchasePrice) || 0)),
+        salePrice: Math.max(0, roundMoneyUp(Number(form.salePrice) || 0)),
+        wholesalePrice: Math.max(0, roundMoneyUp(Number(form.wholesalePrice) || 0)),
         minStockLevel: Number(form.minStockLevel) || 0,
         maxStockLevel: Number(form.maxStockLevel) || 0,
         unit: baseUnit,
@@ -925,7 +926,9 @@ export function ProductsPage({ onOpenCatalogSettings }: ProductsPageProps = {}) 
         storageLocation: form.storageLocation.trim(),
         isReturnable: form.isReturnable,
         returnableUnitName: form.isReturnable ? form.returnableUnitName.trim() : '',
-        depositPerReturnable: form.isReturnable ? Math.max(0, Number(form.depositPerReturnable) || 0) : 0,
+        depositPerReturnable: form.isReturnable
+          ? Math.max(0, roundMoneyUp(Number(form.depositPerReturnable) || 0))
+          : 0,
         emptyContainersOnHand: form.isReturnable ? Math.max(0, Number(form.emptyContainersOnHand) || 0) : 0,
         supplierId: sup?.id || '',
         supplierName: sup?.name || 'Walk-in / Direct',
@@ -1335,7 +1338,7 @@ export function ProductsPage({ onOpenCatalogSettings }: ProductsPageProps = {}) 
                     ]
                       .filter(Boolean)
                       .join(' · ')}
-                    rightPrimary={`${formatPKR(p.salePrice)}/${bd.baseUnit}`}
+                    rightPrimary={`${formatPKR(roundMoneyUp(p.salePrice))}/${bd.baseUnit}`}
                     rightSecondary={<span className={stockClass}>{bd.summaryText}</span>}
                     isExpanded={expandedProductId === p.id}
                     onToggle={() =>
@@ -1404,7 +1407,7 @@ export function ProductsPage({ onOpenCatalogSettings }: ProductsPageProps = {}) 
                                         : `1 ${pkg.unitName} = ${formatNumber(pkg.conversionQty)} ${pluralizeUnit(bd.baseUnit, pkg.conversionQty)}`}
                                     </span>
                                     <span className="font-mono-num text-[var(--cm-text-secondary)]">
-                                      Buy {formatPKR(pkg.purchasePrice)} · Sell {formatPKR(pkg.salePrice)}
+                                      Buy {formatPKR(roundMoneyUp(pkg.purchasePrice))} · Sell {formatPKR(roundMoneyUp(pkg.salePrice))}
                                     </span>
                                   </div>
                                 );
@@ -1536,28 +1539,28 @@ export function ProductsPage({ onOpenCatalogSettings }: ProductsPageProps = {}) 
                                     pkg.parentUnitName &&
                                     pkg.parentUnitName.toLowerCase() !== bd.baseUnit.toLowerCase();
                                   return (
-                                    <div key={pkg.unitName} className="font-mono-num">
-                                      {hasParentChain
-                                        ? `1 ${pkg.unitName} = ${formatNumber(pkg.containsQty!)} ${pluralizeUnit(pkg.parentUnitName!, pkg.containsQty!)} (${formatNumber(pkg.conversionQty)})`
-                                        : `1 ${pkg.unitName} = ${formatNumber(pkg.conversionQty)} ${pluralizeUnit(bd.baseUnit, pkg.conversionQty)}`}{' '}
-                                      · {formatPKR(pkg.salePrice)}
+                                      <div key={pkg.unitName} className="font-mono-num">
+                                        {hasParentChain
+                                          ? `1 ${pkg.unitName} = ${formatNumber(pkg.containsQty!)} ${pluralizeUnit(pkg.parentUnitName!, pkg.containsQty!)} (${formatNumber(pkg.conversionQty)})`
+                                          : `1 ${pkg.unitName} = ${formatNumber(pkg.conversionQty)} ${pluralizeUnit(bd.baseUnit, pkg.conversionQty)}`}{' '}
+                                        · {formatPKR(roundMoneyUp(pkg.salePrice))}
+                                      </div>
+                                    );
+                                  })}
+                                  {p.packagingUnits.length > 2 && (
+                                    <div className="text-[10px] text-[var(--cm-accent-text)]">
+                                      +{p.packagingUnits.length - 2} more levels
                                     </div>
-                                  );
-                                })}
-                                {p.packagingUnits.length > 2 && (
-                                  <div className="text-[10px] text-[var(--cm-accent-text)]">
-                                    +{p.packagingUnits.length - 2} more levels
-                                  </div>
-                                )}
-                              </div>
-                            )}
-                          </td>
-                          <td className="py-2 px-3 text-right font-mono-num text-[var(--cm-text-secondary)] whitespace-nowrap">
-                            {formatPKR(p.purchasePrice)}
-                          </td>
-                          <td className="py-2 px-3 text-right font-mono-num font-semibold text-[var(--cm-text-primary)] whitespace-nowrap">
-                            {formatPKR(p.salePrice)}
-                          </td>
+                                  )}
+                                </div>
+                              )}
+                            </td>
+                            <td className="py-2 px-3 text-right font-mono-num text-[var(--cm-text-secondary)] whitespace-nowrap">
+                              {formatPKR(p.purchasePrice)}
+                            </td>
+                            <td className="py-2 px-3 text-right font-mono-num font-semibold text-[var(--cm-text-primary)] whitespace-nowrap">
+                              {formatPKR(roundMoneyUp(p.salePrice))}
+                            </td>
                           <td className="py-2 px-3 text-right font-mono-num text-[var(--cm-success)]">
                             {p.profitMarginPct}%
                           </td>
@@ -1634,25 +1637,25 @@ export function ProductsPage({ onOpenCatalogSettings }: ProductsPageProps = {}) 
                                     </span>
                                   </span>
                                 )}
-                                <span>
-                                  <span className="text-[var(--cm-text-muted)]">Wholesale:</span>{' '}
-                                  <span className="font-mono-num text-[var(--cm-text-primary)]">
-                                    {formatPKR(p.wholesalePrice || 0)}/{bd.baseUnit}
-                                  </span>
-                                </span>
-                              </div>
-                              {Array.isArray(p.packagingUnits) && p.packagingUnits.length > 0 && (
-                                <div className="flex flex-wrap gap-1.5">
-                                  {p.packagingUnits.map((pkg) => (
-                                    <span
-                                      key={pkg.unitName}
-                                      className="px-2 py-0.5 rounded cm-surface border border-[var(--cm-border)] text-[11px] font-mono-num text-[var(--cm-text-secondary)]"
-                                    >
-                                      {pkg.unitName} ({formatNumber(pkg.conversionQty)} {pluralizeUnit(bd.baseUnit, pkg.conversionQty)}) · Buy {formatPKR(pkg.purchasePrice)} · Sell {formatPKR(pkg.salePrice)}
+                                  <span>
+                                    <span className="text-[var(--cm-text-muted)]">Wholesale:</span>{' '}
+                                    <span className="font-mono-num text-[var(--cm-text-primary)]">
+                                      {formatPKR(roundMoneyUp(p.wholesalePrice || 0))}/{bd.baseUnit}
                                     </span>
-                                  ))}
+                                  </span>
                                 </div>
-                              )}
+                                {Array.isArray(p.packagingUnits) && p.packagingUnits.length > 0 && (
+                                  <div className="flex flex-wrap gap-1.5">
+                                    {p.packagingUnits.map((pkg) => (
+                                      <span
+                                        key={pkg.unitName}
+                                        className="px-2 py-0.5 rounded cm-surface border border-[var(--cm-border)] text-[11px] font-mono-num text-[var(--cm-text-secondary)]"
+                                      >
+                                        {pkg.unitName} ({formatNumber(pkg.conversionQty)} {pluralizeUnit(bd.baseUnit, pkg.conversionQty)}) · Buy {formatPKR(roundMoneyUp(pkg.purchasePrice))} · Sell {formatPKR(roundMoneyUp(pkg.salePrice))}
+                                      </span>
+                                    ))}
+                                  </div>
+                                )}
                               <ProductRelatedSuggestions
                                 shopId={activeShopId}
                                 productId={p.id}
@@ -1982,7 +1985,7 @@ export function ProductsPage({ onOpenCatalogSettings }: ProductsPageProps = {}) 
                                 {tpl.suggestedSalePrice !== undefined &&
                                 tpl.suggestedSalePrice > 0 ? (
                                   <div className="text-[11px] font-mono-num font-semibold text-[var(--cm-accent-text)]">
-                                    ~{formatPKR(tpl.suggestedSalePrice)}/{tpl.baseUnit}
+                                    ~{formatPKR(roundMoneyUp(tpl.suggestedSalePrice))}/{tpl.baseUnit}
                                     <span className="block text-[9px] font-normal text-[var(--cm-text-muted)]">
                                       Est. Retail
                                     </span>
@@ -2419,9 +2422,9 @@ export function ProductsPage({ onOpenCatalogSettings }: ProductsPageProps = {}) 
                           const perBaseBuy =
                             totalInBase > 0 && pkgBuyNum > 0 ? roundMoney(pkgBuyNum / totalInBase) : 0;
                           const perBaseSale =
-                            totalInBase > 0 && pkgSaleNum > 0 ? roundMoney(pkgSaleNum / totalInBase) : 0;
+                            totalInBase > 0 && pkgSaleNum > 0 ? roundMoneyUp(pkgSaleNum / totalInBase) : 0;
                           const perBaseWhole =
-                            totalInBase > 0 && pkgWholeNum > 0 ? roundMoney(pkgWholeNum / totalInBase) : 0;
+                            totalInBase > 0 && pkgWholeNum > 0 ? roundMoneyUp(pkgWholeNum / totalInBase) : 0;
 
                           // Available parent units: Smallest Stock Unit + earlier defined levels (cycle-free DAG)
                           const parentCandidates: string[] = [form.baseUnit.trim() || 'Piece'];
@@ -2580,11 +2583,20 @@ export function ProductsPage({ onOpenCatalogSettings }: ProductsPageProps = {}) 
                                           purchasePrice: e.target.value,
                                         })
                                       }
+                                      onBlur={() => {
+                                        if (pkg.purchasePrice.trim() !== '') {
+                                          updatePackagingRow(pkg.key, {
+                                            purchasePrice: String(
+                                              Math.max(0, roundMoneyUp(Number(pkg.purchasePrice) || 0))
+                                            ),
+                                          });
+                                        }
+                                      }}
                                       className="cm-input w-full px-2 py-1.5 text-xs border rounded-md font-mono-num"
                                     />
                                     {perBaseBuy > 0 && (
                                       <div className="text-[10px] text-[var(--cm-text-muted)] font-mono-num mt-0.5 truncate">
-                                        {formatPKR(perBaseBuy)}/{form.baseUnit}
+                                        {formatPKR(perBaseBuy, perBaseBuy % 1 !== 0)}/{form.baseUnit}
                                       </div>
                                     )}
                                   </div>
@@ -2602,6 +2614,15 @@ export function ProductsPage({ onOpenCatalogSettings }: ProductsPageProps = {}) 
                                       onChange={(e) =>
                                         updatePackagingRow(pkg.key, { salePrice: e.target.value })
                                       }
+                                      onBlur={() => {
+                                        if (pkg.salePrice.trim() !== '') {
+                                          updatePackagingRow(pkg.key, {
+                                            salePrice: String(
+                                              Math.max(0, roundMoneyUp(Number(pkg.salePrice) || 0))
+                                            ),
+                                          });
+                                        }
+                                      }}
                                       className="cm-input w-full px-2 py-1.5 text-xs border rounded-md font-mono-num"
                                     />
                                     {perBaseSale > 0 && (
@@ -2626,6 +2647,15 @@ export function ProductsPage({ onOpenCatalogSettings }: ProductsPageProps = {}) 
                                           wholesalePrice: e.target.value,
                                         })
                                       }
+                                      onBlur={() => {
+                                        if (pkg.wholesalePrice.trim() !== '') {
+                                          updatePackagingRow(pkg.key, {
+                                            wholesalePrice: String(
+                                              Math.max(0, roundMoneyUp(Number(pkg.wholesalePrice) || 0))
+                                            ),
+                                          });
+                                        }
+                                      }}
                                       className="cm-input w-full px-2 py-1.5 text-xs border rounded-md font-mono-num"
                                     />
                                     {perBaseWhole > 0 && (
@@ -2788,6 +2818,16 @@ export function ProductsPage({ onOpenCatalogSettings }: ProductsPageProps = {}) 
                             setManualBaseOverrides((o) => ({ ...o, sale: true }));
                             setForm({ ...form, salePrice: e.target.value });
                           }}
+                          onBlur={() => {
+                            if (form.salePrice.trim() !== '') {
+                              setForm((f) => ({
+                                ...f,
+                                salePrice: String(
+                                  Math.max(0, roundMoneyUp(Number(f.salePrice) || 0))
+                                ),
+                              }));
+                            }
+                          }}
                           className="cm-input w-full px-2.5 py-2 text-sm border rounded-lg font-mono-num"
                         />
                         {packagingCalc.sourceUnit.sale && !manualBaseOverrides.sale && (
@@ -2826,6 +2866,16 @@ export function ProductsPage({ onOpenCatalogSettings }: ProductsPageProps = {}) 
                           onChange={(e) => {
                             setManualBaseOverrides((o) => ({ ...o, wholesale: true }));
                             setForm({ ...form, wholesalePrice: e.target.value });
+                          }}
+                          onBlur={() => {
+                            if (form.wholesalePrice.trim() !== '') {
+                              setForm((f) => ({
+                                ...f,
+                                wholesalePrice: String(
+                                  Math.max(0, roundMoneyUp(Number(f.wholesalePrice) || 0))
+                                ),
+                              }));
+                            }
                           }}
                           className="cm-input w-full px-2.5 py-2 text-sm border rounded-lg font-mono-num"
                         />
@@ -3000,11 +3050,24 @@ export function ProductsPage({ onOpenCatalogSettings }: ProductsPageProps = {}) 
                               <input
                                 type="number"
                                 min={0}
-                                step="1"
+                                step="0.01"
                                 value={form.depositPerReturnable}
                                 onChange={(e) =>
                                   setForm({ ...form, depositPerReturnable: e.target.value })
                                 }
+                                onBlur={() => {
+                                  if (form.depositPerReturnable.trim() !== '') {
+                                    setForm((f) => ({
+                                      ...f,
+                                      depositPerReturnable: String(
+                                        Math.max(
+                                          0,
+                                          roundMoneyUp(Number(f.depositPerReturnable) || 0)
+                                        )
+                                      ),
+                                    }));
+                                  }
+                                }}
                                 className="cm-input w-full px-2.5 py-2 text-xs sm:text-sm border rounded-lg font-mono-num"
                               />
                             </div>

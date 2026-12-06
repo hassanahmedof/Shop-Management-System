@@ -9,7 +9,7 @@ import type {
   StaffSale,
   StaffSaleLine,
 } from '../types/shop';
-import { formatDateTimeKarachi, normalizeCustomerWhatsapp, roundMoney } from '../utils/formatters';
+import { formatDateTimeKarachi, normalizeCustomerWhatsapp, roundMoneyUp } from '../utils/formatters';
 import { getAllowedSaleUnits, getEffectiveBaseUnit, roundStockQty } from '../utils/packaging';
 import { createStaffSale, toDeterministicStaffSaleId } from './staffService';
 
@@ -543,8 +543,9 @@ export function createAndEnqueueOfflineSale(
       );
     }
 
-    const lineTotal = roundMoney(row.unitQuantity * matchedUnit.salePrice);
-    totalAmount = roundMoney(totalAmount + lineTotal);
+    const unitSalePrice = Math.max(0, roundMoneyUp(matchedUnit.salePrice));
+    const lineTotal = roundMoneyUp(row.unitQuantity * unitSalePrice);
+    totalAmount = roundMoneyUp(totalAmount + lineTotal);
     totalQuantity = roundStockQty(totalQuantity + baseQty);
 
     lines.push({
@@ -556,7 +557,7 @@ export function createAndEnqueueOfflineSale(
       conversionFactor: conv,
       baseQuantity: baseQty,
       quantity: row.unitQuantity,
-      salePricePerUnit: matchedUnit.salePrice,
+      salePricePerUnit: unitSalePrice,
       lineTotal,
     });
   }

@@ -34,6 +34,7 @@ import {
   getMonthKey,
   getPreviousMonthKey,
   roundMoney,
+  roundMoneyUp,
 } from '../utils/formatters';
 
 export function ExpensesPage() {
@@ -227,11 +228,12 @@ export function ExpensesPage() {
       setError('Please select an expense category.');
       return;
     }
-    const amt = Number(amount);
-    if (!Number.isFinite(amt) || amt <= 0) {
+    const rawAmt = Number(amount);
+    if (!Number.isFinite(rawAmt) || rawAmt <= 0) {
       setError('Amount must be greater than zero.');
       return;
     }
+    const amt = roundMoneyUp(rawAmt);
 
     submitLockRef.current = true;
     setSubmitting(true);
@@ -286,7 +288,7 @@ export function ExpensesPage() {
     setEditing(exp);
     setEditTitle(exp.title);
     setEditCatId(exp.categoryId);
-    setEditAmount(String(exp.amount));
+    setEditAmount(String(roundMoneyUp(exp.amount)));
     setEditDate(exp.expenseDate);
     setEditPayment(exp.paymentMethod);
     setEditNotes(exp.notes);
@@ -296,6 +298,8 @@ export function ExpensesPage() {
     e.preventDefault();
     if (!activeShopId || !editing || savingEditLockRef.current) return;
     const cat = expenseCategories.find((c) => c.id === editCatId);
+    const rawEditAmt = Number(editAmount);
+    const roundedEditAmt = Number.isFinite(rawEditAmt) && rawEditAmt > 0 ? roundMoneyUp(rawEditAmt) : 0;
     savingEditLockRef.current = true;
     setSavingEdit(true);
     try {
@@ -306,7 +310,7 @@ export function ExpensesPage() {
           title: editTitle.trim(),
           categoryId: cat?.id || editing.categoryId,
           categoryName: cat?.name || editing.categoryName,
-          amount: Number(editAmount) || 0,
+          amount: roundedEditAmt,
           expenseDate: editDate,
           paymentMethod: editPayment,
           notes: editNotes,
@@ -457,6 +461,14 @@ export function ExpensesPage() {
                   step="0.01"
                   value={amount}
                   onChange={(e) => setAmount(e.target.value)}
+                  onBlur={(e) => {
+                    const raw = e.target.value.trim();
+                    if (!raw) return;
+                    const num = Number(raw);
+                    if (Number.isFinite(num) && num > 0) {
+                      setAmount(String(roundMoneyUp(num)));
+                    }
+                  }}
                   className="w-full min-h-[38px] px-2.5 py-1.5 text-sm cm-input border rounded-lg font-mono-num focus:outline-none focus:border-[var(--cm-accent)]"
                 />
               </div>
@@ -803,6 +815,14 @@ export function ExpensesPage() {
                     step="0.01"
                     value={editAmount}
                     onChange={(e) => setEditAmount(e.target.value)}
+                    onBlur={(e) => {
+                      const raw = e.target.value.trim();
+                      if (!raw) return;
+                      const num = Number(raw);
+                      if (Number.isFinite(num) && num > 0) {
+                        setEditAmount(String(roundMoneyUp(num)));
+                      }
+                    }}
                     className="w-full px-3 py-2 text-sm cm-input border rounded-lg font-mono-num focus:outline-none focus:border-[var(--cm-accent)]"
                   />
                 </div>

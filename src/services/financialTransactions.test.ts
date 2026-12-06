@@ -236,6 +236,7 @@ vi.mock('firebase/firestore', () => {
 
 import {
   cancelPurchase,
+  createExpense,
   createPurchase,
   createSale,
   createStockAdjustment,
@@ -243,6 +244,7 @@ import {
   deleteSupplier,
   ensureProductsActiveStatus,
   settlePurchaseBalance,
+  updateExpense,
 } from './shopService';
 
 const UID = 'shop_1';
@@ -1041,5 +1043,189 @@ describe('financialTransactions safety regressions', () => {
     // Preloaded items avoided purchaseItems query, while missing batch triggered targeted inventoryBatches lookup
     expect(state.getDocsLog.filter((q) => q.path === `shops/${UID}/purchaseItems`)).toHaveLength(0);
     expect(state.getDocsLog.filter((q) => q.path === `shops/${UID}/inventoryBatches`)).toHaveLength(2);
+  });
+
+  it('rounds fractional sale quantities & customer prices UP to whole PKR while preserving exact 2-decimal FIFO cost and profit', async () => {
+    state.docs.set(
+      `shops/${UID}/products/prod_frac`,
+      makeProductDoc({
+        id: 'prod_frac',
+        name: 'Loose Cereal',
+        purchasePrice: 22.22,
+        salePrice: 101,
+        wholesalePrice: 95,
+        currentStock: 10,
+      }) as unknown as Record<string, unknown>
+    );
+    state.docs.set(`shops/${UID}/inventoryBatches/batch_frac_1`, {
+      ownerUid: UID,
+      productId: 'prod_frac',
+      productName: 'Loose Cereal',
+      purchaseId: 'pur_frac_1',
+      purchaseNumber: 'PR-260101-1001',
+      purchaseDate: '2026-01-01',
+      supplierId: 'sup_1',
+      supplierName: 'ABC Traders',
+      initialBaseQty: 10,
+      remainingBaseQty: 10,
+      unitCostInBase: 22.22,
+      expiryDate: '',
+      status: 'active',
+    });
+
+    const saleId = await createSale(UID, {
+      saleDate: '2026-03-10',
+      paymentMethod: 'Cash',
+      notes: '',
+      items: [
+        {
+          productId: 'prod_frac',
+          quantity: 1.5,
+          salePricePerUnit: 101,
+        },
+      ],
+    });
+
+    const savedSale = state.docs.get(`shops/${UID}/sales/${saleId}`);
+    expect(savedSale?.totalAmount).toBe(152); // ceil(1.5 * 101 = 151.5) -> 152 PKR
+    expect(savedSale?.totalCost).toBe(33.33); // 1.5 * 22.22 preserved at 2 decimals
+    expect(savedSale?.totalProfit).toBe(118.67); // 152 - 33.33 preserved at 2 decimals
+
+    const saleItems = Array.from(state.docs.entries())
+      .filter(([k]) => k.startsWith(`shops/${UID}/saleItems/`))
+      .map(([, v]) => v);
+    expect(saleItems).toHaveLength(1);
+    expect(saleItems[0].salePricePerUnit).toBe(101);
+    expect(saleItems[0].lineTotal).toBe(152);
+    expect(saleItems[0].purchasePriceAtSale).toBe(22.22);
+    expect(saleItems[0].lineCost).toBe(33.33);
+    expect(saleItems[0].lineProfit).toBe(118.67);
+  });
+
+  it('rounds purchase customer totals & sell prices UP while preserving internal 2-decimal unitCostInBase and weighted purchasePrice', async () => {
+    state.docs.set(`shops/${UID}/suppliers/sup_1`, {
+      ownerUid: UID,
+      name: 'ABC Traders',
+      totalPurchased: 0,
+      totalPaid: 0,
+      outstandingBalance: 0,
+    });
+    state.docs.set(
+      `shops/${UID}/products/prod_bulk_45`,
+      makeProductDoc({
+        id: 'prod_bulk_45',
+        name: 'Packaged Diapers',
+        purchasePrice: 0,
+        salePrice: 30,
+        wholesalePrice: 28,
+        currentStock: 0,
+        unit: 'Piece',
+        baseUnit: 'Piece',
+        packagingUnits: [
+          {
+            unitName: 'Piece',
+            conversionQty: 1,
+            allowPurchase: true,
+            allowSale: true,
+            purchasePrice: 0,
+            salePrice: 30,
+            wholesalePrice: 28,
+          },
+          {
+            unitName: 'Carton',
+            conversionQty: 45,
+            containsQty: 45,
+            parentUnitName: 'Piece',
+            allowPurchase: true,
+            allowSale: true,
+            purchasePrice: 1000,
+            salePrice: 1350,
+            wholesalePrice: 1260,
+          },
+        ],
+      }) as unknown as Record<string, unknown>
+    );
+
+    const purchaseId = await createPurchase(UID, {
+      purchaseDate: '2026-03-11',
+      supplierId: 'sup_1',
+      paymentMethod: 'Cash',
+      amountPaid: 400.25,
+      notes: '',
+      items: [
+        {
+          productId: 'prod_bulk_45',
+          unitName: 'Carton',
+          conversionFactor: 45,
+          quantity: 1,
+          purchasePricePerUnit: 999.4,
+          salePricePerUnit: 1350.2,
+        },
+      ],
+    });
+
+    const savedPurchase = state.docs.get(`shops/${UID}/purchases/${purchaseId}`);
+    expect(savedPurchase?.totalAmount).toBe(1000);
+    expect(savedPurchase?.amountPaid).toBe(401);
+    expect(savedPurchase?.balanceDue).toBe(599);
+
+    const batches = Array.from(state.docs.entries())
+      .filter(([k]) => k.startsWith(`shops/${UID}/inventoryBatches/`))
+      .map(([, v]) => v);
+    expect(batches).toHaveLength(1);
+    expect(batches[0].unitCostInBase).toBe(22.22); // 1000 / 45 preserved at 2 decimals
+
+    const updatedProd = state.docs.get(`shops/${UID}/products/prod_bulk_45`) as unknown as Product;
+    expect(updatedProd.purchasePrice).toBe(22.22); // internal avg cost stays 2 decimals
+    expect(updatedProd.salePrice).toBe(31); // ceil(1351 / 45 = 30.022) -> 31 whole PKR
+    expect(updatedProd.packagingUnits?.find((u) => u.unitName === 'Carton')?.salePrice).toBe(1351);
+  });
+
+  it('settles legacy decimal purchase balances cleanly to zero and rounds expense amounts UP', async () => {
+    const legacyPurchase = makePurchaseDoc({
+      id: 'pur_legacy_dec',
+      totalAmount: 1000.5,
+      amountPaid: 500,
+      balanceDue: 500.5,
+    });
+    state.docs.set(`shops/${UID}/purchases/pur_legacy_dec`, legacyPurchase as unknown as Record<string, unknown>);
+    state.docs.set(`shops/${UID}/suppliers/sup_1`, {
+      ownerUid: UID,
+      name: 'ABC Traders',
+      totalPurchased: 1000.5,
+      totalPaid: 500,
+      outstandingBalance: 500.5,
+    });
+
+    await expect(settlePurchaseBalance(UID, legacyPurchase, 502, 'Cash')).rejects.toThrow(
+      /remaining balance due \(PKR 501\)/i
+    );
+
+    await settlePurchaseBalance(UID, legacyPurchase, 501, 'Cash');
+    const settled = state.docs.get(`shops/${UID}/purchases/pur_legacy_dec`);
+    expect(settled?.balanceDue).toBe(0);
+    expect(settled?.amountPaid).toBe(1001);
+
+    const expId = await createExpense(UID, {
+      title: 'Electricity Bill',
+      categoryId: 'cat_exp',
+      categoryName: 'Utilities',
+      amount: 101.25,
+      expenseDate: '2026-03-11',
+      paymentMethod: 'Cash',
+      notes: '',
+    });
+    expect(state.docs.get(`shops/${UID}/expenses/${expId}`)?.amount).toBe(102);
+
+    await updateExpense(UID, expId, {
+      title: 'Electricity Bill',
+      categoryId: 'cat_exp',
+      categoryName: 'Utilities',
+      amount: 205.01,
+      expenseDate: '2026-03-11',
+      paymentMethod: 'Online',
+      notes: 'Updated',
+    });
+    expect(state.docs.get(`shops/${UID}/expenses/${expId}`)?.amount).toBe(206);
   });
 });

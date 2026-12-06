@@ -38,6 +38,7 @@ import {
   formatNumber,
   formatPKR,
   roundMoney,
+  roundMoneyUp,
 } from '../utils/formatters';
 import { roundStockQty } from '../utils/packaging';
 
@@ -372,28 +373,28 @@ export function WebsiteOrdersView({
     }
 
     for (const item of order.items) {
-      computedSubtotal = roundMoney(computedSubtotal + (Number(item.lineTotal) || 0));
+      computedSubtotal = roundMoneyUp(computedSubtotal + roundMoneyUp(Number(item.lineTotal) || 0));
       const prod = productMap.get(item.productId);
       if (!prod) continue;
       const baseUnit = (prod.baseUnit || prod.unit || '').trim().toLowerCase();
       const unitLower = (item.unitName || '').trim().toLowerCase();
-      let expectedPrice = roundMoney(prod.salePrice);
+      let expectedPrice = roundMoneyUp(prod.salePrice);
       if (unitLower && unitLower !== baseUnit) {
         const pkg = (prod.packagingUnits || []).find(
           (p) => (p.unitName || '').trim().toLowerCase() === unitLower
         );
         if (pkg) {
-          expectedPrice = roundMoney(pkg.salePrice);
+          expectedPrice = roundMoneyUp(pkg.salePrice);
         }
       }
-      if (Math.abs(roundMoney(item.unitPrice) - expectedPrice) > 0.01) {
+      if (Math.abs(roundMoneyUp(item.unitPrice) - expectedPrice) > 0.01) {
         warnings.push(
           `${item.productName} (${item.unitName}): submitted ${formatPKR(item.unitPrice)} vs catalog ${formatPKR(expectedPrice)}.`
         );
       }
     }
 
-    if (Math.abs(roundMoney(order.subtotal) - computedSubtotal) > 0.05) {
+    if (Math.abs(roundMoneyUp(order.subtotal) - computedSubtotal) > 0.05) {
       warnings.push(
         `Order subtotal (${formatPKR(order.subtotal)}) differs from sum of line items (${formatPKR(computedSubtotal)}).`
       );

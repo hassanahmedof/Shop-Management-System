@@ -1,6 +1,6 @@
 import { ChevronDown, ChevronRight, Grid3X3, Minus, Plus, Trash2 } from 'lucide-react';
 import { memo, useEffect, useMemo, useState } from 'react';
-import { formatNumber, formatPKR, roundMoney } from '../utils/formatters';
+import { formatNumber, formatPKR, roundMoney, roundMoneyUp } from '../utils/formatters';
 import {
   isFractionalUnit,
   pluralizeUnit,
@@ -167,11 +167,11 @@ const CompactSaleRow = memo(function CompactSaleRow({
   onRemove,
 }: CompactSaleRowProps) {
   const qtyNum = Math.max(0, roundStockQty(Number(item.quantity) || 0));
-  const priceNum = Math.max(0, Number(item.salePricePerUnit) || 0);
+  const priceNum = Math.max(0, roundMoneyUp(Number(item.salePricePerUnit) || 0));
   const conv = roundStockQty(item.conversionFactor ?? 1) || 1;
   const selectedUnitLabel = item.unitName || item.unit;
   const baseUsed = roundStockQty(qtyNum * conv);
-  const lineTotal = roundMoney(qtyNum * priceNum);
+  const lineTotal = roundMoneyUp(qtyNum * priceNum);
   const lineProfit =
     showProfit && typeof item.purchasePrice === 'number'
       ? roundMoney(lineTotal - baseUsed * item.purchasePrice)
@@ -184,7 +184,7 @@ const CompactSaleRow = memo(function CompactSaleRow({
   const selectedUnitMeta = isExpanded
     ? allowedUnits.find((u) => u.unitName.toLowerCase() === selectedUnitLabel.toLowerCase())
     : undefined;
-  const activeWholesale = selectedUnitMeta?.wholesalePrice ?? item.wholesalePrice ?? 0;
+  const activeWholesale = roundMoneyUp(selectedUnitMeta?.wholesalePrice ?? item.wholesalePrice ?? 0);
 
   return (
     <div
@@ -569,6 +569,14 @@ const CompactSaleRow = memo(function CompactSaleRow({
                   aria-label={`Selling price for ${item.name}`}
                   value={item.salePricePerUnit}
                   onChange={(e) => onChangePrice(item.key, e.target.value)}
+                  onBlur={() => {
+                    if (item.salePricePerUnit.trim() !== '') {
+                      onChangePrice(
+                        item.key,
+                        String(Math.max(0, roundMoneyUp(Number(item.salePricePerUnit) || 0)))
+                      );
+                    }
+                  }}
                   className="w-full min-h-[44px] px-3 py-2 text-sm border rounded-lg cm-input font-mono-num tabular-nums focus:outline-none focus:border-[var(--cm-accent)]"
                 />
               ) : (

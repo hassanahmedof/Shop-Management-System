@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import type { SearchableProductItem } from '../services/productSearchService';
-import { formatPKR } from '../utils/formatters';
+import { formatPKR, roundMoneyUp } from '../utils/formatters';
 import {
   getProductRelatedSuggestions,
   type ProductRelatedSuggestion,
@@ -82,7 +82,7 @@ export function ProductRelatedSuggestions({
             item.reasonLabel,
           ].filter(Boolean);
 
-          const priceText = `${formatPKR(item.unitPrice)}/${item.unitName}`;
+          const priceText = `${formatPKR(roundMoneyUp(item.unitPrice))}/${item.unitName}`;
 
           if (onSelectProduct) {
             return (

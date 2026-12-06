@@ -20,7 +20,7 @@ import {
   normalizeBrandKey,
   resolveBrandCategoryIds,
 } from '../utils/brands';
-import { roundMoney } from '../utils/formatters';
+import { roundMoney, roundMoneyUp } from '../utils/formatters';
 import {
   CATEGORY_MERGE_RULES,
   DEFAULT_PRODUCT_CATEGORIES,
@@ -672,14 +672,14 @@ export function buildProductTemplateWritePayload(
     Number.isFinite(Number(input.suggestedSalePrice)) &&
     Number(input.suggestedSalePrice) >= 0
   ) {
-    payload.suggestedSalePrice = roundMoney(Number(input.suggestedSalePrice));
+    payload.suggestedSalePrice = roundMoneyUp(Number(input.suggestedSalePrice));
   }
   if (
     input.suggestedWholesalePrice !== undefined &&
     Number.isFinite(Number(input.suggestedWholesalePrice)) &&
     Number(input.suggestedWholesalePrice) >= 0
   ) {
-    payload.suggestedWholesalePrice = roundMoney(Number(input.suggestedWholesalePrice));
+    payload.suggestedWholesalePrice = roundMoneyUp(Number(input.suggestedWholesalePrice));
   }
   if (input.priceSource !== undefined) {
     payload.priceSource = clip(input.priceSource, 150);

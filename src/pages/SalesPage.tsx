@@ -38,6 +38,7 @@ import {
   getKarachiDateIso,
   getMonthKey,
   roundMoney,
+  roundMoneyUp,
   validateOptionalCustomerWhatsapp,
 } from '../utils/formatters';
 import {
@@ -478,7 +479,7 @@ export function SalesPage() {
     unitName: string,
     unitPrice: number
   ) => {
-    const label = `${name} (${formatNumber(qty)} ${unitName} · ${formatPKR(qty * unitPrice)})`;
+    const label = `${name} (${formatNumber(qty)} ${unitName} · ${formatPKR(roundMoneyUp(qty * roundMoneyUp(unitPrice)))})`;
     showToast({
       id: 'sale-product-added',
       title: 'Product added successfully',
@@ -556,7 +557,7 @@ export function SalesPage() {
         );
         return;
       }
-      const unitPrice = Number(existing.salePricePerUnit) || defUnit.salePrice;
+      const unitPrice = roundMoneyUp(Number(existing.salePricePerUnit) || defUnit.salePrice);
       setRows((prev) => {
         const updated = { ...existing, quantity: String(nextQty) };
         return [updated, ...prev.filter((r) => r.key !== existing.key)];
@@ -574,6 +575,7 @@ export function SalesPage() {
       return;
     }
 
+    const defaultSalePrice = roundMoneyUp(defUnit.salePrice);
     const newKey = `row-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
     setRows((prev) => [
       {
@@ -582,11 +584,11 @@ export function SalesPage() {
         unitName: defUnit.unitName,
         conversionFactor: defUnit.conversionQty,
         quantity: '1',
-        salePricePerUnit: String(defUnit.salePrice),
+        salePricePerUnit: String(defaultSalePrice),
       },
       ...prev.filter((r) => Boolean(r.productId)),
     ]);
-    triggerAddedConfirmation(newKey, item.name, 1, defUnit.unitName, defUnit.salePrice);
+    triggerAddedConfirmation(newKey, item.name, 1, defUnit.unitName, defaultSalePrice);
   };
 
   const stepCreateRowQuantity = useCallback(
@@ -680,7 +682,7 @@ export function SalesPage() {
             ...r,
             unitName: matched.unitName,
             conversionFactor: matched.conversionQty,
-            salePricePerUnit: String(matched.salePrice),
+            salePricePerUnit: String(roundMoneyUp(matched.salePrice)),
           };
         })
       );
@@ -701,13 +703,13 @@ export function SalesPage() {
     for (const r of rows) {
       const prod = productMap.get(r.productId);
       const qty = Math.max(0, roundStockQty(Number(r.quantity) || 0));
-      const price = Number(r.salePricePerUnit) || 0;
+      const price = roundMoneyUp(Number(r.salePricePerUnit) || 0);
       const baseQty = roundStockQty(qty * (r.conversionFactor || 1));
       if (prod) {
         itemCount += 1;
         totalBaseUnits = roundStockQty(totalBaseUnits + baseQty);
         if (qty > 0) {
-          totalAmount = roundMoney(totalAmount + qty * price);
+          totalAmount = roundMoneyUp(totalAmount + roundMoneyUp(qty * price));
           totalCost = roundMoney(totalCost + baseQty * prod.purchasePrice);
         }
       }
@@ -783,7 +785,7 @@ export function SalesPage() {
       const conv = roundStockQty(r.conversionFactor || 1) || 1;
       const rawQty = Number(r.quantity);
       const qty = isFractionalUnit(unitLabel) ? roundStockQty(rawQty) : Math.floor(rawQty);
-      const price = Number(r.salePricePerUnit);
+      const price = roundMoneyUp(Number(r.salePricePerUnit));
 
       if (!Number.isFinite(qty) || qty <= 0) {
         setFormError(`Quantity for "${prod.name}" must be greater than zero.`);
@@ -945,7 +947,7 @@ export function SalesPage() {
         return;
       }
       const qty = roundStockQty(Number(r.quantity));
-      const price = Number(r.salePricePerUnit);
+      const price = roundMoneyUp(Number(r.salePricePerUnit));
       if (!Number.isFinite(qty) || qty <= 0 || !Number.isFinite(price) || price < 0) {
         setEditError('Enter valid positive quantities and non-negative prices.');
         return;
@@ -1946,7 +1948,7 @@ export function SalesPage() {
                                         productId: item.id,
                                         unitName: def.unitName,
                                         conversionFactor: def.conversionQty,
-                                        salePricePerUnit: String(def.salePrice),
+                                        salePricePerUnit: String(roundMoneyUp(def.salePrice)),
                                       }
                                     : r
                                 )
@@ -1996,6 +1998,19 @@ export function SalesPage() {
                                 )
                               )
                             }
+                            onBlur={(e) => {
+                              const raw = e.target.value.trim();
+                              if (!raw) return;
+                              const num = Number(raw);
+                              if (!Number.isFinite(num) || num < 0) return;
+                              setEditRows((prev) =>
+                                prev.map((r) =>
+                                  r.key === row.key
+                                    ? { ...r, salePricePerUnit: String(roundMoneyUp(num)) }
+                                    : r
+                                )
+                              );
+                            }}
                             className="w-full min-h-[40px] px-2.5 py-1.5 text-sm cm-input border rounded-lg font-mono-num"
                           />
                         </div>

@@ -21,6 +21,7 @@ import {
   getKarachiDateIso,
   normalizeCustomerWhatsapp,
   roundMoney,
+  roundMoneyUp,
 } from '../utils/formatters';
 import {
   allocateFifoFromBatches,
@@ -510,7 +511,7 @@ export async function editSale(
     if (cur) {
       cur.unitQuantity = roundStockQty(cur.unitQuantity + unitQty);
       cur.baseQuantity = roundStockQty(cur.unitQuantity * cur.conversionFactor);
-      cur.salePricePerUnit = roundMoney(row.salePricePerUnit);
+      cur.salePricePerUnit = roundMoneyUp(row.salePricePerUnit);
     } else {
       newMap.set(key, {
         key,
@@ -519,7 +520,7 @@ export async function editSale(
         conversionFactor: conv,
         unitQuantity: unitQty,
         baseQuantity: roundStockQty(unitQty * conv),
-        salePricePerUnit: roundMoney(row.salePricePerUnit),
+        salePricePerUnit: roundMoneyUp(row.salePricePerUnit),
       });
     }
   }
@@ -776,10 +777,10 @@ export async function editSale(
           lineCost = roundMoney(line.baseQuantity * weightedBaseUnitCost);
         }
 
-        const lineTotal = roundMoney(line.unitQuantity * line.salePricePerUnit);
+        const lineTotal = roundMoneyUp(line.unitQuantity * line.salePricePerUnit);
         const lineProfit = roundMoney(lineTotal - lineCost);
 
-        totalAmount = roundMoney(totalAmount + lineTotal);
+        totalAmount = roundMoneyUp(totalAmount + lineTotal);
         totalCost = roundMoney(totalCost + lineCost);
         totalQuantity = roundStockQty(totalQuantity + line.baseQuantity);
 
@@ -881,7 +882,7 @@ export async function editSale(
             conversionFactor: line.conversionFactor,
             baseQuantity: line.baseQuantity,
             salePricePerUnit: line.salePricePerUnit,
-            lineTotal: roundMoney(line.unitQuantity * line.salePricePerUnit),
+            lineTotal: roundMoneyUp(line.unitQuantity * line.salePricePerUnit),
           };
         });
         const existingSsWhatsapp = ssSnap.data()?.customerWhatsapp;

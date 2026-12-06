@@ -189,4 +189,42 @@ describe('firestore.rules security invariants & lookup optimizations', () => {
     expect(itemsCreate).toContain('shopExists(shopId)');
     expect(orderItemsBlock).toMatch(/allow update, delete:\s*if false;/);
   });
+
+  it('enforces whole-rupee validation on customer-facing prices while keeping internal FIFO cost/profit fields decimal-capable', () => {
+    const isWholeMoneyFn = extractBlock(rulesText, /function isWholeMoney\(v\)/);
+    expect(isWholeMoneyFn).toContain('math.floor(v) == v');
+    expect(isWholeMoneyFn).toContain('v is int');
+
+    const productsBlock = extractBlock(rulesText, /match \/products\/\{productId\}/);
+    expect(productsBlock).toContain('isWholeMoney(incoming().salePrice)');
+    expect(productsBlock).toContain('isWholeMoney(incoming().wholesalePrice)');
+    // purchasePrice remains decimal-capable in isValidProduct
+    const isValidProductFn = extractBlock(rulesText, /function isValidProduct\(data, shopId\)/);
+    expect(isValidProductFn).toContain('data.purchasePrice is number && data.purchasePrice >= 0');
+    expect(isValidProductFn).not.toContain('isWholeMoney(data.purchasePrice)');
+
+    const salesBlock = extractBlock(rulesText, /match \/sales\/\{saleId\}/);
+    expect(salesBlock).toContain('isWholeMoney(incoming().totalAmount)');
+    expect(salesBlock).not.toContain('isWholeMoney(incoming().totalCost)');
+    expect(salesBlock).not.toContain('isWholeMoney(incoming().totalProfit)');
+
+    const saleItemsBlock = extractBlock(rulesText, /match \/saleItems\/\{saleItemId\}/);
+    expect(saleItemsBlock).toContain('isWholeMoney(incoming().salePricePerUnit)');
+    expect(saleItemsBlock).toContain('isWholeMoney(incoming().lineTotal)');
+    expect(saleItemsBlock).not.toContain('isWholeMoney(incoming().lineCost)');
+    expect(saleItemsBlock).not.toContain('isWholeMoney(incoming().lineProfit)');
+
+    const purchasesBlock = extractBlock(rulesText, /match \/purchases\/\{purchaseId\}/);
+    expect(purchasesBlock).toContain('isWholeMoney(incoming().totalAmount)');
+    expect(purchasesBlock).toContain('isWholeMoney(incoming().amountPaid)');
+    expect(purchasesBlock).toContain('isWholeMoney(incoming().balanceDue)');
+
+    const expensesBlock = extractBlock(rulesText, /match \/expenses\/\{expenseId\}/);
+    expect(expensesBlock).toContain('isWholeMoney(incoming().amount)');
+
+    const orderItemFn = extractBlock(rulesText, /function isValidWebsiteOrderItemDoc\(data, shopId, orderId\)/);
+    expect(orderItemFn).toContain('isWholeMoney(data.unitPrice)');
+    expect(orderItemFn).toContain('isWholeMoney(data.lineTotal)');
+    expect(orderItemFn).toContain('data.lineTotal < data.unitPrice * data.quantity + 1.0');
+  });
 });

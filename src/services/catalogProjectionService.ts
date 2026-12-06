@@ -24,7 +24,7 @@ import type {
   WebsiteOrderHeader,
   WebsiteOrderItem,
 } from '../types/shop';
-import { roundMoney } from '../utils/formatters';
+import { roundMoneyUp } from '../utils/formatters';
 import {
   getEffectiveBaseUnit,
   roundStockQty,
@@ -240,8 +240,8 @@ export function buildStaffCatalogDocPayload(
     name: clip(product.name, 180) || 'Product',
     categoryName: clip(product.categoryName, 100),
     brandName: clip(product.brandName, 100),
-    salePrice: Math.max(0, roundMoney(product.salePrice)),
-    wholesalePrice: Math.max(0, roundMoney(product.wholesalePrice || 0)),
+    salePrice: Math.max(0, roundMoneyUp(product.salePrice)),
+    wholesalePrice: Math.max(0, roundMoneyUp(product.wholesalePrice || 0)),
     currentStock: Math.max(0, roundStockQty(product.currentStock)),
     unit: baseUnit,
     baseUnit,
@@ -251,7 +251,7 @@ export function buildStaffCatalogDocPayload(
     storageLocation: clip(product.storageLocation, 80),
     isReturnable: Boolean(product.isReturnable),
     returnableUnitName: clip(product.returnableUnitName, 40),
-    depositPerReturnable: Math.max(0, roundMoney(product.depositPerReturnable || 0)),
+    depositPerReturnable: Math.max(0, roundMoneyUp(product.depositPerReturnable || 0)),
     isActive: product.isActive !== false,
     allowedStaffUids: allowedStaffUids.slice(0, 50),
   };
@@ -270,7 +270,7 @@ export function buildStorefrontCatalogDocPayload(
     name: clip(product.name, 180) || 'Product',
     category: clip(product.categoryName, 100),
     brand: clip(product.brandName, 100),
-    salePrice: Math.max(0, roundMoney(product.salePrice)),
+    salePrice: Math.max(0, roundMoneyUp(product.salePrice)),
     currentStock: availableStock,
     unit: baseUnit,
     baseUnit,

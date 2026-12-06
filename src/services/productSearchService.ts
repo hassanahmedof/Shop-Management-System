@@ -9,6 +9,7 @@ import type {
   StaffCatalogItem,
   StaffPackagingOption,
 } from '../types/shop';
+import { roundMoneyUp } from '../utils/formatters';
 import { getEffectiveBaseUnit } from '../utils/packaging';
 import { recordPerfMetric, startPerfTimer } from '../utils/perfMonitor';
 
@@ -142,8 +143,8 @@ export function mapProductsToSearchable(
       searchKeywords: Array.isArray(matchedTemplate?.searchKeywords)
         ? matchedTemplate.searchKeywords
         : undefined,
-      salePrice: p.salePrice,
-      wholesalePrice: p.wholesalePrice ?? 0,
+      salePrice: Math.max(0, roundMoneyUp(p.salePrice)),
+      wholesalePrice: Math.max(0, roundMoneyUp(p.wholesalePrice ?? 0)),
       purchasePrice: p.purchasePrice,
       currentStock: p.currentStock,
       unit: baseUnit,
@@ -154,7 +155,7 @@ export function mapProductsToSearchable(
       storageLocation,
       isReturnable: Boolean(p.isReturnable),
       returnableUnitName: p.returnableUnitName || '',
-      depositPerReturnable: p.depositPerReturnable ?? 0,
+      depositPerReturnable: Math.max(0, roundMoneyUp(p.depositPerReturnable ?? 0)),
       isActive: p.isActive !== false,
       _searchIdx: buildProductSearchIndex({
         name: p.name,
@@ -181,8 +182,8 @@ export function mapStaffCatalogToSearchable(catalog: StaffCatalogItem[]): Search
       name: c.name,
       brandName,
       categoryName,
-      salePrice: c.salePrice,
-      wholesalePrice: c.wholesalePrice ?? 0,
+      salePrice: Math.max(0, roundMoneyUp(c.salePrice)),
+      wholesalePrice: Math.max(0, roundMoneyUp(c.wholesalePrice ?? 0)),
       currentStock: c.currentStock,
       unit: baseUnit,
       baseUnit,
@@ -192,7 +193,7 @@ export function mapStaffCatalogToSearchable(catalog: StaffCatalogItem[]): Search
       storageLocation,
       isReturnable: Boolean(c.isReturnable),
       returnableUnitName: c.returnableUnitName || '',
-      depositPerReturnable: c.depositPerReturnable ?? 0,
+      depositPerReturnable: Math.max(0, roundMoneyUp(c.depositPerReturnable ?? 0)),
       isActive: c.isActive !== false,
       _searchIdx: buildProductSearchIndex({
         name: c.name,

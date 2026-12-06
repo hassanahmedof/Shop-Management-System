@@ -9,6 +9,7 @@ import {
   getHistoricalCooccurrenceCandidates,
 } from '../services/upsellCooccurrenceService';
 import { getUpsellFeedbackAdjustment } from '../services/upsellFeedbackService';
+import { roundMoneyUp } from './formatters';
 import {
   formatStockBreakdown,
   getDefaultSaleUnit,
@@ -527,8 +528,8 @@ export function evaluateHybridUpsellCandidates(params: {
 
     const linePrice =
       Number.isFinite(Number(line.salePricePerUnit)) && Number(line.salePricePerUnit) > 0
-        ? Number(line.salePricePerUnit)
-        : getDefaultSaleUnit(prod).salePrice;
+        ? roundMoneyUp(Number(line.salePricePerUnit))
+        : roundMoneyUp(getDefaultSaleUnit(prod).salePrice);
     if (linePrice > 0) {
       totalBasketValue += linePrice * qty;
       totalPriceWeight += qty;
@@ -763,7 +764,7 @@ export function evaluateHybridUpsellCandidates(params: {
 
     // 4) Brand portfolio & POS context [0..1]
     const defUnit = pre.defaultUnitById.get(candidate.id) || getDefaultSaleUnit(candidate);
-    const candPrice = defUnit.salePrice || candExt.unitSalePrice || 0;
+    const candPrice = roundMoneyUp(defUnit.salePrice || candExt.unitSalePrice || 0);
     let priceAdjust = 0;
     if (avgCartUnitPrice > 0 && candPrice > 0) {
       const priceRatio = candPrice / avgCartUnitPrice;
@@ -1013,7 +1014,7 @@ export function getProductRelatedSuggestions(params: {
       selected.push({
         product: entry.candidate,
         stockSummary: stockBreakdown.summaryText,
-        unitPrice: defUnit.salePrice,
+        unitPrice: roundMoneyUp(defUnit.salePrice),
         unitName: defUnit.unitName,
         confidence: entry.confidence,
         score: entry.score100,
@@ -1136,7 +1137,7 @@ export function buildGeminiFallbackPayload(params: {
       categoryName: cand.categoryName || '',
       brandName: cand.brandName || '',
       bottleSize: cand.bottleSize || '',
-      salePrice: defUnit.salePrice,
+      salePrice: roundMoneyUp(defUnit.salePrice),
       unitName: defUnit.unitName,
       stockSummary: stockBreakdown.summaryText,
     };

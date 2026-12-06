@@ -17,6 +17,7 @@ import {
   formatDateTimeKarachi,
   normalizeCustomerWhatsapp,
   roundMoney,
+  roundMoneyUp,
 } from '../utils/formatters';
 import {
   allocateFifoFromBatches,
@@ -70,7 +71,7 @@ export function normalizeAndMergeSaleLines(items: SaleLineDraft[]): {
     if (existing) {
       existing.unitQuantity = roundStockQty(existing.unitQuantity + unitQty);
       existing.baseQuantity = roundStockQty(existing.unitQuantity * existing.conversionFactor);
-      existing.salePricePerUnit = roundMoney(row.salePricePerUnit);
+      existing.salePricePerUnit = roundMoneyUp(row.salePricePerUnit);
     } else {
       merged.set(key, {
         key,
@@ -79,7 +80,7 @@ export function normalizeAndMergeSaleLines(items: SaleLineDraft[]): {
         conversionFactor: conv,
         unitQuantity: unitQty,
         baseQuantity: roundStockQty(unitQty * conv),
-        salePricePerUnit: roundMoney(row.salePricePerUnit),
+        salePricePerUnit: roundMoneyUp(row.salePricePerUnit),
       });
     }
   }
@@ -195,11 +196,11 @@ export function stageValidatedSaleLedgerWrites(params: StageSaleLedgerParams): {
       });
     }
 
-    const lineTotal = roundMoney(line.unitQuantity * line.salePricePerUnit);
+    const lineTotal = roundMoneyUp(line.unitQuantity * line.salePricePerUnit);
     const lineCost = fifo.totalCost;
     const lineProfit = roundMoney(lineTotal - lineCost);
 
-    totalAmount = roundMoney(totalAmount + lineTotal);
+    totalAmount = roundMoneyUp(totalAmount + lineTotal);
     totalCost = roundMoney(totalCost + lineCost);
     totalQuantity = roundStockQty(totalQuantity + line.baseQuantity);
 

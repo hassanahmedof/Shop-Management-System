@@ -1,6 +1,6 @@
 import { Check, Delete, Minus, Plus, X } from 'lucide-react';
 import { useEffect, useState } from 'react';
-import { formatNumber, formatPKR, roundMoney } from '../utils/formatters';
+import { formatNumber, formatPKR, roundMoneyUp } from '../utils/formatters';
 import { isFractionalUnit, roundStockQty } from '../utils/packaging';
 
 interface NumericKeypadOverlayProps {
@@ -130,7 +130,8 @@ export function NumericKeypadOverlay({
 
   if (!open) return null;
 
-  const lineTotalPreview = roundMoney(numericValue * unitPrice);
+  const effectiveUnitPrice = Math.max(0, roundMoneyUp(unitPrice));
+  const lineTotalPreview = roundMoneyUp(numericValue * effectiveUnitPrice);
 
   return (
     <div
@@ -156,7 +157,7 @@ export function NumericKeypadOverlay({
                 </span>
               )}
               <span aria-hidden="true">·</span>
-              <span>Rate: {formatPKR(unitPrice)}/{unit}</span>
+              <span>Rate: {formatPKR(effectiveUnitPrice)}/{unit}</span>
             </div>
           </div>
           <button

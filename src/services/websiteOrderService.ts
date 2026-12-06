@@ -26,7 +26,7 @@ import type {
 import {
   getKarachiDateIso,
   normalizeCustomerWhatsapp,
-  roundMoney,
+  roundMoneyUp,
 } from '../utils/formatters';
 import { getEffectiveBaseUnit, roundStockQty, toStorefrontPackagingUnits } from '../utils/packaging';
 import { recordPerfMetric, startPerfTimer } from '../utils/perfMonitor';
@@ -134,7 +134,7 @@ export async function placeWebsiteOrder(
   const customerPhone = clip(input.customerPhone, 24);
   const customerAddress = clip(input.customerAddress, 400);
   const customerNotes = clip(input.customerNotes, 500);
-  const deliveryFee = Math.max(0, roundMoney(Number(input.deliveryFee) || 0));
+  const deliveryFee = Math.max(0, roundMoneyUp(Number(input.deliveryFee) || 0));
 
   if (customerName.length < 2) {
     throw new Error('Customer name must be at least 2 characters.');
@@ -212,7 +212,7 @@ export async function placeWebsiteOrder(
 
         let resolvedUnitName = baseUnit;
         let conversionFactor = 1;
-        let unitPrice = Math.max(0, roundMoney(Number(catalogItem.salePrice) || 0));
+        let unitPrice = Math.max(0, roundMoneyUp(Number(catalogItem.salePrice) || 0));
 
         if (requestedUnit.toLowerCase() !== baseUnit.toLowerCase()) {
           const pkg = (catalogItem.packagingUnits || []).find(
@@ -231,7 +231,7 @@ export async function placeWebsiteOrder(
           }
           resolvedUnitName = clip(pkg.unitName, 40) || requestedUnit;
           conversionFactor = roundStockQty(factor);
-          unitPrice = Math.max(0, roundMoney(Number(pkg.salePrice) || 0));
+          unitPrice = Math.max(0, roundMoneyUp(Number(pkg.salePrice) || 0));
         }
 
         const baseQuantity = roundStockQty(quantity * conversionFactor);
@@ -239,13 +239,13 @@ export async function placeWebsiteOrder(
           throw new Error(`Calculated base quantity out of range for "${catalogItem.name}".`);
         }
 
-        const lineTotal = roundMoney(unitPrice * quantity);
+        const lineTotal = roundMoneyUp(unitPrice * quantity);
         if (unitPrice > 10000000 || lineTotal > 10000000) {
           throw new Error(`Line total out of bounds for "${catalogItem.name}".`);
         }
 
         totalQuantity = roundStockQty(totalQuantity + baseQuantity);
-        subtotal = roundMoney(subtotal + lineTotal);
+        subtotal = roundMoneyUp(subtotal + lineTotal);
         requiredBaseByProduct.set(
           catalogItem.productId || catalogItem.id,
           roundStockQty((requiredBaseByProduct.get(catalogItem.productId || catalogItem.id) || 0) + baseQuantity)
@@ -276,7 +276,7 @@ export async function placeWebsiteOrder(
         }
       }
 
-      const totalAmount = roundMoney(subtotal + deliveryFee);
+      const totalAmount = roundMoneyUp(subtotal + deliveryFee);
 
       // Phase 2: ALL writes after ALL reads
       for (const [pid, reqBaseQty] of requiredBaseByProduct.entries()) {
@@ -486,7 +486,7 @@ export function buildStorefrontCatalogPayload(
     name: clip(product.name, 180) || 'Product',
     category: clip(product.categoryName, 100),
     brand: clip(product.brandName, 100),
-    salePrice: Math.max(0, roundMoney(product.salePrice)),
+    salePrice: Math.max(0, roundMoneyUp(product.salePrice)),
     currentStock: Math.max(0, roundStockQty(availableStock)),
     unit: baseUnit,
     baseUnit,

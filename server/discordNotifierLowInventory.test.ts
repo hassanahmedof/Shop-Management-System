@@ -7,7 +7,13 @@ import type { AddressInfo } from 'node:net';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { DiscordLowInventoryNotificationPayload } from '../shared/discordSchema';
 import { createCaremartApp, type ServerDependencies } from '../server';
-import { buildLowInventoryEmbeds } from './discordNotifier';
+import {
+  buildExpenseEmbed,
+  buildLowInventoryEmbeds,
+  buildPurchaseEmbed,
+  buildSaleEmbed,
+} from './discordNotifier';
+import { sanitizeUpsellRequestInput } from './upsellAdvisor';
 import { resetServerCooccurrenceStore } from './upsellCooccurrenceStore';
 import { resetServerFeedbackStore } from './upsellFeedbackStore';
 
@@ -286,5 +292,96 @@ describe('server Discord low_inventory embeds, limits, authorization & deduplica
     const replayBody = (await replayRes.json()) as { ok: boolean; deduplicated?: boolean };
     expect(replayBody).toMatchObject({ ok: true, deduplicated: true });
     expect(webhookCalls).toHaveLength(1);
+  });
+
+  it('rounds customer-facing Discord embed prices and upsell candidate prices UP to whole PKR while preserving 2-decimal totalProfit', () => {
+    const saleEmbed = buildSaleEmbed({
+      type: 'sale',
+      dedupeId: 'sale_round_1',
+      saleId: 'INV-500',
+      saleDate: '2026-03-11',
+      saleDateTime: '11-03-2026 14:30',
+      staffName: 'Owner',
+      paymentMethod: 'Cash',
+      totalAmount: 151.5,
+      totalProfit: 118.67,
+      items: [
+        {
+          productName: 'Loose Cereal',
+          quantity: 1.5,
+          unitPrice: 100.2,
+          lineTotal: 151.5,
+          unit: 'Kg',
+        },
+      ],
+    });
+    expect(saleEmbed.description).toContain('PKR 101');
+    expect(saleEmbed.description).toContain('PKR 152');
+    expect(saleEmbed.fields).toContainEqual(
+      expect.objectContaining({ name: 'Total Sale', value: '**PKR 152**' })
+    );
+    expect(saleEmbed.fields).toContainEqual(
+      expect.objectContaining({ name: 'Total Profit', value: '**PKR 118.67**' })
+    );
+
+    const purchaseEmbed = buildPurchaseEmbed({
+      type: 'purchase',
+      dedupeId: 'pur_round_1',
+      purchaseId: 'PR-500',
+      purchaseDate: '2026-03-11',
+      supplierName: 'Metro Traders',
+      paymentMethod: 'Cash',
+      totalAmount: 999.4,
+      amountPaid: 400.2,
+      balanceDue: 598.1,
+      items: [
+        {
+          productName: 'Diapers Box',
+          quantity: 1,
+          unitPrice: 999.4,
+          lineTotal: 999.4,
+          unit: 'Box',
+        },
+      ],
+    });
+    expect(purchaseEmbed.fields).toContainEqual(
+      expect.objectContaining({ name: 'Total Purchase Amount', value: '**PKR 1,000**' })
+    );
+    expect(purchaseEmbed.fields).toContainEqual(
+      expect.objectContaining({ name: 'Amount Paid', value: 'PKR 401' })
+    );
+    expect(purchaseEmbed.fields).toContainEqual(
+      expect.objectContaining({ name: 'Remaining Balance', value: '**PKR 599**' })
+    );
+
+    const expenseEmbed = buildExpenseEmbed({
+      type: 'expense',
+      dedupeId: 'exp_round_1',
+      expenseId: 'EXP-1',
+      expenseDate: '2026-03-11',
+      title: 'Tea & Snacks',
+      categoryName: 'Misc',
+      amount: 101.01,
+      paymentMethod: 'Cash',
+    });
+    expect(expenseEmbed.fields).toContainEqual(
+      expect.objectContaining({ name: 'Amount', value: '**PKR 102**' })
+    );
+
+    const sanitizedUpsell = sanitizeUpsellRequestInput({
+      cart: [{ id: 'p1', name: 'Tea', categoryName: 'Grocery', brandName: 'Tapal', quantity: 1 }],
+      candidates: [
+        {
+          id: 'p2',
+          name: 'Sugar',
+          categoryName: 'Grocery',
+          brandName: 'Brand',
+          salePrice: 145.25,
+          unitName: 'Kg',
+          stockSummary: '10 Kg',
+        },
+      ],
+    });
+    expect(sanitizedUpsell?.candidates[0].salePrice).toBe(146);
   });
 });

@@ -8,7 +8,7 @@ import type {
   StaffPackagingOption,
   StorefrontPackagingOption,
 } from '../types/shop';
-import { formatNumber, roundMoney } from './formatters';
+import { formatNumber, roundMoney, roundMoneyUp } from './formatters';
 
 export const DEFAULT_PRODUCT_CATEGORIES: Array<{
   id: string;
@@ -445,9 +445,9 @@ export function normalizePackagingUnits(
       conversionQty,
       allowPurchase: raw?.allowPurchase !== false,
       allowSale: raw?.allowSale !== false,
-      purchasePrice: Math.max(0, roundMoney(Number(raw?.purchasePrice) || 0)),
-      salePrice: Math.max(0, roundMoney(Number(raw?.salePrice) || 0)),
-      wholesalePrice: Math.max(0, roundMoney(Number(raw?.wholesalePrice) || 0)),
+      purchasePrice: Math.max(0, roundMoneyUp(Number(raw?.purchasePrice) || 0)),
+      salePrice: Math.max(0, roundMoneyUp(Number(raw?.salePrice) || 0)),
+      wholesalePrice: Math.max(0, roundMoneyUp(Number(raw?.wholesalePrice) || 0)),
       isDefaultPurchase: Boolean(raw?.isDefaultPurchase),
       isDefaultSale: Boolean(raw?.isDefaultSale),
     };
@@ -488,8 +488,8 @@ export function toStaffPackagingUnits(
       unitName,
       conversionQty,
       allowSale: true,
-      salePrice: Math.max(0, roundMoney(Number(u.salePrice) || 0)),
-      wholesalePrice: Math.max(0, roundMoney(Number(u.wholesalePrice) || 0)),
+      salePrice: Math.max(0, roundMoneyUp(Number(u.salePrice) || 0)),
+      wholesalePrice: Math.max(0, roundMoneyUp(Number(u.wholesalePrice) || 0)),
       isDefaultSale: Boolean(u.isDefaultSale),
     };
     const containsQty = roundStockQty(Number(u.containsQty) || 0);
@@ -526,7 +526,7 @@ export function toStorefrontPackagingUnits(
       unitName,
       conversionQty,
       allowSale: true,
-      salePrice: Math.max(0, roundMoney(Number(u.salePrice) || 0)),
+      salePrice: Math.max(0, roundMoneyUp(Number(u.salePrice) || 0)),
       isDefaultSale: Boolean(u.isDefaultSale),
     };
     const containsQty = roundStockQty(Number(u.containsQty) || 0);
@@ -565,8 +565,8 @@ export function getAllowedSaleUnits(
   const baseOption: SelectableSaleUnit = {
     unitName: baseUnit,
     conversionQty: 1,
-    salePrice: Math.max(0, roundMoney(Number(item.salePrice) || 0)),
-    wholesalePrice: Math.max(0, roundMoney(Number(item.wholesalePrice) || 0)),
+    salePrice: Math.max(0, roundMoneyUp(Number(item.salePrice) || 0)),
+    wholesalePrice: Math.max(0, roundMoneyUp(Number(item.wholesalePrice) || 0)),
     purchasePrice:
       typeof item.purchasePrice === 'number'
         ? Math.max(0, roundMoney(item.purchasePrice))
@@ -591,8 +591,8 @@ export function getAllowedSaleUnits(
     options.push({
       unitName,
       conversionQty: conv,
-      salePrice: Math.max(0, roundMoney(Number(pkg.salePrice) || 0)),
-      wholesalePrice: Math.max(0, roundMoney(Number(pkg.wholesalePrice) || 0)),
+      salePrice: Math.max(0, roundMoneyUp(Number(pkg.salePrice) || 0)),
+      wholesalePrice: Math.max(0, roundMoneyUp(Number(pkg.wholesalePrice) || 0)),
       purchasePrice:
         'purchasePrice' in pkg && typeof pkg.purchasePrice === 'number'
           ? Math.max(0, roundMoney(pkg.purchasePrice))
@@ -621,7 +621,7 @@ export function getAllowedPurchaseUnits(
 ): SelectablePurchaseUnit[] {
   const baseUnit = getEffectiveBaseUnit(product);
   const baseLower = baseUnit.toLowerCase();
-  const baseSalePrice = Math.max(0, roundMoney(Number(product.salePrice) || 0));
+  const baseSalePrice = Math.max(0, roundMoneyUp(Number(product.salePrice) || 0));
   const baseOption: SelectablePurchaseUnit = {
     unitName: baseUnit,
     conversionQty: 1,
@@ -644,12 +644,12 @@ export function getAllowedPurchaseUnits(
       baseOption.isDefaultPurchase = false;
     }
 
-    const pkgSale = Math.max(0, roundMoney(Number(pkg.salePrice) || 0));
+    const pkgSale = Math.max(0, roundMoneyUp(Number(pkg.salePrice) || 0));
     options.push({
       unitName,
       conversionQty: conv,
-      purchasePrice: Math.max(0, roundMoney(Number(pkg.purchasePrice) || 0)),
-      salePrice: pkgSale > 0 ? pkgSale : roundMoney(baseSalePrice * conv),
+      purchasePrice: Math.max(0, roundMoneyUp(Number(pkg.purchasePrice) || 0)),
+      salePrice: pkgSale > 0 ? pkgSale : roundMoneyUp(baseSalePrice * conv),
       isBase: false,
       isDefaultPurchase: Boolean(pkg.isDefaultPurchase),
     });

@@ -1,7 +1,7 @@
 import { Plus, Sparkles, X } from 'lucide-react';
 import { useRef } from 'react';
 import type { SearchableProductItem } from '../services/productSearchService';
-import { formatPKR } from '../utils/formatters';
+import { formatPKR, roundMoneyUp } from '../utils/formatters';
 import { getDefaultSaleUnit } from '../utils/packaging';
 import type { UpsellSuggestion } from '../utils/salesAssistant';
 
@@ -50,7 +50,7 @@ export function SalesUpsellAssistant({
             <span className="font-medium text-[var(--cm-text-primary)]">{romanUrduPrompt}</span>
           </div>
           <div className="text-[11px] text-[var(--cm-text-muted)] font-mono-num truncate">
-            {product.name} · {formatPKR(defUnit.salePrice)}/{defUnit.unitName} · Stock: {stockSummary}
+            {product.name} · {formatPKR(roundMoneyUp(defUnit.salePrice))}/{defUnit.unitName} · Stock: {stockSummary}
           </div>
         </div>
       </div>

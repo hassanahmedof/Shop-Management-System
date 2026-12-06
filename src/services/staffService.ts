@@ -23,7 +23,7 @@ import type {
   StaffSale,
   StaffSaleLine,
 } from '../types/shop';
-import { formatDateTimeKarachi, normalizeCustomerWhatsapp, roundMoney } from '../utils/formatters';
+import { formatDateTimeKarachi, normalizeCustomerWhatsapp, roundMoney, roundMoneyUp } from '../utils/formatters';
 import {
   allocateFifoFromBatches,
   getAllowedSaleUnits,
@@ -194,20 +194,20 @@ export async function syncStaffCatalogDocuments(
     const curKey = cur ? [...(cur.allowedStaffUids || [])].sort().join(',') : '';
     const baseUnit = clip(getEffectiveBaseUnit(p), 40);
     const staffPkgs = toStaffPackagingUnits(p.packagingUnits, baseUnit);
-    const wholesalePrice = Math.max(0, roundMoney(p.wholesalePrice || 0));
+    const wholesalePrice = Math.max(0, roundMoneyUp(p.wholesalePrice || 0));
     const originType = p.originType || '';
     const bottleSize = clip(p.bottleSize, 40);
     const storageLocation = clip(p.storageLocation, 80);
     const isReturnable = Boolean(p.isReturnable);
     const returnableUnitName = clip(p.returnableUnitName, 40);
-    const depositPerReturnable = Math.max(0, roundMoney(p.depositPerReturnable || 0));
+    const depositPerReturnable = Math.max(0, roundMoneyUp(p.depositPerReturnable || 0));
 
     const needsUpdate =
       !cur ||
       cur.name !== clip(p.name, 180) ||
       cur.categoryName !== clip(p.categoryName, 100) ||
       cur.brandName !== clip(p.brandName, 100) ||
-      cur.salePrice !== Math.max(0, roundMoney(p.salePrice)) ||
+      cur.salePrice !== Math.max(0, roundMoneyUp(p.salePrice)) ||
       (cur.wholesalePrice ?? 0) !== wholesalePrice ||
       cur.currentStock !== Math.max(0, roundStockQty(p.currentStock)) ||
       cur.unit !== baseUnit ||
@@ -230,7 +230,7 @@ export async function syncStaffCatalogDocuments(
           name: clip(p.name, 180),
           categoryName: clip(p.categoryName, 100),
           brandName: clip(p.brandName, 100),
-          salePrice: Math.max(0, roundMoney(p.salePrice)),
+          salePrice: Math.max(0, roundMoneyUp(p.salePrice)),
           wholesalePrice,
           currentStock: Math.max(0, roundStockQty(p.currentStock)),
           unit: baseUnit,
@@ -943,7 +943,7 @@ export async function createStaffSale(
           unitQuantity: row.unitQuantity,
           conversionFactor: conv,
           baseQuantity: baseQty,
-          salePricePerUnit: roundMoney(matchedUnit.salePrice),
+          salePricePerUnit: roundMoneyUp(matchedUnit.salePrice),
         });
       }
 
@@ -970,8 +970,8 @@ export async function createStaffSale(
 
       for (const entry of resolvedEntries) {
         const baseUnit = getEffectiveBaseUnit(entry.item);
-        const lineTotal = roundMoney(entry.unitQuantity * entry.salePricePerUnit);
-        totalAmount = roundMoney(totalAmount + lineTotal);
+        const lineTotal = roundMoneyUp(entry.unitQuantity * entry.salePricePerUnit);
+        totalAmount = roundMoneyUp(totalAmount + lineTotal);
         totalQuantity = roundStockQty(totalQuantity + entry.baseQuantity);
 
         lines.push({
@@ -1214,11 +1214,12 @@ export async function reconcileStaffSaleToOwnerLedger(
           });
         }
 
-        const lineTotal = roundMoney(unitQty * line.salePricePerUnit);
+        const lineUnitPrice = roundMoneyUp(line.salePricePerUnit);
+        const lineTotal = roundMoneyUp(unitQty * lineUnitPrice);
         const lineCost = fifo.totalCost;
         const lineProfit = roundMoney(lineTotal - lineCost);
 
-        totalAmount = roundMoney(totalAmount + lineTotal);
+        totalAmount = roundMoneyUp(totalAmount + lineTotal);
         totalCost = roundMoney(totalCost + lineCost);
         totalQuantity = roundStockQty(totalQuantity + baseQty);
 
@@ -1265,7 +1266,7 @@ export async function reconcileStaffSaleToOwnerLedger(
           unitQuantity: unitQty,
           conversionFactor: conv,
           baseQuantity: baseQty,
-          salePricePerUnit: line.salePricePerUnit,
+          salePricePerUnit: roundMoneyUp(line.salePricePerUnit),
           purchasePriceAtSale: fifo.weightedBaseUnitCost,
           lineTotal,
           lineCost,
@@ -1374,8 +1375,8 @@ export async function reconcileStaffSaleToOwnerLedger(
             return {
               productName: clip(line.productName, 180),
               quantity: unitQty,
-              unitPrice: line.salePricePerUnit,
-              lineTotal: roundMoney(unitQty * line.salePricePerUnit),
+              unitPrice: roundMoneyUp(line.salePricePerUnit),
+              lineTotal: roundMoneyUp(unitQty * roundMoneyUp(line.salePricePerUnit)),
               unit: conv > 1 ? clip(`${unitLabel} (${conv} ${baseUnit})`, 40) : unitLabel,
             };
           }),

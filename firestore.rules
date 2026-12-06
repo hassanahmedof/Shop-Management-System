@@ -128,6 +128,10 @@ service cloud.firestore {
       return m is string && m in ['Cash', 'Online'];
     }
 
+    function isWholeMoney(v) {
+      return v is number && v >= 0 && v < 1000000000 && (v is int || math.floor(v) == v);
+    }
+
     // ------------------------------------------------------------------
     // Entity Validation Blueprints
     // ------------------------------------------------------------------
@@ -912,10 +916,10 @@ service cloud.firestore {
         && data.baseQuantity is number && data.baseQuantity > 0 && data.baseQuantity <= 1000000
         && data.baseQuantity <= data.quantity * data.conversionFactor + 0.005
         && data.baseQuantity >= data.quantity * data.conversionFactor - 0.005
-        && data.unitPrice is number && data.unitPrice >= 0 && data.unitPrice <= 10000000
-        && data.lineTotal is number && data.lineTotal >= 0 && data.lineTotal <= 10000000
-        && data.lineTotal <= data.unitPrice * data.quantity + 0.01
-        && data.lineTotal >= data.unitPrice * data.quantity - 0.01
+        && isWholeMoney(data.unitPrice) && data.unitPrice <= 10000000
+        && isWholeMoney(data.lineTotal) && data.lineTotal <= 10000000
+        && data.lineTotal < data.unitPrice * data.quantity + 1.0
+        && data.lineTotal >= data.unitPrice * data.quantity - 0.001
         && data.createdAt is timestamp;
     }
 
@@ -955,6 +959,9 @@ service cloud.firestore {
           'totalAmount', 'createdAt', 'updatedAt'
         ])
         && data.status == 'Pending Confirmation'
+        && isWholeMoney(data.subtotal)
+        && isWholeMoney(data.deliveryFee)
+        && isWholeMoney(data.totalAmount)
         && isValidWebsiteOrderCore(data, shopId);
     }
 
@@ -1238,6 +1245,9 @@ service cloud.firestore {
         allow create: if isOwner(shopId)
           && isValidId(productId)
           && isValidStaffCatalogItem(incoming(), shopId)
+          && isWholeMoney(incoming().salePrice)
+          && (!('wholesalePrice' in incoming()) || isWholeMoney(incoming().wholesalePrice))
+          && (!('depositPerReturnable' in incoming()) || isWholeMoney(incoming().depositPerReturnable))
           && incoming().updatedAt == request.time
           && shopExists(shopId);
         allow update: if isValidId(productId)
@@ -1245,6 +1255,9 @@ service cloud.firestore {
           && incoming().ownerUid == existing().ownerUid
           && incoming().productId == existing().productId
           && incoming().updatedAt == request.time
+          && (incoming().salePrice == existing().salePrice || isWholeMoney(incoming().salePrice))
+          && (!('wholesalePrice' in incoming()) || (('wholesalePrice' in existing()) && incoming().wholesalePrice == existing().wholesalePrice) || isWholeMoney(incoming().wholesalePrice))
+          && (!('depositPerReturnable' in incoming()) || (('depositPerReturnable' in existing()) && incoming().depositPerReturnable == existing().depositPerReturnable) || isWholeMoney(incoming().depositPerReturnable))
           && (
             isOwner(shopId) ||
             (
@@ -1270,6 +1283,7 @@ service cloud.firestore {
           || (isStaffPasswordUser() && existing().staffAuthUid == request.auth.uid);
         allow create: if isValidId(saleId)
           && isValidStaffSale(incoming(), shopId)
+          && isWholeMoney(incoming().totalAmount)
           && incoming().status == 'completed'
           && incoming().syncedToLedger == false
           && incoming().createdAt == request.time
@@ -1279,6 +1293,7 @@ service cloud.firestore {
         allow update: if isOwner(shopId)
           && isValidId(saleId)
           && isValidStaffSale(incoming(), shopId)
+          && (incoming().totalAmount == existing().totalAmount || isWholeMoney(incoming().totalAmount))
           && incoming().ownerUid == existing().ownerUid
           && incoming().shopId == existing().shopId
           && incoming().staffId == existing().staffId
@@ -1382,6 +1397,9 @@ service cloud.firestore {
         allow create: if isOwner(shopId)
           && isValidId(productId)
           && isValidProduct(incoming(), shopId)
+          && isWholeMoney(incoming().salePrice)
+          && isWholeMoney(incoming().wholesalePrice)
+          && (!('depositPerReturnable' in incoming()) || isWholeMoney(incoming().depositPerReturnable))
           && ('isActive' in incoming() && incoming().isActive is bool)
           && incoming().createdAt == request.time
           && incoming().updatedAt == request.time
@@ -1392,6 +1410,9 @@ service cloud.firestore {
           && incoming().ownerUid == existing().ownerUid
           && incoming().createdAt == existing().createdAt
           && incoming().updatedAt == request.time
+          && (incoming().salePrice == existing().salePrice || isWholeMoney(incoming().salePrice))
+          && (incoming().wholesalePrice == existing().wholesalePrice || isWholeMoney(incoming().wholesalePrice))
+          && (!('depositPerReturnable' in incoming()) || (('depositPerReturnable' in existing()) && incoming().depositPerReturnable == existing().depositPerReturnable) || isWholeMoney(incoming().depositPerReturnable))
           && (
             incoming().diff(existing()).affectedKeys().hasOnly([
               'name', 'categoryId', 'categoryName', 'brandId', 'brandName',
@@ -1424,6 +1445,7 @@ service cloud.firestore {
         allow create: if isOwner(shopId)
           && isValidId(saleId)
           && isValidSale(incoming(), shopId)
+          && isWholeMoney(incoming().totalAmount)
           && incoming().status == 'completed'
           && incoming().createdAt == request.time
           && incoming().updatedAt == request.time
@@ -1436,6 +1458,7 @@ service cloud.firestore {
           && incoming().saleNumber == existing().saleNumber
           && incoming().createdAt == existing().createdAt
           && incoming().updatedAt == request.time
+          && (incoming().totalAmount == existing().totalAmount || isWholeMoney(incoming().totalAmount))
           && (
             (incoming().status == 'completed' && incoming().diff(existing()).affectedKeys().hasOnly([
               'saleDate', 'paymentMethod', 'totalAmount', 'totalCost', 'totalProfit',
@@ -1454,6 +1477,8 @@ service cloud.firestore {
         allow create: if isOwner(shopId)
           && isValidId(saleItemId)
           && isValidSaleItem(incoming(), shopId)
+          && isWholeMoney(incoming().salePricePerUnit)
+          && isWholeMoney(incoming().lineTotal)
           && incoming().status == 'completed'
           && incoming().createdAt == request.time
           && incoming().updatedAt == request.time
@@ -1466,6 +1491,8 @@ service cloud.firestore {
           && incoming().saleId == existing().saleId
           && incoming().createdAt == existing().createdAt
           && incoming().updatedAt == request.time
+          && (incoming().salePricePerUnit == existing().salePricePerUnit || isWholeMoney(incoming().salePricePerUnit))
+          && (incoming().lineTotal == existing().lineTotal || isWholeMoney(incoming().lineTotal))
           && (
             (incoming().status == 'completed' && incoming().diff(existing()).affectedKeys().hasOnly([
               'saleDate', 'quantity', 'unitName', 'unitQuantity', 'conversionFactor', 'baseQuantity',
@@ -1485,6 +1512,9 @@ service cloud.firestore {
         allow create: if isOwner(shopId)
           && isValidId(purchaseId)
           && isValidPurchase(incoming(), shopId)
+          && isWholeMoney(incoming().totalAmount)
+          && isWholeMoney(incoming().amountPaid)
+          && isWholeMoney(incoming().balanceDue)
           && incoming().status == 'completed'
           && incoming().createdAt == request.time
           && incoming().updatedAt == request.time
@@ -1497,6 +1527,9 @@ service cloud.firestore {
           && incoming().purchaseNumber == existing().purchaseNumber
           && incoming().createdAt == existing().createdAt
           && incoming().updatedAt == request.time
+          && (incoming().totalAmount == existing().totalAmount || isWholeMoney(incoming().totalAmount))
+          && (incoming().amountPaid == existing().amountPaid || isWholeMoney(incoming().amountPaid))
+          && (incoming().balanceDue == existing().balanceDue || isWholeMoney(incoming().balanceDue))
           && (
             (incoming().status == 'completed' && incoming().diff(existing()).affectedKeys().hasOnly([
               'amountPaid', 'balanceDue', 'paymentMethod', 'notes', 'updatedAt'
@@ -1514,6 +1547,8 @@ service cloud.firestore {
         allow create: if isOwner(shopId)
           && isValidId(purchaseItemId)
           && isValidPurchaseItem(incoming(), shopId)
+          && isWholeMoney(incoming().purchasePricePerUnit)
+          && isWholeMoney(incoming().lineTotal)
           && incoming().status == 'completed'
           && incoming().createdAt == request.time
           && incoming().updatedAt == request.time
@@ -1556,12 +1591,14 @@ service cloud.firestore {
         allow create: if isOwner(shopId)
           && isValidId(expenseId)
           && isValidExpense(incoming(), shopId)
+          && isWholeMoney(incoming().amount)
           && incoming().createdAt == request.time
           && incoming().updatedAt == request.time
           && shopExists(shopId);
         allow update: if isOwner(shopId)
           && isValidId(expenseId)
           && isValidExpense(incoming(), shopId)
+          && (incoming().amount == existing().amount || isWholeMoney(incoming().amount))
           && incoming().ownerUid == existing().ownerUid
           && incoming().createdAt == existing().createdAt
           && incoming().updatedAt == request.time
@@ -1784,6 +1821,7 @@ service cloud.firestore {
         allow create: if isOwner(shopId)
           && isValidId(productId)
           && isValidStorefrontCatalogItem(incoming(), shopId, productId)
+          && isWholeMoney(incoming().salePrice)
           && incoming().updatedAt == request.time
           && shopExists(shopId);
         allow update: if isValidId(productId)
@@ -1791,6 +1829,7 @@ service cloud.firestore {
           && incoming().ownerUid == existing().ownerUid
           && incoming().productId == existing().productId
           && incoming().updatedAt == request.time
+          && (incoming().salePrice == existing().salePrice || isWholeMoney(incoming().salePrice))
           && (
             (
               isOwner(shopId) && (

@@ -436,9 +436,10 @@ function matchesSubcollectionItemRule(
   if (typeof data.quantity !== 'number' || data.quantity <= 0 || data.quantity > 10000) return false;
   if (typeof data.baseQuantity !== 'number' || data.baseQuantity <= 0 || data.baseQuantity > 1000000) return false;
   if (Math.abs(data.baseQuantity - data.quantity * data.conversionFactor) > 0.005) return false;
-  if (typeof data.unitPrice !== 'number' || data.unitPrice < 0 || data.unitPrice > 10000000) return false;
-  if (typeof data.lineTotal !== 'number' || data.lineTotal < 0 || data.lineTotal > 10000000) return false;
-  if (Math.abs(data.lineTotal - data.unitPrice * data.quantity) > 0.01) return false;
+  if (typeof data.unitPrice !== 'number' || data.unitPrice < 0 || data.unitPrice > 10000000 || !Number.isInteger(data.unitPrice)) return false;
+  if (typeof data.lineTotal !== 'number' || data.lineTotal < 0 || data.lineTotal > 10000000 || !Number.isInteger(data.lineTotal)) return false;
+  if (data.lineTotal >= data.unitPrice * data.quantity + 1.0) return false;
+  if (data.lineTotal < data.unitPrice * data.quantity - 0.001) return false;
   if (!data.createdAt) return false;
   return true;
 }
@@ -869,5 +870,38 @@ describe('Website Orders & Public Storefront Projection (Subcollection Line Item
       remainingBaseQty: 6,
       status: 'active',
     });
+  });
+
+  it('rounds storefront salePrice, fractional-quantity lineTotal, deliveryFee, and totalAmount UP to whole PKR', async () => {
+    const decimalProd = makeProduct({
+      id: 'prod_dec',
+      salePrice: 100.1, // rounds UP -> 101
+      currentStock: 10,
+      packagingUnits: [],
+    });
+    const sfPayload = buildStorefrontCatalogPayload(UID, decimalProd, 10);
+    expect(sfPayload.salePrice).toBe(101);
+    state.docs.set(
+      `shops/${UID}/storefrontCatalog/prod_dec`,
+      sfPayload as unknown as Record<string, unknown>
+    );
+
+    const res = await placeWebsiteOrder(UID, {
+      customerName: 'Sana Khan',
+      customerPhone: '+92 300 5554433',
+      customerAddress: 'Street 4, Clifton, Karachi',
+      deliveryFee: 50.25, // rounds UP -> 51
+      items: [{ productId: 'prod_dec', unitName: 'Pack', quantity: 1.5 }], // 1.5 * 101 = 151.5 -> 152
+    });
+
+    expect(res.subtotal).toBe(152);
+    expect(res.deliveryFee).toBe(51);
+    expect(res.totalAmount).toBe(203);
+
+    const subItems = listOrderItemDocs(res.orderId);
+    expect(subItems).toHaveLength(1);
+    expect(subItems[0].data.unitPrice).toBe(101);
+    expect(subItems[0].data.lineTotal).toBe(152);
+    expect(matchesSubcollectionItemRule(subItems[0].data, UID, res.orderId)).toBe(true);
   });
 });

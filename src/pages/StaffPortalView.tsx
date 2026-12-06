@@ -43,6 +43,7 @@ import {
   getKarachiDateIso,
   getMonthKey,
   roundMoney,
+  roundMoneyUp,
   validateOptionalCustomerWhatsapp,
 } from '../utils/formatters';
 import {
@@ -72,7 +73,7 @@ function resolveUnitSalePrice(catalogItem: StaffCatalogItem, unitName: string): 
   const allowed = getAllowedSaleUnits(catalogItem);
   const match =
     allowed.find((u) => u.unitName.toLowerCase() === unitName.toLowerCase()) || allowed[0];
-  return match.salePrice;
+  return roundMoneyUp(match.salePrice);
 }
 
 export function StaffPortalView({ activeSection, onNavigate }: StaffPortalViewProps) {
@@ -428,7 +429,7 @@ export function StaffPortalView({ activeSection, onNavigate }: StaffPortalViewPr
         itemCount += 1;
         totalBaseUnits = roundStockQty(totalBaseUnits + baseQty);
         if (qty > 0) {
-          totalAmount = roundMoney(totalAmount + qty * unitPrice);
+          totalAmount = roundMoneyUp(totalAmount + roundMoneyUp(qty * unitPrice));
         }
       }
     }
@@ -455,7 +456,7 @@ export function StaffPortalView({ activeSection, onNavigate }: StaffPortalViewPr
           allowedUnits: allowed,
           currentStock: prod.currentStock,
           quantity: r.quantity,
-          salePricePerUnit: String(matched.salePrice),
+          salePricePerUnit: String(roundMoneyUp(matched.salePrice)),
         });
       }
       return acc;
@@ -503,7 +504,7 @@ export function StaffPortalView({ activeSection, onNavigate }: StaffPortalViewPr
     unitName: string,
     unitPrice: number
   ) => {
-    const label = `${name} (${formatNumber(qty)} ${unitName} · ${formatPKR(qty * unitPrice)})`;
+    const label = `${name} (${formatNumber(qty)} ${unitName} · ${formatPKR(roundMoneyUp(qty * roundMoneyUp(unitPrice)))})`;
     showToast({
       id: 'sale-product-added',
       title: 'Product added successfully',
@@ -578,7 +579,7 @@ export function StaffPortalView({ activeSection, onNavigate }: StaffPortalViewPr
         const updated = { ...existing, quantity: String(nextQty) };
         return [updated, ...prev.filter((r) => r.key !== existing.key)];
       });
-      triggerAddedConfirmation(existing.key, item.name, nextQty, defUnit.unitName, defUnit.salePrice);
+      triggerAddedConfirmation(existing.key, item.name, nextQty, defUnit.unitName, roundMoneyUp(defUnit.salePrice));
       return;
     }
 
@@ -601,7 +602,7 @@ export function StaffPortalView({ activeSection, onNavigate }: StaffPortalViewPr
       },
       ...prev.filter((r) => Boolean(r.productId)),
     ]);
-    triggerAddedConfirmation(newKey, item.name, 1, defUnit.unitName, defUnit.salePrice);
+    triggerAddedConfirmation(newKey, item.name, 1, defUnit.unitName, roundMoneyUp(defUnit.salePrice));
   };
 
   const stepStaffRowQuantity = useCallback(

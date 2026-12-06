@@ -7,7 +7,7 @@ import {
 } from 'firebase/firestore';
 import { db, handleFirestoreError, OperationType } from '../lib/firebase';
 import type { Expense, PaymentMethod } from '../types/shop';
-import { roundMoney } from '../utils/formatters';
+import { roundMoneyUp } from '../utils/formatters';
 import { enqueueSheetsBackgroundTask } from './backgroundTaskQueue';
 import { notifyDiscordTransaction } from './discordNotificationService';
 import { clip, shopCol, shopDoc } from './shopBase';
@@ -55,7 +55,7 @@ export async function createExpense(
   if (input.amount <= 0) throw new Error('Expense amount must be greater than zero.');
   const ref = doc(shopCol(uid, 'expenses'));
   try {
-    const expenseAmount = roundMoney(input.amount);
+    const expenseAmount = roundMoneyUp(input.amount);
     const expenseTitle = clip(input.title, 150);
     const expenseCategoryName = clip(input.categoryName, 100);
     const expenseNotes = clip(input.notes, 500);
@@ -79,7 +79,7 @@ export async function createExpense(
       action: 'CREATE_EXPENSE',
       entityType: 'expense',
       entityId: ref.id,
-      summary: clip(`Recorded expense "${input.title}" (${input.categoryName}): PKR ${input.amount}`, 400),
+      summary: clip(`Recorded expense "${input.title}" (${input.categoryName}): PKR ${expenseAmount}`, 400),
       createdAt: serverTimestamp(),
     });
     await batch.commit();
@@ -130,12 +130,13 @@ export async function updateExpense(
     if (input.amount <= 0) throw new Error('Expense amount must be greater than zero.');
     const ref = shopDoc(uid, 'expenses', expenseId);
     try {
+      const expenseAmount = roundMoneyUp(input.amount);
       const batch = writeBatch(db);
       batch.update(ref, {
         title: clip(input.title, 150),
         categoryId: clip(input.categoryId, 128),
         categoryName: clip(input.categoryName, 100),
-        amount: roundMoney(input.amount),
+        amount: expenseAmount,
         expenseDate: input.expenseDate,
         paymentMethod: input.paymentMethod,
         notes: clip(input.notes, 500),
@@ -147,7 +148,7 @@ export async function updateExpense(
         action: 'UPDATE_EXPENSE',
         entityType: 'expense',
         entityId: expenseId,
-        summary: clip(`Updated expense "${input.title}": PKR ${input.amount}`, 400),
+        summary: clip(`Updated expense "${input.title}": PKR ${expenseAmount}`, 400),
         createdAt: serverTimestamp(),
       });
       await batch.commit();

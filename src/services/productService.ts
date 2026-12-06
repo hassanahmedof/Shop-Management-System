@@ -18,6 +18,7 @@ import {
   calcProfitMarginPct,
   getKarachiDateIso,
   roundMoney,
+  roundMoneyUp,
 } from '../utils/formatters';
 import {
   normalizePackagingUnits,
@@ -68,8 +69,8 @@ export async function createProduct(uid: string, input: ProductInput): Promise<s
   const baseUnit = clip(input.baseUnit || input.unit || 'Piece', 40) || 'Piece';
   const packagingUnits = normalizePackagingUnits(input.packagingUnits, baseUnit);
   const purchasePrice = Math.max(0, roundMoney(input.purchasePrice));
-  const salePrice = Math.max(0, roundMoney(input.salePrice));
-  const wholesalePrice = Math.max(0, roundMoney(input.wholesalePrice));
+  const salePrice = Math.max(0, roundMoneyUp(input.salePrice));
+  const wholesalePrice = Math.max(0, roundMoneyUp(input.wholesalePrice));
   const profitMarginPct = calcProfitMarginPct(purchasePrice, salePrice);
   const initialStock = roundStockQty(Math.max(0, Number(input.currentStock) || 0));
   const cleanImage = clip(input.image, 500);
@@ -100,7 +101,7 @@ export async function createProduct(uid: string, input: ProductInput): Promise<s
       storageLocation: clip(input.storageLocation, 80),
       isReturnable: Boolean(input.isReturnable),
       returnableUnitName: clip(input.returnableUnitName, 40),
-      depositPerReturnable: Math.max(0, roundMoney(Number(input.depositPerReturnable) || 0)),
+      depositPerReturnable: Math.max(0, roundMoneyUp(Number(input.depositPerReturnable) || 0)),
       emptyContainersOnHand: roundStockQty(Math.max(0, Number(input.emptyContainersOnHand) || 0)),
       supplierId: clip(input.supplierId, 128),
       supplierName: clip(input.supplierName, 150),
@@ -206,7 +207,7 @@ export async function createProduct(uid: string, input: ProductInput): Promise<s
       storageLocation: clip(input.storageLocation, 80),
       isReturnable: Boolean(input.isReturnable),
       returnableUnitName: clip(input.returnableUnitName, 40),
-      depositPerReturnable: Math.max(0, roundMoney(Number(input.depositPerReturnable) || 0)),
+      depositPerReturnable: Math.max(0, roundMoneyUp(Number(input.depositPerReturnable) || 0)),
       emptyContainersOnHand: roundStockQty(Math.max(0, Number(input.emptyContainersOnHand) || 0)),
       supplierId: clip(input.supplierId, 128),
       supplierName: clip(input.supplierName, 150),
@@ -244,8 +245,8 @@ export async function updateProduct(
   const baseUnit = clip(input.baseUnit || input.unit || 'Piece', 40) || 'Piece';
   const packagingUnits = normalizePackagingUnits(input.packagingUnits, baseUnit);
   const purchasePrice = Math.max(0, roundMoney(input.purchasePrice));
-  const salePrice = Math.max(0, roundMoney(input.salePrice));
-  const wholesalePrice = Math.max(0, roundMoney(input.wholesalePrice));
+  const salePrice = Math.max(0, roundMoneyUp(input.salePrice));
+  const wholesalePrice = Math.max(0, roundMoneyUp(input.wholesalePrice));
   const profitMarginPct = calcProfitMarginPct(purchasePrice, salePrice);
   const cleanImage = input.image !== undefined ? clip(input.image, 500) : undefined;
   const nextIsActive = input.isActive !== false;
@@ -272,7 +273,7 @@ export async function updateProduct(
       storageLocation: clip(input.storageLocation, 80),
       isReturnable: Boolean(input.isReturnable),
       returnableUnitName: clip(input.returnableUnitName, 40),
-      depositPerReturnable: Math.max(0, roundMoney(Number(input.depositPerReturnable) || 0)),
+      depositPerReturnable: Math.max(0, roundMoneyUp(Number(input.depositPerReturnable) || 0)),
       emptyContainersOnHand: roundStockQty(Math.max(0, Number(input.emptyContainersOnHand) || 0)),
       supplierId: clip(input.supplierId, 128),
       supplierName: clip(input.supplierName, 150),

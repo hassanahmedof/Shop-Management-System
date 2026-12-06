@@ -1,5 +1,6 @@
 import crypto from 'node:crypto';
 import { GoogleGenAI, ThinkingLevel, Type } from '@google/genai';
+import { roundMoneyUp } from '../shared/money.ts';
 
 export interface UpsellCartContextItem {
   id: string;
@@ -199,7 +200,7 @@ export function sanitizeUpsellRequestInput(raw: unknown): GeminiUpsellRequestInp
       categoryName: cleanText(rec.categoryName, 80),
       brandName: cleanText(rec.brandName, 80),
       bottleSize: cleanText(rec.bottleSize, 40),
-      salePrice: Number.isFinite(rawPrice) && rawPrice >= 0 ? Math.round(rawPrice * 100) / 100 : 0,
+      salePrice: Number.isFinite(rawPrice) && rawPrice >= 0 ? roundMoneyUp(rawPrice) : 0,
       unitName: cleanText(rec.unitName, 40) || 'Piece',
       stockSummary: cleanText(rec.stockSummary, 60),
     });

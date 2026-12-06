@@ -25,6 +25,7 @@ import {
   formatPKR,
   getKarachiDateIso,
   roundMoney,
+  roundMoneyUp,
 } from '../utils/formatters';
 import {
   formatStockBreakdown,
@@ -256,20 +257,23 @@ export function PurchasesPage() {
     let total = 0;
     for (const r of rows) {
       const qty = Number(r.quantity) || 0;
-      const cost = Number(r.purchasePricePerUnit) || 0;
+      const cost = roundMoneyUp(Number(r.purchasePricePerUnit) || 0);
       if (r.productId && qty > 0) {
-        total = roundMoney(total + qty * cost);
+        total = roundMoneyUp(total + roundMoneyUp(qty * cost));
       }
     }
     return total;
   }, [rows]);
 
-  const parsedPaid = amountPaid === '' ? totalPurchaseAmount : Math.max(0, Number(amountPaid) || 0);
-  const balanceDue = Math.max(0, roundMoney(totalPurchaseAmount - parsedPaid));
+  const parsedPaid =
+    amountPaid === '' ? totalPurchaseAmount : Math.max(0, roundMoneyUp(Number(amountPaid) || 0));
+  const balanceDue = Math.max(0, roundMoneyUp(totalPurchaseAmount - parsedPaid));
 
   const updateRowProduct = (key: string, productId: string) => {
     const prod = productMap.get(productId);
     const defUnit = prod ? getDefaultPurchaseUnit(prod) : null;
+    const defCost = defUnit ? roundMoneyUp(defUnit.purchasePrice) : 0;
+    const defSell = defUnit ? roundMoneyUp(defUnit.salePrice) : 0;
     const safeExpiry =
       prod?.expiryDate && /^\d{4}-\d{2}-\d{2}$/.test(prod.expiryDate) ? prod.expiryDate : '';
     setRows((prev) =>
@@ -280,10 +284,9 @@ export function PurchasesPage() {
               productId,
               unitName: defUnit ? defUnit.unitName : '',
               conversionFactor: defUnit ? defUnit.conversionQty : 1,
-              purchasePricePerUnit:
-                defUnit && defUnit.purchasePrice > 0 ? String(defUnit.purchasePrice) : '',
-              salePricePerUnit: defUnit ? String(defUnit.salePrice) : '',
-              initialSalePricePerUnit: defUnit ? defUnit.salePrice : 0,
+              purchasePricePerUnit: defCost > 0 ? String(defCost) : '',
+              salePricePerUnit: defUnit ? String(defSell) : '',
+              initialSalePricePerUnit: defSell,
               expiryDate: safeExpiry,
             }
           : r
@@ -300,13 +303,15 @@ export function PurchasesPage() {
         const allowed = getAllowedPurchaseUnits(prod);
         const picked = allowed.find((u) => u.unitName === newUnitName);
         if (!picked) return r;
+        const pickedCost = roundMoneyUp(picked.purchasePrice);
+        const pickedSell = roundMoneyUp(picked.salePrice);
         return {
           ...r,
           unitName: picked.unitName,
           conversionFactor: picked.conversionQty,
-          purchasePricePerUnit: picked.purchasePrice > 0 ? String(picked.purchasePrice) : '',
-          salePricePerUnit: String(picked.salePrice),
-          initialSalePricePerUnit: picked.salePrice,
+          purchasePricePerUnit: pickedCost > 0 ? String(pickedCost) : '',
+          salePricePerUnit: String(pickedSell),
+          initialSalePricePerUnit: pickedSell,
         };
       })
     );
@@ -319,6 +324,8 @@ export function PurchasesPage() {
     setSuccess(null);
 
     const defUnit = getDefaultPurchaseUnit(prod);
+    const defCost = roundMoneyUp(defUnit.purchasePrice);
+    const defSell = roundMoneyUp(defUnit.salePrice);
     const safeExpiry =
       prod.expiryDate && /^\d{4}-\d{2}-\d{2}$/.test(prod.expiryDate) ? prod.expiryDate : '';
     const existing = rows.find(
@@ -350,9 +357,9 @@ export function PurchasesPage() {
         unitName: defUnit.unitName,
         conversionFactor: defUnit.conversionQty,
         quantity: '1',
-        purchasePricePerUnit: defUnit.purchasePrice > 0 ? String(defUnit.purchasePrice) : '',
-        salePricePerUnit: String(defUnit.salePrice),
-        initialSalePricePerUnit: defUnit.salePrice,
+        purchasePricePerUnit: defCost > 0 ? String(defCost) : '',
+        salePricePerUnit: String(defSell),
+        initialSalePricePerUnit: defSell,
         expiryDate: safeExpiry,
       },
       ...prev.filter((r) => Boolean(r.productId)),
@@ -361,7 +368,7 @@ export function PurchasesPage() {
     showToast({
       id: 'purchase-product-added',
       title: 'Product added to purchase',
-      message: `${prod.name} (${defUnit.unitName} · ${defUnit.purchasePrice > 0 ? formatPKR(defUnit.purchasePrice) : 'Enter cost'})`,
+      message: `${prod.name} (${defUnit.unitName} · ${defCost > 0 ? formatPKR(defCost) : 'Enter cost'})`,
       tone: 'success',
       durationMs: 2000,
     });
@@ -426,7 +433,7 @@ export function PurchasesPage() {
         setError(`Purchase cost is required and must be greater than 0 for "${prodName}".`);
         return;
       }
-      const unitCost = roundMoney(parsedCost);
+      const unitCost = roundMoneyUp(parsedCost);
 
       const rawSell = r.salePricePerUnit.trim();
       const parsedSell = rawSell === '' ? NaN : Number(rawSell);
@@ -435,7 +442,7 @@ export function PurchasesPage() {
         setError(`Enter a valid sell price for "${prodName}".`);
         return;
       }
-      const unitSell = roundMoney(parsedSell);
+      const unitSell = roundMoneyUp(parsedSell);
 
       if (unitSell < unitCost) {
         setExpandedRowKey(r.key);
@@ -452,7 +459,7 @@ export function PurchasesPage() {
         return;
       }
 
-      const sellChanged = unitSell !== roundMoney(r.initialSalePricePerUnit);
+      const sellChanged = unitSell !== roundMoneyUp(r.initialSalePricePerUnit);
       items.push({
         productId: r.productId,
         unitName: r.unitName || undefined,
@@ -830,6 +837,14 @@ export function PurchasesPage() {
                 placeholder={`Full (${totalPurchaseAmount})`}
                 value={amountPaid}
                 onChange={(e) => setAmountPaid(e.target.value)}
+                onBlur={(e) => {
+                  const raw = e.target.value.trim();
+                  if (!raw) return;
+                  const num = Number(raw);
+                  if (Number.isFinite(num) && num >= 0) {
+                    setAmountPaid(String(roundMoneyUp(num)));
+                  }
+                }}
                 className="cm-input w-full min-h-[40px] px-3 py-1.5 text-sm border rounded-lg font-mono-num"
               />
             </div>
@@ -969,30 +984,31 @@ export function PurchasesPage() {
                   const qty = Number(row.quantity) || 0;
                   const rawCostStr = row.purchasePricePerUnit.trim();
                   const parsedCost = rawCostStr === '' ? NaN : Number(rawCostStr);
-                  const cost = Number.isFinite(parsedCost) ? parsedCost : 0;
+                  const cost = Number.isFinite(parsedCost) ? roundMoneyUp(parsedCost) : 0;
                   const costInvalid =
                     Boolean(selectedProd) && (!Number.isFinite(parsedCost) || parsedCost <= 0);
                   const rawSellStr = row.salePricePerUnit.trim();
                   const parsedSell = rawSellStr === '' ? NaN : Number(rawSellStr);
                   const sellInvalid =
                     Boolean(selectedProd) && (!Number.isFinite(parsedSell) || parsedSell < 0);
+                  const roundedSell = !sellInvalid ? roundMoneyUp(parsedSell) : 0;
                   const sellBelowCost =
                     Boolean(selectedProd) &&
                     !costInvalid &&
                     !sellInvalid &&
-                    roundMoney(parsedSell) < roundMoney(parsedCost);
+                    roundedSell < cost;
                   const sellChanged =
                     Boolean(selectedProd) &&
                     !sellInvalid &&
-                    roundMoney(parsedSell) !== roundMoney(row.initialSalePricePerUnit);
+                    roundedSell !== roundMoneyUp(row.initialSalePricePerUnit);
                   const rowInlineError = costInvalid
                     ? 'Purchase cost is required and must be greater than 0.'
                     : sellInvalid
                       ? 'Sell price is required.'
                       : sellBelowCost
-                        ? `Sell price (${formatPKR(roundMoney(parsedSell))}) cannot be less than purchase cost (${formatPKR(roundMoney(parsedCost))}).`
+                        ? `Sell price (${formatPKR(roundedSell)}) cannot be less than purchase cost (${formatPKR(cost)}).`
                         : null;
-                  const lineTotal = roundMoney(qty * Math.max(0, cost));
+                  const lineTotal = roundMoneyUp(qty * Math.max(0, cost));
                   const baseDelta = roundStockQty(qty * (row.conversionFactor || 1));
                   const isExpanded = expandedRowKey === row.key || !row.productId;
                   const allowFractional = isFractionalUnit(displayUnit);
@@ -1031,7 +1047,7 @@ export function PurchasesPage() {
                                 {formatNumber(qty)} {displayUnit} ×{' '}
                                 {cost > 0 ? formatPKR(cost) : 'Cost required'}
                                 {selectedProd && !sellInvalid
-                                  ? ` · Sell ${formatPKR(roundMoney(parsedSell))}`
+                                  ? ` · Sell ${formatPKR(roundedSell)}`
                                   : ''}
                                 {selectedProd && row.conversionFactor > 1
                                   ? ` (= +${formatNumber(baseDelta)} ${pluralizeUnit(baseUnit, baseDelta)})`
@@ -1149,6 +1165,20 @@ export function PurchasesPage() {
                                     )
                                   )
                                 }
+                                onBlur={(e) => {
+                                  const raw = e.target.value.trim();
+                                  if (!raw) return;
+                                  const num = Number(raw);
+                                  if (Number.isFinite(num) && num > 0) {
+                                    setRows((prev) =>
+                                      prev.map((r) =>
+                                        r.key === row.key
+                                          ? { ...r, purchasePricePerUnit: String(roundMoneyUp(num)) }
+                                          : r
+                                      )
+                                    );
+                                  }
+                                }}
                                 className={`cm-input w-full min-h-[38px] px-2.5 py-1.5 text-sm border rounded-lg font-mono-num ${
                                   costInvalid
                                     ? 'border-[var(--cm-danger)] focus:ring-[var(--cm-danger)]'
@@ -1180,6 +1210,20 @@ export function PurchasesPage() {
                                     )
                                   )
                                 }
+                                onBlur={(e) => {
+                                  const raw = e.target.value.trim();
+                                  if (!raw) return;
+                                  const num = Number(raw);
+                                  if (Number.isFinite(num) && num >= 0) {
+                                    setRows((prev) =>
+                                      prev.map((r) =>
+                                        r.key === row.key
+                                          ? { ...r, salePricePerUnit: String(roundMoneyUp(num)) }
+                                          : r
+                                      )
+                                    );
+                                  }
+                                }}
                                 className={`cm-input w-full min-h-[38px] px-2.5 py-1.5 text-sm border rounded-lg font-mono-num ${
                                   sellInvalid || sellBelowCost
                                     ? 'border-[var(--cm-danger)] focus:ring-[var(--cm-danger)]'
@@ -1232,7 +1276,7 @@ export function PurchasesPage() {
                                 )}
                                 {sellChanged && !sellBelowCost && (
                                   <span className="ml-2 text-[var(--cm-accent-text)] font-semibold">
-                                    · Updates sell price to {formatPKR(roundMoney(parsedSell))} / {displayUnit}
+                                    · Updates sell price to {formatPKR(roundedSell)} / {displayUnit}
                                   </span>
                                 )}
                               </span>
@@ -1355,7 +1399,7 @@ export function PurchasesPage() {
                             type="button"
                             onClick={() => {
                               setSettlingPurchase(firstUnpaidPo);
-                              setSettleAmount(String(firstUnpaidPo.balanceDue));
+                              setSettleAmount(String(roundMoneyUp(firstUnpaidPo.balanceDue)));
                               setSettleMethod('Cash');
                               setSettleErr(null);
                             }}
@@ -1440,7 +1484,7 @@ export function PurchasesPage() {
                               type="button"
                               onClick={() => {
                                 setSettlingPurchase(firstUnpaidPo);
-                                setSettleAmount(String(firstUnpaidPo.balanceDue));
+                                setSettleAmount(String(roundMoneyUp(firstUnpaidPo.balanceDue)));
                                 setSettleMethod('Cash');
                                 setSettleErr(null);
                               }}
@@ -1620,7 +1664,7 @@ export function PurchasesPage() {
                                 type="button"
                                 onClick={() => {
                                   setSettlingPurchase(p);
-                                  setSettleAmount(String(p.balanceDue));
+                                  setSettleAmount(String(roundMoneyUp(p.balanceDue)));
                                   setSettleMethod('Cash');
                                   setSettleErr(null);
                                 }}
@@ -1714,7 +1758,7 @@ export function PurchasesPage() {
                                   type="button"
                                   onClick={() => {
                                     setSettlingPurchase(p);
-                                    setSettleAmount(String(p.balanceDue));
+                                    setSettleAmount(String(roundMoneyUp(p.balanceDue)));
                                     setSettleMethod('Cash');
                                     setSettleErr(null);
                                   }}
@@ -1802,11 +1846,19 @@ export function PurchasesPage() {
                 <input
                   type="number"
                   min={1}
-                  max={settlingPurchase.balanceDue}
+                  max={roundMoneyUp(settlingPurchase.balanceDue)}
                   step="0.01"
                   required
                   value={settleAmount}
                   onChange={(e) => setSettleAmount(e.target.value)}
+                  onBlur={(e) => {
+                    const raw = e.target.value.trim();
+                    if (!raw) return;
+                    const num = Number(raw);
+                    if (Number.isFinite(num) && num > 0) {
+                      setSettleAmount(String(roundMoneyUp(num)));
+                    }
+                  }}
                   className="cm-input w-full px-3 py-2 text-sm border rounded-lg font-mono-num"
                 />
               </div>

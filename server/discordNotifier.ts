@@ -10,6 +10,7 @@ import type {
   DiscordSaleNotificationPayload,
   DiscordTransactionNotificationPayload,
 } from '../shared/discordSchema.ts';
+import { roundMoneyUp } from '../shared/money.ts';
 import {
   backupAndUpgradeVaultFileToV2,
   getRequiredSecret,
@@ -418,14 +419,23 @@ export function removeDiscordWebhookForOwner(shopId: string): DiscordCapabilitie
   return getDiscordCapabilities(shopId);
 }
 
-function roundMoney(val: number): number {
+function roundProfitMoney(val: number): number {
   const n = Number(val);
   if (!Number.isFinite(n)) return 0;
   return Math.round((n + Number.EPSILON) * 100) / 100;
 }
 
 function formatPKR(amount: number): string {
-  const safe = roundMoney(amount);
+  const safe = roundMoneyUp(amount);
+  const formatted = new Intl.NumberFormat('en-PK', {
+    minimumFractionDigits: 0,
+    maximumFractionDigits: 0,
+  }).format(safe);
+  return `PKR ${formatted}`;
+}
+
+function formatProfitPKR(amount: number): string {
+  const safe = roundProfitMoney(amount);
   const hasDecimals = Math.round(safe * 100) % 100 !== 0;
   const formatted = new Intl.NumberFormat('en-PK', {
     minimumFractionDigits: hasDecimals ? 2 : 0,
@@ -470,13 +480,13 @@ function formatProductLines(items: DiscordNotificationItem[]): {
   for (let idx = 0; idx < safeItems.length; idx += 1) {
     const item = safeItems[idx];
     const qty = Math.max(0, Number(item?.quantity) || 0);
-    const unitPrice = Math.max(0, roundMoney(Number(item?.unitPrice) || 0));
+    const unitPrice = Math.max(0, roundMoneyUp(Number(item?.unitPrice) || 0));
     const lineTotal =
       typeof item?.lineTotal === 'number' && Number.isFinite(item.lineTotal)
-        ? roundMoney(item.lineTotal)
-        : roundMoney(qty * unitPrice);
+        ? Math.max(0, roundMoneyUp(item.lineTotal))
+        : Math.max(0, roundMoneyUp(qty * unitPrice));
 
-    computedTotal = roundMoney(computedTotal + lineTotal);
+    computedTotal = roundMoneyUp(computedTotal + lineTotal);
     totalQuantity += qty;
 
     const name = cleanText(item?.productName || 'Product', 90) || 'Product';
@@ -517,7 +527,7 @@ export function buildSaleEmbed(payload: DiscordSaleNotificationPayload) {
   const { description, computedTotal } = formatProductLines(payload.items);
   const totalSale =
     typeof payload.totalAmount === 'number' && Number.isFinite(payload.totalAmount)
-      ? roundMoney(payload.totalAmount)
+      ? Math.max(0, roundMoneyUp(payload.totalAmount))
       : computedTotal;
 
   const dateTimeText =
@@ -537,7 +547,7 @@ export function buildSaleEmbed(payload: DiscordSaleNotificationPayload) {
   if (typeof payload.totalProfit === 'number' && Number.isFinite(payload.totalProfit)) {
     fields.push({
       name: 'Total Profit',
-      value: `**${formatPKR(payload.totalProfit)}**`,
+      value: `**${formatProfitPKR(payload.totalProfit)}**`,
       inline: true,
     });
   }
@@ -560,13 +570,13 @@ export function buildPurchaseEmbed(payload: DiscordPurchaseNotificationPayload) 
   const { description, computedTotal } = formatProductLines(payload.items);
   const totalPurchase =
     typeof payload.totalAmount === 'number' && Number.isFinite(payload.totalAmount)
-      ? roundMoney(payload.totalAmount)
+      ? Math.max(0, roundMoneyUp(payload.totalAmount))
       : computedTotal;
-  const amountPaid = Math.max(0, roundMoney(Number(payload.amountPaid) || 0));
+  const amountPaid = Math.max(0, roundMoneyUp(Number(payload.amountPaid) || 0));
   const remainingBalance =
     typeof payload.balanceDue === 'number' && Number.isFinite(payload.balanceDue)
-      ? Math.max(0, roundMoney(payload.balanceDue))
-      : Math.max(0, roundMoney(totalPurchase - amountPaid));
+      ? Math.max(0, roundMoneyUp(payload.balanceDue))
+      : Math.max(0, roundMoneyUp(totalPurchase - amountPaid));
 
   const purchaseId = cleanText(payload.purchaseId, 80) || 'Purchase';
   const supplierName = cleanText(payload.supplierName, 150) || 'Supplier';
@@ -600,7 +610,7 @@ export function buildExpenseEmbed(payload: DiscordExpenseNotificationPayload) {
   const expenseId = cleanText(payload.expenseId, 80) || 'Expense';
   const title = cleanText(payload.title, 150) || 'Business Expense';
   const categoryName = cleanText(payload.categoryName, 100) || 'Uncategorized';
-  const amount = Math.max(0, roundMoney(Number(payload.amount) || 0));
+  const amount = Math.max(0, roundMoneyUp(Number(payload.amount) || 0));
   const notes = cleanText(payload.notes, 400) || '—';
 
   return {

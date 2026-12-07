@@ -92,6 +92,11 @@ export function StockAdjustmentsPage() {
   const [search, setSearch] = useState('');
   const [filterType, setFilterType] = useState<'' | AdjustmentType>('');
   const [expandedAdjId, setExpandedAdjId] = useState<string | null>(null);
+  const [renderLimit, setRenderLimit] = useState(50);
+
+  useEffect(() => {
+    setRenderLimit(50);
+  }, [search, filterType]);
 
   const [olderAdjustments, setOlderAdjustments] = useState<StockAdjustment[]>([]);
   const [olderCursor, setOlderCursor] = useState<QueryDocumentSnapshot | null>(null);
@@ -297,6 +302,11 @@ export function StockAdjustmentsPage() {
       return true;
     });
   }, [combinedAdjustments, search, filterType]);
+
+  const visibleAdjustments = useMemo(
+    () => filteredAdjustments.slice(0, renderLimit),
+    [filteredAdjustments, renderLimit]
+  );
 
   const selectedStockBreakdown = selectedProduct
     ? formatStockBreakdown(selectedProduct.currentStock, selectedProduct)
@@ -544,7 +554,7 @@ export function StockAdjustmentsPage() {
         ) : (
           <>
             <div className="md:hidden divide-y divide-[var(--cm-border)]">
-              {filteredAdjustments.map((adj) => {
+              {visibleAdjustments.map((adj) => {
                 const isAdd = adj.adjustmentType === 'add';
                 const qtyLabel = adj.unitName
                   ? `${formatNumber(adj.unitQuantity ?? adj.quantity)} ${adj.unitName}`
@@ -597,7 +607,7 @@ export function StockAdjustmentsPage() {
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-[var(--cm-border)] text-xs sm:text-sm">
-                  {filteredAdjustments.map((adj) => {
+                  {visibleAdjustments.map((adj) => {
                     const isAdd = adj.adjustmentType === 'add';
                     const qtyText = adj.unitName
                       ? `${formatNumber(adj.unitQuantity ?? adj.quantity)} ${adj.unitName}`
@@ -634,23 +644,46 @@ export function StockAdjustmentsPage() {
                 </table>
               </div>
 
-              {canLoadMoreAdjustments && (
+              {(filteredAdjustments.length > visibleAdjustments.length || canLoadMoreAdjustments) && (
                 <div className="px-4 py-3 border-t border-[var(--cm-border)] bg-[var(--cm-bg-subtle)] flex flex-wrap items-center justify-between gap-2 text-xs">
                   <span className="text-[var(--cm-text-muted)] font-mono-num">
-                    Showing {formatNumber(combinedAdjustments.length)}
+                    Showing {formatNumber(visibleAdjustments.length)} of {formatNumber(filteredAdjustments.length)} matching (
+                    {formatNumber(combinedAdjustments.length)}
                     {totalAdjustmentsCount !== null
                       ? ` of ${formatNumber(totalAdjustmentsCount)}`
                       : ''}{' '}
-                    adjustments
+                    loaded)
                   </span>
-                  <button
-                    type="button"
-                    disabled={loadingOlder}
-                    onClick={() => void handleLoadOlderAdjustments()}
-                    className="min-h-[34px] px-3 py-1 font-semibold text-[var(--cm-accent-text)] cm-surface border border-[var(--cm-border)] hover:bg-[var(--cm-bg-hover)] disabled:opacity-50 rounded-lg cursor-pointer"
-                  >
-                    {loadingOlder ? 'Loading...' : 'Load Older Adjustments'}
-                  </button>
+                  <div className="flex flex-wrap items-center gap-2">
+                    {filteredAdjustments.length > visibleAdjustments.length && (
+                      <>
+                        <button
+                          type="button"
+                          onClick={() => setRenderLimit((n) => n + 50)}
+                          className="min-h-[34px] px-3 py-1 font-medium text-[var(--cm-text-primary)] cm-surface border hover:bg-[var(--cm-bg-hover)] rounded-lg cursor-pointer"
+                        >
+                          Show {Math.min(50, filteredAdjustments.length - visibleAdjustments.length)} more
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setRenderLimit(filteredAdjustments.length)}
+                          className="min-h-[34px] px-3 py-1 font-medium text-[var(--cm-accent-text)] hover:underline cursor-pointer"
+                        >
+                          Show all ({formatNumber(filteredAdjustments.length)})
+                        </button>
+                      </>
+                    )}
+                    {canLoadMoreAdjustments && (
+                      <button
+                        type="button"
+                        disabled={loadingOlder}
+                        onClick={() => void handleLoadOlderAdjustments()}
+                        className="min-h-[34px] px-3 py-1 font-semibold text-[var(--cm-accent-text)] cm-surface border border-[var(--cm-border)] hover:bg-[var(--cm-bg-hover)] disabled:opacity-50 rounded-lg cursor-pointer"
+                      >
+                        {loadingOlder ? 'Loading...' : 'Load Older Adjustments'}
+                      </button>
+                    )}
+                  </div>
                 </div>
               )}
             </>

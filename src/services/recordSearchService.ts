@@ -1,6 +1,16 @@
-import { collection, getDocs, limit, query, where } from 'firebase/firestore';
+import {
+  collection,
+  getDocs,
+  limit,
+  query,
+  startAfter,
+  where,
+  type DocumentData,
+  type QueryDocumentSnapshot,
+} from 'firebase/firestore';
 import { db } from '../lib/firebase';
 import { getHighlightSegments, normalizeSearchTokens } from './productSearchService';
+import { recordPerfMetric, startPerfTimer } from '../utils/perfMonitor';
 
 export { getHighlightSegments, normalizeSearchTokens };
 
@@ -21,12 +31,61 @@ export interface ScoredSelectOption {
   score: number;
 }
 
+const SELECT_WORD_SPLIT_REGEX = /[\s\-_/]+/;
+const SELECT_LABEL_COLLATOR = new Intl.Collator();
+
+interface NormalizedSelectEntry {
+  option: SearchableSelectOption;
+  labelLower: string;
+  subtitleLower: string;
+  keywordsLower: string;
+  combined: string;
+  labelWords: string[];
+}
+
+interface CachedSelectQueryEntry {
+  normalizedQuery: string;
+  candidateIndices: number[];
+  results: SearchableSelectOption[];
+}
+
+interface CompiledSelectOptions {
+  entries: NormalizedSelectEntry[];
+  recentQueries: CachedSelectQueryEntry[];
+}
+
+const compiledSelectCache = new WeakMap<SearchableSelectOption[], CompiledSelectOptions>();
+
+function getCompiledSelectOptions(options: SearchableSelectOption[]): CompiledSelectOptions {
+  const existing = compiledSelectCache.get(options);
+  if (existing) return existing;
+
+  const entries: NormalizedSelectEntry[] = new Array(options.length);
+  for (let i = 0; i < options.length; i += 1) {
+    const opt = options[i];
+    const labelLower = opt.label.toLowerCase();
+    const subtitleLower = (opt.subtitle || '').toLowerCase();
+    const metaLower = (opt.meta || '').toLowerCase();
+    const keywordsLower = opt.keywords?.length ? opt.keywords.join(' ').toLowerCase() : '';
+    entries[i] = {
+      option: opt,
+      labelLower,
+      subtitleLower,
+      keywordsLower,
+      combined: `${labelLower} ${subtitleLower} ${metaLower} ${keywordsLower}`,
+      labelWords: labelLower.split(SELECT_WORD_SPLIT_REGEX).filter(Boolean),
+    };
+  }
+
+  const compiled: CompiledSelectOptions = { entries, recentQueries: [] };
+  compiledSelectCache.set(options, compiled);
+  return compiled;
+}
+
 /**
  * Ranks and filters SearchableSelectOption items using tokenized, partial-word,
  * case-insensitive matching across label, subtitle, meta, and hidden keywords.
  */
-import { recordPerfMetric, startPerfTimer } from '../utils/perfMonitor';
-
 export function filterAndRankSelectOptions(
   options: SearchableSelectOption[],
   rawQuery: string
@@ -38,32 +97,67 @@ export function filterAndRankSelectOptions(
 
   const stopTimer = startPerfTimer();
   const normalizedQuery = tokens.join(' ');
-  const scored: ScoredSelectOption[] = [];
+  const compiled = getCompiledSelectOptions(options);
+  const { entries, recentQueries } = compiled;
 
-  for (let i = 0; i < options.length; i += 1) {
-    const opt = options[i];
-    const labelLower = opt.label.toLowerCase();
-    const subtitleLower = (opt.subtitle || '').toLowerCase();
-    const metaLower = (opt.meta || '').toLowerCase();
-    const keywordsLower = opt.keywords?.length ? opt.keywords.join(' ').toLowerCase() : '';
-    const combined = `${labelLower} ${subtitleLower} ${metaLower} ${keywordsLower}`;
+  let narrowSource: number[] | null = null;
+  let bestPrefixLen = 0;
+  for (let q = 0; q < recentQueries.length; q += 1) {
+    const cached = recentQueries[q];
+    if (cached.normalizedQuery === normalizedQuery) {
+      if (options.length >= 50) {
+        recordPerfMetric('catalog_search', 'search_select_options', stopTimer(), {
+          optionCount: options.length,
+          matchCount: cached.results.length,
+        });
+      }
+      return cached.results;
+    }
+    if (
+      normalizedQuery.startsWith(cached.normalizedQuery) &&
+      cached.normalizedQuery.length > bestPrefixLen
+    ) {
+      bestPrefixLen = cached.normalizedQuery.length;
+      narrowSource = cached.candidateIndices;
+    }
+  }
+
+  const scored: ScoredSelectOption[] = [];
+  const matchedIndices: number[] = [];
+  const tokenCount = tokens.length;
+  const loopLen = narrowSource ? narrowSource.length : entries.length;
+
+  for (let pos = 0; pos < loopLen; pos += 1) {
+    const idxPos = narrowSource ? narrowSource[pos] : pos;
+    const entry = entries[idxPos];
+    const combined = entry.combined;
 
     let allMatched = true;
-    let score = 0;
-
-    for (let t = 0; t < tokens.length; t += 1) {
-      const token = tokens[t];
-      if (!combined.includes(token)) {
+    for (let t = 0; t < tokenCount; t += 1) {
+      if (!combined.includes(tokens[t])) {
         allMatched = false;
         break;
       }
+    }
+    if (!allMatched) continue;
 
+    const { option: opt, labelLower, subtitleLower, keywordsLower, labelWords } = entry;
+    let score = 0;
+
+    for (let t = 0; t < tokenCount; t += 1) {
+      const token = tokens[t];
       if (labelLower === token) {
         score += 90;
       } else if (labelLower.startsWith(token)) {
         score += 60;
       } else if (labelLower.includes(token)) {
-        const wordMatch = labelLower.split(/[\s\-_/]+/).some((w) => w.startsWith(token));
+        let wordMatch = false;
+        for (let w = 0; w < labelWords.length; w += 1) {
+          if (labelWords[w].startsWith(token)) {
+            wordMatch = true;
+            break;
+          }
+        }
         score += wordMatch ? 45 : 30;
       } else if (subtitleLower.startsWith(token)) {
         score += 22;
@@ -76,30 +170,81 @@ export function filterAndRankSelectOptions(
       }
     }
 
-    if (!allMatched) continue;
-
     if (labelLower === normalizedQuery) score += 120;
     else if (labelLower.startsWith(normalizedQuery)) score += 70;
     else if (labelLower.includes(normalizedQuery)) score += 35;
 
     if (!opt.disabled) score += 3;
 
+    matchedIndices.push(idxPos);
     scored.push({ option: opt, score });
   }
 
   scored.sort((a, b) => {
     if (b.score !== a.score) return b.score - a.score;
-    return a.option.label.localeCompare(b.option.label);
+    if (a.option.label === b.option.label) return 0;
+    return SELECT_LABEL_COLLATOR.compare(a.option.label, b.option.label);
+  });
+
+  const resultOptions = scored.map((s) => s.option);
+  if (recentQueries.length >= 6) {
+    recentQueries.shift();
+  }
+  recentQueries.push({
+    normalizedQuery,
+    candidateIndices: matchedIndices,
+    results: resultOptions,
   });
 
   if (options.length >= 50) {
     recordPerfMetric('catalog_search', 'search_select_options', stopTimer(), {
       optionCount: options.length,
-      matchCount: scored.length,
+      matchCount: resultOptions.length,
     });
   }
 
-  return scored.map((s) => s.option);
+  return resultOptions;
+}
+
+export type OwnerCollectionSliceName =
+  | 'products'
+  | 'suppliers'
+  | 'categories'
+  | 'brands'
+  | 'expenseCategories'
+  | 'staff';
+
+export interface PaginatedOwnerCollectionPage<T extends Record<string, unknown>> {
+  items: Array<T & { id: string }>;
+  lastDoc: QueryDocumentSnapshot<DocumentData> | null;
+  hasMore: boolean;
+}
+
+/**
+ * Cursor-paginated (`startAfter`) Firestore query helper for large owner-scoped
+ * collections using the automatic single-field `ownerUid` index.
+ */
+export async function queryOwnerCollectionPageSlice<T extends Record<string, unknown>>(
+  shopId: string,
+  collectionName: OwnerCollectionSliceName,
+  options?: {
+    pageSize?: number;
+    afterDoc?: QueryDocumentSnapshot<DocumentData> | null;
+  }
+): Promise<PaginatedOwnerCollectionPage<T>> {
+  const pageSize = Math.min(Math.max(options?.pageSize ?? 250, 1), 1000);
+  const colRef = collection(db, 'shops', shopId, collectionName);
+  const q = options?.afterDoc
+    ? query(colRef, where('ownerUid', '==', shopId), startAfter(options.afterDoc), limit(pageSize + 1))
+    : query(colRef, where('ownerUid', '==', shopId), limit(pageSize + 1));
+  const snap = await getDocs(q);
+  const hasMore = snap.docs.length > pageSize;
+  const docsSlice = hasMore ? snap.docs.slice(0, pageSize) : snap.docs;
+  return {
+    items: docsSlice.map((d) => ({ id: d.id, ...(d.data() as T) })),
+    lastDoc: docsSlice.length > 0 ? docsSlice[docsSlice.length - 1] : null,
+    hasMore,
+  };
 }
 
 /**
@@ -109,13 +254,7 @@ export function filterAndRankSelectOptions(
  */
 export async function queryOwnerCollectionSlice<T extends Record<string, unknown>>(
   shopId: string,
-  collectionName:
-    | 'products'
-    | 'suppliers'
-    | 'categories'
-    | 'brands'
-    | 'expenseCategories'
-    | 'staff',
+  collectionName: OwnerCollectionSliceName,
   maxDocs = 1000
 ): Promise<Array<T & { id: string }>> {
   const safeLimit = Math.min(Math.max(maxDocs, 1), 2000);

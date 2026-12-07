@@ -103,6 +103,8 @@ export function PurchasesPage() {
   const [showMobileFilters, setShowMobileFilters] = useState(false);
   const [expandedSupplierId, setExpandedSupplierId] = useState<string | null>(null);
   const [expandedPurchaseId, setExpandedPurchaseId] = useState<string | null>(null);
+  const [supplierRenderLimit, setSupplierRenderLimit] = useState(50);
+  const [purchaseRenderLimit, setPurchaseRenderLimit] = useState(50);
 
   // Settle Balance Modal
   const [settlingPurchase, setSettlingPurchase] = useState<Purchase | null>(null);
@@ -639,12 +641,26 @@ export function PurchasesPage() {
 
   const [showUnpaidOnly, setShowUnpaidOnly] = useState(false);
 
+  useEffect(() => {
+    setPurchaseRenderLimit(50);
+  }, [search, filterSupplierId, filterFrom, filterTo, showUnpaidOnly]);
+
   const visiblePurchases = useMemo(
     () =>
       showUnpaidOnly
         ? filteredPurchases.filter((p) => p.status !== 'cancelled' && p.balanceDue > 0)
         : filteredPurchases,
     [filteredPurchases, showUnpaidOnly]
+  );
+
+  const renderedSuppliers = useMemo(
+    () => supplierStats.sortedSuppliers.slice(0, supplierRenderLimit),
+    [supplierStats.sortedSuppliers, supplierRenderLimit]
+  );
+
+  const renderedPurchases = useMemo(
+    () => visiblePurchases.slice(0, purchaseRenderLimit),
+    [visiblePurchases, purchaseRenderLimit]
   );
 
   return (
@@ -1352,7 +1368,7 @@ export function PurchasesPage() {
         >
           {/* Mobile Expandable Supplier List */}
           <div className="md:hidden divide-y divide-[var(--cm-border)]">
-            {supplierStats.sortedSuppliers.map((s) => {
+            {renderedSuppliers.map((s) => {
               const firstUnpaidPo = supplierStats.openUnpaidBySupplier.get(s.id);
               const hasDue = (s.outstandingBalance || 0) > 0;
               return (
@@ -1439,7 +1455,7 @@ export function PurchasesPage() {
                 </tr>
               </thead>
               <tbody className="divide-y divide-[var(--cm-border)] text-xs sm:text-sm">
-                {supplierStats.sortedSuppliers.map((s) => {
+                {renderedSuppliers.map((s) => {
                   const firstUnpaidPo = supplierStats.openUnpaidBySupplier.get(s.id);
                   const hasDue = (s.outstandingBalance || 0) > 0;
                   return (
@@ -1509,6 +1525,29 @@ export function PurchasesPage() {
               </tbody>
             </table>
           </div>
+          {supplierStats.sortedSuppliers.length > renderedSuppliers.length && (
+            <div className="px-4 py-3 border-t border-[var(--cm-border)] bg-[var(--cm-bg-subtle)] flex flex-wrap items-center justify-between gap-2 text-xs">
+              <span className="text-[var(--cm-text-muted)] font-mono-num">
+                Showing {formatNumber(renderedSuppliers.length)} of {formatNumber(supplierStats.sortedSuppliers.length)} suppliers
+              </span>
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setSupplierRenderLimit((n) => n + 50)}
+                  className="min-h-[34px] px-3 py-1 font-medium text-[var(--cm-text-primary)] cm-surface border hover:bg-[var(--cm-bg-hover)] rounded-lg cursor-pointer"
+                >
+                  Show {Math.min(50, supplierStats.sortedSuppliers.length - renderedSuppliers.length)} more
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setSupplierRenderLimit(supplierStats.sortedSuppliers.length)}
+                  className="min-h-[34px] px-3 py-1 font-medium text-[var(--cm-accent-text)] hover:underline cursor-pointer"
+                >
+                  Show all ({formatNumber(supplierStats.sortedSuppliers.length)})
+                </button>
+              </div>
+            </div>
+          )}
         </CompactSection>
       )}
 
@@ -1585,7 +1624,7 @@ export function PurchasesPage() {
           <>
             {/* Mobile Compact Expandable List */}
             <div className="md:hidden divide-y divide-[var(--cm-border)]">
-              {visiblePurchases.map((p) => {
+              {renderedPurchases.map((p) => {
                 const items = purchaseItemsByPo.get(p.id) || [];
                 const isCancelled = p.status === 'cancelled';
                 return (
@@ -1707,7 +1746,7 @@ export function PurchasesPage() {
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-[var(--cm-border)] text-xs sm:text-sm">
-                  {visiblePurchases.map((p) => {
+                  {renderedPurchases.map((p) => {
                     const items = purchaseItemsByPo.get(p.id) || [];
                     const summary = items
                       .map((i) =>
@@ -1788,19 +1827,42 @@ export function PurchasesPage() {
                 </tbody>
               </table>
             </div>
-            {hasOlderPurchases && (
-              <div className="px-4 py-3 border-t border-[var(--cm-border)] bg-[var(--cm-bg-subtle)] flex items-center justify-between gap-2 text-xs">
-                <span className="text-[var(--cm-text-muted)]">
-                  Loaded {purchases.length} purchases
+            {(visiblePurchases.length > renderedPurchases.length || hasOlderPurchases) && (
+              <div className="px-4 py-3 border-t border-[var(--cm-border)] bg-[var(--cm-bg-subtle)] flex flex-wrap items-center justify-between gap-2 text-xs">
+                <span className="text-[var(--cm-text-muted)] font-mono-num">
+                  Showing {formatNumber(renderedPurchases.length)} of {formatNumber(visiblePurchases.length)} orders (
+                  {formatNumber(purchases.length)} loaded)
                 </span>
-                <button
-                  type="button"
-                  disabled={loadingOlderPurchases}
-                  onClick={() => void loadOlderPurchases()}
-                  className="min-h-[36px] px-3.5 py-1.5 font-medium text-[var(--cm-text-primary)] cm-surface border hover:bg-[var(--cm-bg-hover)] rounded-lg disabled:opacity-50 cursor-pointer"
-                >
-                  {loadingOlderPurchases ? 'Loading older purchases…' : 'Load Older Purchases'}
-                </button>
+                <div className="flex flex-wrap items-center gap-2">
+                  {visiblePurchases.length > renderedPurchases.length && (
+                    <>
+                      <button
+                        type="button"
+                        onClick={() => setPurchaseRenderLimit((n) => n + 50)}
+                        className="min-h-[34px] px-3 py-1 font-medium text-[var(--cm-text-primary)] cm-surface border hover:bg-[var(--cm-bg-hover)] rounded-lg cursor-pointer"
+                      >
+                        Show {Math.min(50, visiblePurchases.length - renderedPurchases.length)} more
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setPurchaseRenderLimit(visiblePurchases.length)}
+                        className="min-h-[34px] px-3 py-1 font-medium text-[var(--cm-accent-text)] hover:underline cursor-pointer"
+                      >
+                        Show all ({formatNumber(visiblePurchases.length)})
+                      </button>
+                    </>
+                  )}
+                  {hasOlderPurchases && (
+                    <button
+                      type="button"
+                      disabled={loadingOlderPurchases}
+                      onClick={() => void loadOlderPurchases()}
+                      className="min-h-[36px] px-3.5 py-1.5 font-medium text-[var(--cm-text-primary)] cm-surface border hover:bg-[var(--cm-bg-hover)] rounded-lg disabled:opacity-50 cursor-pointer"
+                    >
+                      {loadingOlderPurchases ? 'Loading older purchases…' : 'Load Older Purchases'}
+                    </button>
+                  )}
+                </div>
               </div>
             )}
           </>

@@ -10,7 +10,7 @@ import {
   Trash2,
   X,
 } from 'lucide-react';
-import { useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { useToast } from '../contexts/ToastContext';
 import {
   type CatalogAuditReport,
@@ -148,6 +148,11 @@ export function CatalogTemplateManagerSection({
   const [statusFilter, setStatusFilter] = useState<
     'all' | 'active' | 'inactive' | 'unconfirmed'
   >('all');
+  const [renderLimit, setRenderLimit] = useState(50);
+
+  useEffect(() => {
+    setRenderLimit(50);
+  }, [search, filterCatId, filterBrandId, statusFilter]);
 
   const [editorMode, setEditorMode] = useState<'create' | 'edit' | null>(null);
   const [editingId, setEditingId] = useState<string | null>(null);
@@ -239,6 +244,11 @@ export function CatalogTemplateManagerSection({
       })
       .sort((a, b) => a.name.localeCompare(b.name));
   }, [productTemplates, search, filterCatId, filterBrandId, statusFilter]);
+
+  const visibleTemplates = useMemo(
+    () => filteredTemplates.slice(0, renderLimit),
+    [filteredTemplates, renderLimit]
+  );
 
   const openCreateForm = () => {
     setEditorMode('create');
@@ -1183,7 +1193,7 @@ export function CatalogTemplateManagerSection({
             No catalog templates match your search or category/brand filters.
           </div>
         ) : (
-          filteredTemplates.map((tpl) => {
+          visibleTemplates.map((tpl) => {
             const active = tpl.isActive !== false;
             const packSummary = (tpl.packagingUnits || [])
               .map(
@@ -1318,6 +1328,29 @@ export function CatalogTemplateManagerSection({
           })
         )}
       </div>
+      {filteredTemplates.length > visibleTemplates.length && (
+        <div className="px-3 py-2 border border-t-0 border-[var(--cm-border)] bg-[var(--cm-bg-subtle)] rounded-b-xl flex flex-wrap items-center justify-between gap-2 text-xs">
+          <span className="text-[var(--cm-text-muted)] font-mono-num">
+            Showing {formatNumber(visibleTemplates.length)} of {formatNumber(filteredTemplates.length)} templates
+          </span>
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={() => setRenderLimit((n) => n + 50)}
+              className="min-h-[30px] px-2.5 py-1 font-medium text-[var(--cm-text-primary)] cm-surface border hover:bg-[var(--cm-bg-hover)] rounded-lg cursor-pointer"
+            >
+              Show {Math.min(50, filteredTemplates.length - visibleTemplates.length)} more
+            </button>
+            <button
+              type="button"
+              onClick={() => setRenderLimit(filteredTemplates.length)}
+              className="min-h-[30px] px-2.5 py-1 font-medium text-[var(--cm-accent-text)] hover:underline cursor-pointer"
+            >
+              Show all ({formatNumber(filteredTemplates.length)})
+            </button>
+          </div>
+        </div>
+      )}
     </CompactSection>
   );
 }

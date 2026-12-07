@@ -86,6 +86,9 @@ export function InventoryPage() {
   const [historicalBatchesError, setHistoricalBatchesError] = useState<string | null>(null);
   const [batchRenderLimit, setBatchRenderLimit] = useState(50);
   const [movementRenderLimit, setMovementRenderLimit] = useState(50);
+  const [stockRenderLimit, setStockRenderLimit] = useState(50);
+  const [alertRenderLimit, setAlertRenderLimit] = useState(50);
+  const [damageRenderLimit, setDamageRenderLimit] = useState(50);
   const [olderDamageAdjustments, setOlderDamageAdjustments] = useState<StockAdjustment[]>([]);
   const [olderDamageCursor, setOlderDamageCursor] = useState<QueryDocumentSnapshot | null>(null);
   const [olderDamageHasMore, setOlderDamageHasMore] = useState<boolean | null>(null);
@@ -96,6 +99,11 @@ export function InventoryPage() {
     setOlderDamageCursor(null);
     setOlderDamageHasMore(null);
   }, [activeShopId]);
+
+  useEffect(() => {
+    setStockRenderLimit(50);
+    setAlertRenderLimit(50);
+  }, [search, filterProductId, filterCat, filterBrand, filterSupplierId]);
 
   const productOptions = useMemo<SearchableSelectOption[]>(
     () =>
@@ -192,6 +200,17 @@ export function InventoryPage() {
     return { totalUnits, totalCostValue, totalRetailValue, lowCount, outCount, expiryCount };
   }, [products, todayIso, alertDays]);
 
+  const productSearchHaystackMap = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const p of products) {
+      map.set(
+        p.id,
+        `${p.name} ${p.categoryName} ${p.brandName} ${p.supplierName} ${p.originType || ''} ${p.storageLocation || ''}`.toLowerCase()
+      );
+    }
+    return map;
+  }, [products]);
+
   const filteredProducts = useMemo(() => {
     const q = search.trim().toLowerCase();
     return products.filter((p) => {
@@ -199,17 +218,17 @@ export function InventoryPage() {
       if (filterCat && p.categoryId !== filterCat) return false;
       if (filterBrand && p.brandId !== filterBrand) return false;
       if (filterSupplierId && p.supplierId !== filterSupplierId) return false;
-      if (
-        q &&
-        !`${p.name} ${p.categoryName} ${p.brandName} ${p.supplierName} ${p.originType || ''} ${p.storageLocation || ''}`
-          .toLowerCase()
-          .includes(q)
-      ) {
+      if (q && !(productSearchHaystackMap.get(p.id) || '').includes(q)) {
         return false;
       }
       return true;
     });
-  }, [products, search, filterProductId, filterCat, filterBrand, filterSupplierId]);
+  }, [products, productSearchHaystackMap, search, filterProductId, filterCat, filterBrand, filterSupplierId]);
+
+  const visibleStockProducts = useMemo(
+    () => filteredProducts.slice(0, stockRenderLimit),
+    [filteredProducts, stockRenderLimit]
+  );
 
   const displayedBatchSource = useMemo(() => {
     if (!showHistoricalBatches || !historicalBatches) {
@@ -291,6 +310,11 @@ export function InventoryPage() {
     return list;
   }, [filteredProducts, todayIso, alertDays]);
 
+  const visibleAlertRows = useMemo(
+    () => alertRows.slice(0, alertRenderLimit),
+    [alertRows, alertRenderLimit]
+  );
+
   const mergedDamageAdjustments = useMemo(
     () => mergeByIdKeepingPrimary(stockAdjustments, olderDamageAdjustments),
     [stockAdjustments, olderDamageAdjustments]
@@ -328,6 +352,11 @@ export function InventoryPage() {
         (a) => a.adjustmentType === 'damaged' || a.adjustmentType === 'expired'
       ),
     [mergedDamageAdjustments]
+  );
+
+  const visibleDamageAdjustments = useMemo(
+    () => damagedAndExpiredAdjustments.slice(0, damageRenderLimit),
+    [damagedAndExpiredAdjustments, damageRenderLimit]
   );
 
   const openQuickAdjust = (product: Product, mode: 'add' | 'reduce') => {
@@ -551,7 +580,7 @@ export function InventoryPage() {
             ) : (
               <>
                 <div className="md:hidden divide-y divide-[var(--cm-border)]">
-                  {filteredProducts.map((p) => {
+                  {visibleStockProducts.map((p) => {
                     const st = getProductStockStatus(p, todayIso, alertDays);
                     const breakdown = formatStockBreakdown(p.currentStock, p);
                     const statusText = st.isOutOfStock
@@ -676,7 +705,7 @@ export function InventoryPage() {
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-[var(--cm-border)] text-xs sm:text-sm">
-                      {filteredProducts.map((p) => {
+                      {visibleStockProducts.map((p) => {
                         const st = getProductStockStatus(p, todayIso, alertDays);
                         const breakdown = formatStockBreakdown(p.currentStock, p);
                         const statusText = st.isOutOfStock
@@ -765,6 +794,30 @@ export function InventoryPage() {
                     </tbody>
                   </table>
                 </div>
+
+                {filteredProducts.length > visibleStockProducts.length && (
+                  <div className="px-4 py-3 border-t border-[var(--cm-border)] bg-[var(--cm-bg-subtle)] flex flex-wrap items-center justify-between gap-2 text-xs">
+                    <span className="text-[var(--cm-text-muted)] font-mono-num">
+                      Showing {formatNumber(visibleStockProducts.length)} of {formatNumber(filteredProducts.length)} products
+                    </span>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => setStockRenderLimit((n) => n + 50)}
+                        className="min-h-[34px] px-3 py-1 font-medium text-[var(--cm-text-primary)] cm-surface border hover:bg-[var(--cm-bg-hover)] rounded-lg cursor-pointer"
+                      >
+                        Show {Math.min(50, filteredProducts.length - visibleStockProducts.length)} more
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setStockRenderLimit(filteredProducts.length)}
+                        className="min-h-[34px] px-3 py-1 font-medium text-[var(--cm-accent-text)] hover:underline cursor-pointer"
+                      >
+                        Show all ({formatNumber(filteredProducts.length)})
+                      </button>
+                    </div>
+                  </div>
+                )}
               </>
             )}
           </>
@@ -948,7 +1001,7 @@ export function InventoryPage() {
             ) : (
               <>
                 <div className="md:hidden divide-y divide-[var(--cm-border)]">
-                  {alertRows.map((row, idx) => {
+                  {visibleAlertRows.map((row, idx) => {
                     const bd = formatStockBreakdown(row.product.currentStock, row.product);
                     return (
                       <CompactExpandableRow
@@ -1002,7 +1055,7 @@ export function InventoryPage() {
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-[var(--cm-border)] text-xs sm:text-sm">
-                      {alertRows.map((row, idx) => {
+                      {visibleAlertRows.map((row, idx) => {
                         const bd = formatStockBreakdown(row.product.currentStock, row.product);
                         return (
                           <tr key={`${row.product.id}-${idx}`} className="hover:bg-[var(--cm-bg-hover)]">
@@ -1030,6 +1083,30 @@ export function InventoryPage() {
                     </tbody>
                   </table>
                 </div>
+
+                {alertRows.length > visibleAlertRows.length && (
+                  <div className="px-4 py-3 border-t border-[var(--cm-border)] bg-[var(--cm-bg-subtle)] flex flex-wrap items-center justify-between gap-2 text-xs">
+                    <span className="text-[var(--cm-text-muted)] font-mono-num">
+                      Showing {formatNumber(visibleAlertRows.length)} of {formatNumber(alertRows.length)} alerts
+                    </span>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => setAlertRenderLimit((n) => n + 50)}
+                        className="min-h-[34px] px-3 py-1 font-medium text-[var(--cm-text-primary)] cm-surface border hover:bg-[var(--cm-bg-hover)] rounded-lg cursor-pointer"
+                      >
+                        Show {Math.min(50, alertRows.length - visibleAlertRows.length)} more
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setAlertRenderLimit(alertRows.length)}
+                        className="min-h-[34px] px-3 py-1 font-medium text-[var(--cm-accent-text)] hover:underline cursor-pointer"
+                      >
+                        Show all ({formatNumber(alertRows.length)})
+                      </button>
+                    </div>
+                  </div>
+                )}
               </>
             )}
           </>
@@ -1169,7 +1246,7 @@ export function InventoryPage() {
             ) : (
               <>
                 <div className="md:hidden divide-y divide-[var(--cm-border)]">
-                  {damagedAndExpiredAdjustments.map((adj) => (
+                  {visibleDamageAdjustments.map((adj) => (
                     <CompactExpandableRow
                       key={adj.id}
                       title={adj.productName}
@@ -1209,7 +1286,7 @@ export function InventoryPage() {
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-[var(--cm-border)] text-xs sm:text-sm">
-                      {damagedAndExpiredAdjustments.map((adj) => (
+                      {visibleDamageAdjustments.map((adj) => (
                         <tr key={adj.id} className="hover:bg-[var(--cm-bg-hover)]">
                           <td className="py-2 px-3 font-mono-num text-[var(--cm-text-secondary)]">
                             {formatDateDDMMYYYY(adj.adjustmentDate)}
@@ -1230,20 +1307,43 @@ export function InventoryPage() {
                 </div>
               </>
             )}
-            {canLoadMoreDamageAdjustments && (
+            {(damagedAndExpiredAdjustments.length > visibleDamageAdjustments.length || canLoadMoreDamageAdjustments) && (
               <div className="px-4 py-3 border-t border-[var(--cm-border)] bg-[var(--cm-bg-subtle)] flex flex-wrap items-center justify-between gap-2 text-xs">
                 <span className="text-[var(--cm-text-muted)] font-mono-num">
-                  Showing {formatNumber(damagedAndExpiredAdjustments.length)} damaged/expired from{' '}
-                  {formatNumber(mergedDamageAdjustments.length)} loaded adjustments
+                  Showing {formatNumber(visibleDamageAdjustments.length)} of{' '}
+                  {formatNumber(damagedAndExpiredAdjustments.length)} damaged/expired (from{' '}
+                  {formatNumber(mergedDamageAdjustments.length)} loaded adjustments)
                 </span>
-                <button
-                  type="button"
-                  disabled={loadingOlderDamage}
-                  onClick={() => void handleLoadOlderDamageAdjustments()}
-                  className="min-h-[34px] px-3 py-1 font-semibold text-[var(--cm-accent-text)] cm-surface border border-[var(--cm-border)] hover:bg-[var(--cm-bg-hover)] disabled:opacity-50 rounded-lg cursor-pointer"
-                >
-                  {loadingOlderDamage ? 'Loading...' : 'Load Older Adjustment History'}
-                </button>
+                <div className="flex flex-wrap items-center gap-2">
+                  {damagedAndExpiredAdjustments.length > visibleDamageAdjustments.length && (
+                    <>
+                      <button
+                        type="button"
+                        onClick={() => setDamageRenderLimit((n) => n + 50)}
+                        className="min-h-[34px] px-3 py-1 font-medium text-[var(--cm-text-primary)] cm-surface border hover:bg-[var(--cm-bg-hover)] rounded-lg cursor-pointer"
+                      >
+                        Show {Math.min(50, damagedAndExpiredAdjustments.length - visibleDamageAdjustments.length)} more
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setDamageRenderLimit(damagedAndExpiredAdjustments.length)}
+                        className="min-h-[34px] px-3 py-1 font-medium text-[var(--cm-accent-text)] hover:underline cursor-pointer"
+                      >
+                        Show all ({formatNumber(damagedAndExpiredAdjustments.length)})
+                      </button>
+                    </>
+                  )}
+                  {canLoadMoreDamageAdjustments && (
+                    <button
+                      type="button"
+                      disabled={loadingOlderDamage}
+                      onClick={() => void handleLoadOlderDamageAdjustments()}
+                      className="min-h-[34px] px-3 py-1 font-semibold text-[var(--cm-accent-text)] cm-surface border border-[var(--cm-border)] hover:bg-[var(--cm-bg-hover)] disabled:opacity-50 rounded-lg cursor-pointer"
+                    >
+                      {loadingOlderDamage ? 'Loading...' : 'Load Older Adjustment History'}
+                    </button>
+                  )}
+                </div>
               </div>
             )}
           </>

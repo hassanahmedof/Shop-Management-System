@@ -1,5 +1,5 @@
 import { Check, Edit3, Plus, Power, Search, Trash2, X } from 'lucide-react';
-import { useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { useToast } from '../contexts/ToastContext';
 import {
   createBrand,
@@ -14,6 +14,7 @@ import {
   formatBrandCategoryNames,
   isBrandActive,
 } from '../utils/brands';
+import { formatNumber } from '../utils/formatters';
 import { CompactSection } from './CompactSection';
 
 interface BrandManagerSectionProps {
@@ -34,6 +35,11 @@ export function BrandManagerSection({
   const [search, setSearch] = useState('');
   const [filterCatId, setFilterCatId] = useState('');
   const [statusFilter, setStatusFilter] = useState<'all' | 'active' | 'inactive'>('all');
+  const [renderLimit, setRenderLimit] = useState(50);
+
+  useEffect(() => {
+    setRenderLimit(50);
+  }, [search, filterCatId, statusFilter]);
 
   // Add brand state
   const [showAddForm, setShowAddForm] = useState(false);
@@ -121,6 +127,11 @@ export function BrandManagerSection({
       return true;
     });
   }, [brands, search, filterCatId, statusFilter, categoryNameMap]);
+
+  const visibleBrands = useMemo(
+    () => filteredBrands.slice(0, renderLimit),
+    [filteredBrands, renderLimit]
+  );
 
   const openEditBrand = (b: Brand) => {
     setEditingBrandId(b.id);
@@ -462,7 +473,7 @@ export function BrandManagerSection({
             No brands match your search or category filter.
           </div>
         ) : (
-          filteredBrands.map((b) => {
+          visibleBrands.map((b) => {
             const active = isBrandActive(b);
             const isEditing = editingBrandId === b.id;
             const linkedProducts = productCountByBrand.get(b.id) || 0;
@@ -663,6 +674,29 @@ export function BrandManagerSection({
           })
         )}
       </div>
+      {filteredBrands.length > visibleBrands.length && (
+        <div className="px-3 py-2 border border-t-0 border-[var(--cm-border)] bg-[var(--cm-bg-subtle)] rounded-b-xl flex flex-wrap items-center justify-between gap-2 text-xs">
+          <span className="text-[var(--cm-text-muted)] font-mono-num">
+            Showing {formatNumber(visibleBrands.length)} of {formatNumber(filteredBrands.length)} brands
+          </span>
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={() => setRenderLimit((n) => n + 50)}
+              className="min-h-[30px] px-2.5 py-1 font-medium text-[var(--cm-text-primary)] cm-surface border hover:bg-[var(--cm-bg-hover)] rounded-lg cursor-pointer"
+            >
+              Show {Math.min(50, filteredBrands.length - visibleBrands.length)} more
+            </button>
+            <button
+              type="button"
+              onClick={() => setRenderLimit(filteredBrands.length)}
+              className="min-h-[30px] px-2.5 py-1 font-medium text-[var(--cm-accent-text)] hover:underline cursor-pointer"
+            >
+              Show all ({formatNumber(filteredBrands.length)})
+            </button>
+          </div>
+        </div>
+      )}
     </CompactSection>
   );
 }

@@ -13,7 +13,7 @@ import {
   Trash2,
   X,
 } from 'lucide-react';
-import { Fragment, useMemo, useRef, useState } from 'react';
+import { Fragment, useEffect, useMemo, useRef, useState } from 'react';
 import { CompactExpandableRow } from '../components/CompactSection';
 import { ProductRelatedSuggestions } from '../components/ProductRelatedSuggestions';
 import { SearchableSelect, type SearchableSelectOption } from '../components/SearchableSelect';
@@ -242,6 +242,11 @@ export function ProductsPage({ onOpenCatalogSettings }: ProductsPageProps = {}) 
   const [filterStatus, setFilterStatus] = useState<'' | 'active' | 'inactive'>('');
   const [showMobileFilters, setShowMobileFilters] = useState(false);
   const [expandedProductId, setExpandedProductId] = useState<string | null>(null);
+  const [catalogRenderLimit, setCatalogRenderLimit] = useState(50);
+
+  useEffect(() => {
+    setCatalogRenderLimit(50);
+  }, [search, filterCat, filterBrand, filterSupplier, filterOrigin, filterStatus]);
 
   const searchableCatalog = useMemo(
     () => mapProductsToSearchable(products, { categories, productTemplates }),
@@ -470,18 +475,31 @@ export function ProductsPage({ onOpenCatalogSettings }: ProductsPageProps = {}) 
     return suggestCategoryAndBrandFromName(trimmed, categories, brands);
   }, [editing, appliedTemplate, form.name, categories, brands]);
 
+  const productsByNormalizedName = useMemo(() => {
+    const map = new Map<string, Product[]>();
+    for (const p of products) {
+      const key = p.name.trim().toLowerCase();
+      if (!key) continue;
+      const list = map.get(key);
+      if (list) list.push(p);
+      else map.set(key, [p]);
+    }
+    return map;
+  }, [products]);
+
   const duplicateProductMatch = useMemo(() => {
     const q = form.name.trim().toLowerCase();
     if (!q) return null;
+    const candidates = productsByNormalizedName.get(q);
+    if (!candidates) return null;
     return (
-      products.find(
+      candidates.find(
         (p) =>
           (!editing || p.id !== editing.id) &&
-          p.name.trim().toLowerCase() === q &&
           (!form.brandId || !p.brandId || p.brandId === form.brandId)
       ) || null
     );
-  }, [products, form.name, form.brandId, editing]);
+  }, [productsByNormalizedName, form.name, form.brandId, editing]);
 
   const todayIso = getKarachiDateIso();
   const alertDays = settings?.expiryAlertDays ?? 30;
@@ -1142,6 +1160,17 @@ export function ProductsPage({ onOpenCatalogSettings }: ProductsPageProps = {}) 
     }
   };
 
+  const productSearchHaystackMap = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const p of products) {
+      map.set(
+        p.id,
+        `${p.name} ${p.categoryName} ${p.brandName} ${p.supplierName} ${p.originType || ''} ${p.bottleSize || ''} ${p.storageLocation || ''}`.toLowerCase()
+      );
+    }
+    return map;
+  }, [products]);
+
   const filteredProducts = useMemo(() => {
     const q = search.trim().toLowerCase();
     return products.filter((p) => {
@@ -1151,13 +1180,15 @@ export function ProductsPage({ onOpenCatalogSettings }: ProductsPageProps = {}) 
       if (filterOrigin && (p.originType || '') !== filterOrigin) return false;
       if (filterStatus === 'active' && p.isActive === false) return false;
       if (filterStatus === 'inactive' && p.isActive !== false) return false;
-      if (q) {
-        const hay = `${p.name} ${p.categoryName} ${p.brandName} ${p.supplierName} ${p.originType || ''} ${p.bottleSize || ''} ${p.storageLocation || ''}`.toLowerCase();
-        if (!hay.includes(q)) return false;
-      }
+      if (q && !(productSearchHaystackMap.get(p.id) || '').includes(q)) return false;
       return true;
     });
-  }, [products, search, filterCat, filterBrand, filterSupplier, filterOrigin, filterStatus]);
+  }, [products, productSearchHaystackMap, search, filterCat, filterBrand, filterSupplier, filterOrigin, filterStatus]);
+
+  const visibleProducts = useMemo(
+    () => filteredProducts.slice(0, catalogRenderLimit),
+    [filteredProducts, catalogRenderLimit]
+  );
 
   return (
     <div className="space-y-4">
@@ -1298,7 +1329,7 @@ export function ProductsPage({ onOpenCatalogSettings }: ProductsPageProps = {}) 
           <>
             {/* Mobile Compact Expandable List */}
             <div className="md:hidden divide-y divide-[var(--cm-border)]">
-              {filteredProducts.map((p) => {
+              {visibleProducts.map((p) => {
                 const st = getProductStockStatus(p, todayIso, alertDays);
                 const bd = formatStockBreakdown(p.currentStock, p);
                 const stockClass = st.isOutOfStock
@@ -1466,7 +1497,7 @@ export function ProductsPage({ onOpenCatalogSettings }: ProductsPageProps = {}) 
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-[var(--cm-border)] text-xs sm:text-sm">
-                  {filteredProducts.map((p) => {
+                  {visibleProducts.map((p) => {
                     const st = getProductStockStatus(p, todayIso, alertDays);
                     const bd = formatStockBreakdown(p.currentStock, p);
                     const stockClass = st.isOutOfStock
@@ -1671,6 +1702,30 @@ export function ProductsPage({ onOpenCatalogSettings }: ProductsPageProps = {}) 
                 </tbody>
               </table>
             </div>
+
+            {filteredProducts.length > visibleProducts.length && (
+              <div className="px-4 py-3 border-t border-[var(--cm-border)] bg-[var(--cm-bg-subtle)] flex flex-wrap items-center justify-between gap-2 text-xs">
+                <span className="text-[var(--cm-text-muted)] font-mono-num">
+                  Showing {formatNumber(visibleProducts.length)} of {formatNumber(filteredProducts.length)} products
+                </span>
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setCatalogRenderLimit((n) => n + 50)}
+                    className="min-h-[34px] px-3 py-1 font-medium text-[var(--cm-text-primary)] cm-surface border hover:bg-[var(--cm-bg-hover)] rounded-lg cursor-pointer"
+                  >
+                    Show {Math.min(50, filteredProducts.length - visibleProducts.length)} more
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setCatalogRenderLimit(filteredProducts.length)}
+                    className="min-h-[34px] px-3 py-1 font-medium text-[var(--cm-accent-text)] hover:underline cursor-pointer"
+                  >
+                    Show all ({formatNumber(filteredProducts.length)})
+                  </button>
+                </div>
+              </div>
+            )}
           </>
         )}
       </section>

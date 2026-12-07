@@ -81,9 +81,14 @@ export function AnalyticsPage() {
   const [staffId, setStaffId] = useState('');
   const [paymentMethod, setPaymentMethod] = useState<'' | PaymentMethod>('');
   const [search, setSearch] = useState('');
+  const [tableRenderLimit, setTableRenderLimit] = useState(50);
   const [insightView, setInsightView] = useState<
     'topQty' | 'topRev' | 'topProfit' | 'highMargin' | 'slow' | 'noSales' | 'declining'
   >('topQty');
+
+  useEffect(() => {
+    setTableRenderLimit(50);
+  }, [fromDate, toDate, productId, categoryId, brandId, supplierId, staffId, paymentMethod, search]);
 
   // Monthly / Yearly Comparison Controls
   const [selectedMonth, setSelectedMonth] = useState(() => getMonthKey(todayIso));
@@ -229,6 +234,11 @@ export function AnalyticsPage() {
       q ? `${r.productName} ${r.categoryName} ${r.brandName}`.toLowerCase().includes(q) : true
     );
   }, [perf.rows, search]);
+
+  const visibleTableRows = useMemo(
+    () => filteredTableRows.slice(0, tableRenderLimit),
+    [filteredTableRows, tableRenderLimit]
+  );
 
   const activeRankingRows = useMemo(() => {
     switch (insightView) {
@@ -1157,7 +1167,7 @@ export function AnalyticsPage() {
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-[var(--cm-border)] text-xs sm:text-sm">
-                      {filteredTableRows.map((r) => (
+                      {visibleTableRows.map((r) => (
                         <tr key={r.productId} className="hover:bg-[var(--cm-bg-hover)]">
                           <td className="py-2 px-3 font-medium text-[var(--cm-text-primary)]">
                             <div>{r.productName}</div>
@@ -1185,7 +1195,7 @@ export function AnalyticsPage() {
                 </div>
 
                 <div className="md:hidden divide-y divide-[var(--cm-border)]">
-                  {filteredTableRows.map((r) => (
+                  {visibleTableRows.map((r) => (
                     <CompactExpandableRow
                       key={r.productId}
                       title={r.productName}
@@ -1211,6 +1221,30 @@ export function AnalyticsPage() {
                     />
                   ))}
                 </div>
+
+                {filteredTableRows.length > visibleTableRows.length && (
+                  <div className="px-4 py-3 border-t border-[var(--cm-border)] bg-[var(--cm-bg-subtle)] flex flex-wrap items-center justify-between gap-2 text-xs">
+                    <span className="text-[var(--cm-text-muted)] font-mono-num">
+                      Showing {formatNumber(visibleTableRows.length)} of {formatNumber(filteredTableRows.length)} products
+                    </span>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => setTableRenderLimit((n) => n + 50)}
+                        className="min-h-[34px] px-3 py-1 font-medium text-[var(--cm-text-primary)] cm-surface border hover:bg-[var(--cm-bg-hover)] rounded-lg cursor-pointer"
+                      >
+                        Show {Math.min(50, filteredTableRows.length - visibleTableRows.length)} more
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setTableRenderLimit(filteredTableRows.length)}
+                        className="min-h-[34px] px-3 py-1 font-medium text-[var(--cm-accent-text)] hover:underline cursor-pointer"
+                      >
+                        Show all ({formatNumber(filteredTableRows.length)})
+                      </button>
+                    </div>
+                  </div>
+                )}
               </>
             )}
           </CompactSection>

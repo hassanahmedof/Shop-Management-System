@@ -126,6 +126,11 @@ export function StaffPortalView({ activeSection, onNavigate }: StaffPortalViewPr
   const [olderSalesCursor, setOlderSalesCursor] = useState<QueryDocumentSnapshot | null>(null);
   const [olderSalesHasMore, setOlderSalesHasMore] = useState<boolean | null>(null);
   const [loadingOlderSales, setLoadingOlderSales] = useState(false);
+  const [salesRenderLimit, setSalesRenderLimit] = useState(50);
+
+  useEffect(() => {
+    setSalesRenderLimit(50);
+  }, [searchTerm, filterFrom, filterTo, filterPayment]);
   const [remoteCompletedSummary, setRemoteCompletedSummary] = useState<{
     totalCount: number | null;
     totalAmount: number | null;
@@ -201,6 +206,11 @@ export function StaffPortalView({ activeSection, onNavigate }: StaffPortalViewPr
   // Stock Search
   const [stockSearch, setStockSearch] = useState('');
   const [expandedStockId, setExpandedStockId] = useState<string | null>(null);
+  const [catalogRenderLimit, setCatalogRenderLimit] = useState(50);
+
+  useEffect(() => {
+    setCatalogRenderLimit(50);
+  }, [stockSearch]);
 
   const catalogMap = useMemo(
     () => new Map(effectiveCatalog.map((c) => [c.productId, c])),
@@ -484,18 +494,32 @@ export function StaffPortalView({ activeSection, onNavigate }: StaffPortalViewPr
     });
   }, [allOwnDisplaySales, searchTerm, filterFrom, filterTo, filterPayment]);
 
+  const visibleOwnSales = useMemo(
+    () => filteredOwnSales.slice(0, salesRenderLimit),
+    [filteredOwnSales, salesRenderLimit]
+  );
+
+  const catalogSearchHaystackMap = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const c of activeCatalog) {
+      map.set(
+        c.productId,
+        `${c.name} ${c.categoryName} ${c.brandName} ${c.storageLocation || ''}`.toLowerCase()
+      );
+    }
+    return map;
+  }, [activeCatalog]);
+
   const filteredCatalog = useMemo(() => {
     const q = stockSearch.trim().toLowerCase();
-    return activeCatalog.filter((c) => {
-      if (!q) return true;
-      return (
-        c.name.toLowerCase().includes(q) ||
-        c.categoryName.toLowerCase().includes(q) ||
-        c.brandName.toLowerCase().includes(q) ||
-        (c.storageLocation || '').toLowerCase().includes(q)
-      );
-    });
-  }, [activeCatalog, stockSearch]);
+    if (!q) return activeCatalog;
+    return activeCatalog.filter((c) => (catalogSearchHaystackMap.get(c.productId) || '').includes(q));
+  }, [activeCatalog, catalogSearchHaystackMap, stockSearch]);
+
+  const visibleCatalog = useMemo(
+    () => filteredCatalog.slice(0, catalogRenderLimit),
+    [filteredCatalog, catalogRenderLimit]
+  );
 
   const triggerAddedConfirmation = (
     rowKey: string,
@@ -1350,7 +1374,7 @@ export function StaffPortalView({ activeSection, onNavigate }: StaffPortalViewPr
             <>
               {/* Mobile Compact Expandable List */}
               <div className="md:hidden divide-y divide-[var(--cm-border)]">
-                {filteredOwnSales.map((sale) => {
+                {visibleOwnSales.map((sale) => {
                   const isCancelled = sale.status === 'cancelled';
                   const isOffline = Boolean(sale.isOfflinePending);
                   return (
@@ -1472,7 +1496,7 @@ export function StaffPortalView({ activeSection, onNavigate }: StaffPortalViewPr
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-[var(--cm-border)] text-xs sm:text-sm">
-                    {filteredOwnSales.map((sale) => {
+                    {visibleOwnSales.map((sale) => {
                       const summaryText = sale.items
                         .map(
                           (i) =>
@@ -1567,22 +1591,45 @@ export function StaffPortalView({ activeSection, onNavigate }: StaffPortalViewPr
                 </table>
               </div>
 
-              {canLoadMoreStaffSales && (
+              {(filteredOwnSales.length > visibleOwnSales.length || canLoadMoreStaffSales) && (
                 <div className="px-4 py-3 border-t border-[var(--cm-border)] bg-[var(--cm-bg-subtle)] flex flex-wrap items-center justify-between gap-2 text-xs">
                   <span className="text-[var(--cm-text-muted)] font-mono-num">
-                    Showing {formatNumber(allOwnDisplaySales.length)} loaded bills
+                    Showing {formatNumber(visibleOwnSales.length)} of {formatNumber(filteredOwnSales.length)} matching bills (
+                    {formatNumber(allOwnDisplaySales.length)} loaded
                     {remoteCompletedSummary.totalCount !== null
                       ? ` · ${formatNumber(ownStats.allCount)} completed total`
-                      : ''}
+                      : ''})
                   </span>
-                  <button
-                    type="button"
-                    disabled={loadingOlderSales}
-                    onClick={() => void handleLoadOlderStaffSales()}
-                    className="min-h-[34px] px-3 py-1 font-semibold text-[var(--cm-accent-text)] cm-surface border border-[var(--cm-border)] hover:bg-[var(--cm-bg-hover)] disabled:opacity-50 rounded-lg cursor-pointer"
-                  >
-                    {loadingOlderSales ? 'Loading...' : 'Load Older Bills'}
-                  </button>
+                  <div className="flex flex-wrap items-center gap-2">
+                    {filteredOwnSales.length > visibleOwnSales.length && (
+                      <>
+                        <button
+                          type="button"
+                          onClick={() => setSalesRenderLimit((n) => n + 50)}
+                          className="min-h-[34px] px-3 py-1 font-medium text-[var(--cm-text-primary)] cm-surface border hover:bg-[var(--cm-bg-hover)] rounded-lg cursor-pointer"
+                        >
+                          Show {Math.min(50, filteredOwnSales.length - visibleOwnSales.length)} more
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setSalesRenderLimit(filteredOwnSales.length)}
+                          className="min-h-[34px] px-3 py-1 font-medium text-[var(--cm-accent-text)] hover:underline cursor-pointer"
+                        >
+                          Show all ({formatNumber(filteredOwnSales.length)})
+                        </button>
+                      </>
+                    )}
+                    {canLoadMoreStaffSales && (
+                      <button
+                        type="button"
+                        disabled={loadingOlderSales}
+                        onClick={() => void handleLoadOlderStaffSales()}
+                        className="min-h-[34px] px-3 py-1 font-semibold text-[var(--cm-accent-text)] cm-surface border border-[var(--cm-border)] hover:bg-[var(--cm-bg-hover)] disabled:opacity-50 rounded-lg cursor-pointer"
+                      >
+                        {loadingOlderSales ? 'Loading...' : 'Load Older Bills'}
+                      </button>
+                    )}
+                  </div>
                 </div>
               )}
             </>
@@ -1651,7 +1698,7 @@ export function StaffPortalView({ activeSection, onNavigate }: StaffPortalViewPr
           <>
             {/* Mobile Compact List */}
             <div className="md:hidden divide-y divide-[var(--cm-border)]">
-              {filteredCatalog.map((item) => {
+              {visibleCatalog.map((item) => {
                 const breakdown = formatStockBreakdown(item.currentStock, item);
                 const defSale = getDefaultSaleUnit(item);
                 const units = getAllowedSaleUnits(item);
@@ -1752,7 +1799,7 @@ export function StaffPortalView({ activeSection, onNavigate }: StaffPortalViewPr
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-[var(--cm-border)] text-xs sm:text-sm">
-                  {filteredCatalog.map((item) => {
+                  {visibleCatalog.map((item) => {
                     const breakdown = formatStockBreakdown(item.currentStock, item);
                     const units = getAllowedSaleUnits(item);
                     const isStockExpanded = expandedStockId === item.productId;
@@ -1829,6 +1876,30 @@ export function StaffPortalView({ activeSection, onNavigate }: StaffPortalViewPr
                 </tbody>
               </table>
             </div>
+
+            {filteredCatalog.length > visibleCatalog.length && (
+              <div className="px-4 py-3 border-t border-[var(--cm-border)] bg-[var(--cm-bg-subtle)] flex flex-wrap items-center justify-between gap-2 text-xs">
+                <span className="text-[var(--cm-text-muted)] font-mono-num">
+                  Showing {formatNumber(visibleCatalog.length)} of {formatNumber(filteredCatalog.length)} products
+                </span>
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setCatalogRenderLimit((n) => n + 50)}
+                    className="min-h-[34px] px-3 py-1 font-medium text-[var(--cm-text-primary)] cm-surface border hover:bg-[var(--cm-bg-hover)] rounded-lg cursor-pointer"
+                  >
+                    Show {Math.min(50, filteredCatalog.length - visibleCatalog.length)} more
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setCatalogRenderLimit(filteredCatalog.length)}
+                    className="min-h-[34px] px-3 py-1 font-medium text-[var(--cm-accent-text)] hover:underline cursor-pointer"
+                  >
+                    Show all ({formatNumber(filteredCatalog.length)})
+                  </button>
+                </div>
+              </div>
+            )}
           </>
         )}
       </section>

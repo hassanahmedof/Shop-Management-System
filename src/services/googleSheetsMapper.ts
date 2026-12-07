@@ -914,3 +914,76 @@ export function buildSheetSyncPayload(
 
   return payload;
 }
+
+export function countSheetSyncRecords(
+  data: ShopSnapshotData,
+  targetTabs?: SheetTabName[]
+): number {
+  const tabSet = targetTabs ? new Set<SheetTabName>(targetTabs) : null;
+  const include = (tab: SheetTabName) => !tabSet || tabSet.has(tab);
+
+  let total = 0;
+  if (include('Products')) total += data.products.length;
+  if (include('Sales')) total += data.sales.length;
+  if (include('Sales Details')) total += data.saleItems.length;
+  if (include('Purchases')) total += data.purchases.length;
+  if (include('Purchase Details')) total += data.purchaseItems.length;
+  if (include('Expenses')) total += data.expenses.length;
+  if (include('Inventory')) total += data.products.length;
+  if (include('Stock Movements')) total += data.stockMovements.length;
+  if (include('Stock Adjustments')) total += data.stockAdjustments.length;
+  if (include('Suppliers')) total += data.suppliers.length;
+  if (include('Categories & Brands')) total += data.categories.length + data.brands.length;
+
+  const needDaily = include('Daily Summary');
+  const needMonthly = include('Monthly Summary');
+  const needStaff = include('Staff Performance');
+  if (!needDaily && !needMonthly && !needStaff) {
+    return total;
+  }
+
+  const dailyDates = needDaily ? new Set<string>() : null;
+  const monthlyKeys = needMonthly ? new Set<string>() : null;
+  const staffKeys = needStaff ? new Set<string>() : null;
+  let hasActiveDaily = false;
+
+  for (let i = 0; i < data.sales.length; i += 1) {
+    const s = data.sales[i];
+    if (s.status === 'cancelled') continue;
+    hasActiveDaily = true;
+    if (dailyDates) dailyDates.add(s.saleDate);
+    if (monthlyKeys) monthlyKeys.add(getMonthKey(s.saleDate));
+    if (staffKeys) staffKeys.add(`${s.saleDate}__${getSaleSellerKey(s)}`);
+  }
+
+  if (dailyDates || monthlyKeys) {
+    for (let i = 0; i < data.purchases.length; i += 1) {
+      const p = data.purchases[i];
+      if (p.status === 'cancelled') continue;
+      hasActiveDaily = true;
+      if (dailyDates) dailyDates.add(p.purchaseDate);
+      if (monthlyKeys) monthlyKeys.add(getMonthKey(p.purchaseDate));
+    }
+    for (let i = 0; i < data.expenses.length; i += 1) {
+      const e = data.expenses[i];
+      hasActiveDaily = true;
+      if (dailyDates) dailyDates.add(e.expenseDate);
+      if (monthlyKeys) monthlyKeys.add(getMonthKey(e.expenseDate));
+    }
+  }
+
+  if (dailyDates) {
+    if (hasActiveDaily || data.products.length > 0) {
+      dailyDates.add(getKarachiDateIso());
+    }
+    total += dailyDates.size;
+  }
+  if (monthlyKeys) {
+    total += monthlyKeys.size > 0 ? monthlyKeys.size : 1;
+  }
+  if (staffKeys) {
+    total += staffKeys.size;
+  }
+
+  return total;
+}

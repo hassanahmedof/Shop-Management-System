@@ -109,6 +109,11 @@ export function WebsiteOrdersView({
   const [statusFilter, setStatusFilter] = useState<StatusFilter>('All');
   const [searchTerm, setSearchTerm] = useState('');
   const [expandedOrderId, setExpandedOrderId] = useState<string | null>(null);
+  const [orderRenderLimit, setOrderRenderLimit] = useState(50);
+
+  useEffect(() => {
+    setOrderRenderLimit(50);
+  }, [statusFilter, searchTerm]);
   const [onDemandItemsByOrderId, setOnDemandItemsByOrderId] = useState<
     Record<string, WebsiteOrderItem[]>
   >({});
@@ -324,6 +329,11 @@ export function WebsiteOrdersView({
       );
     });
   }, [mergedOrders, statusFilter, searchTerm]);
+
+  const visibleOrders = useMemo(
+    () => filteredOrders.slice(0, orderRenderLimit),
+    [filteredOrders, orderRenderLimit]
+  );
 
   const getOrderStockIssues = (order: WebsiteOrder): string[] => {
     if (readOnlyFinancialConfirmation) return [];
@@ -729,7 +739,7 @@ export function WebsiteOrdersView({
           </div>
         ) : (
           <div className="divide-y divide-[var(--cm-border)]">
-            {filteredOrders.map((order) => {
+            {visibleOrders.map((order) => {
               const isExpanded =
                 expandedOrderId === order.id || order.status === 'Pending Confirmation';
               const isBusy = busyOrderId === order.id;
@@ -1105,8 +1115,10 @@ export function WebsiteOrdersView({
           </div>
         )}
 
-        {((statusFilter === 'All' && !historicalLoadedOnce &&
-          ((historicalCounts.deliveredCount ?? 0) > 0 || (historicalCounts.cancelledCount ?? 0) > 0)) ||
+        {(filteredOrders.length > visibleOrders.length ||
+          (statusFilter === 'All' &&
+            !historicalLoadedOnce &&
+            ((historicalCounts.deliveredCount ?? 0) > 0 || (historicalCounts.cancelledCount ?? 0) > 0)) ||
           (historicalLoadedOnce &&
             historicalHasMore &&
             (statusFilter === 'All' ||
@@ -1114,22 +1126,53 @@ export function WebsiteOrdersView({
               statusFilter === 'Cancelled/Rejected'))) && (
           <div className="px-4 py-3 border-t border-[var(--cm-border)] bg-[var(--cm-bg-subtle)] flex flex-wrap items-center justify-between gap-2 text-xs">
             <span className="text-[var(--cm-text-muted)] font-mono-num">
-              {historicalLoadedOnce
-                ? `Loaded ${formatNumber(historicalOrders.length)} historical orders`
-                : 'Active orders shown live · Completed & cancelled history available on demand'}
-            </span>
-            <button
-              type="button"
-              disabled={loadingHistory}
-              onClick={() => void loadHistoricalOrdersPage(!historicalLoadedOnce)}
-              className="min-h-[34px] px-3 py-1 font-semibold text-[var(--cm-accent-text)] cm-surface border border-[var(--cm-border)] hover:bg-[var(--cm-bg-hover)] disabled:opacity-50 rounded-lg cursor-pointer"
-            >
-              {loadingHistory
-                ? 'Loading...'
+              {filteredOrders.length > visibleOrders.length
+                ? `Showing ${formatNumber(visibleOrders.length)} of ${formatNumber(filteredOrders.length)} orders`
                 : historicalLoadedOnce
-                  ? 'Load Older Orders'
-                  : 'Load Completed & Cancelled Orders'}
-            </button>
+                  ? `Loaded ${formatNumber(historicalOrders.length)} historical orders`
+                  : 'Active orders shown live · Completed & cancelled history available on demand'}
+            </span>
+            <div className="flex flex-wrap items-center gap-2">
+              {filteredOrders.length > visibleOrders.length && (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => setOrderRenderLimit((n) => n + 50)}
+                    className="min-h-[34px] px-3 py-1 font-medium text-[var(--cm-text-primary)] cm-surface border hover:bg-[var(--cm-bg-hover)] rounded-lg cursor-pointer"
+                  >
+                    Show {Math.min(50, filteredOrders.length - visibleOrders.length)} more
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setOrderRenderLimit(filteredOrders.length)}
+                    className="min-h-[34px] px-3 py-1 font-medium text-[var(--cm-accent-text)] hover:underline cursor-pointer"
+                  >
+                    Show all ({formatNumber(filteredOrders.length)})
+                  </button>
+                </>
+              )}
+              {((statusFilter === 'All' &&
+                !historicalLoadedOnce &&
+                ((historicalCounts.deliveredCount ?? 0) > 0 || (historicalCounts.cancelledCount ?? 0) > 0)) ||
+                (historicalLoadedOnce &&
+                  historicalHasMore &&
+                  (statusFilter === 'All' ||
+                    statusFilter === 'Delivered' ||
+                    statusFilter === 'Cancelled/Rejected'))) && (
+                <button
+                  type="button"
+                  disabled={loadingHistory}
+                  onClick={() => void loadHistoricalOrdersPage(!historicalLoadedOnce)}
+                  className="min-h-[34px] px-3 py-1 font-semibold text-[var(--cm-accent-text)] cm-surface border border-[var(--cm-border)] hover:bg-[var(--cm-bg-hover)] disabled:opacity-50 rounded-lg cursor-pointer"
+                >
+                  {loadingHistory
+                    ? 'Loading...'
+                    : historicalLoadedOnce
+                      ? 'Load Older Orders'
+                      : 'Load Completed & Cancelled Orders'}
+                </button>
+              )}
+            </div>
           </div>
         )}
       </section>

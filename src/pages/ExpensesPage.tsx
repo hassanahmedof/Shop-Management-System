@@ -29,6 +29,7 @@ import type { Expense, PaymentMethod } from '../types/shop';
 import {
   formatDateDDMMYYYY,
   formatMonthLabel,
+  formatNumber,
   formatPKR,
   getKarachiDateIso,
   getMonthKey,
@@ -79,6 +80,11 @@ export function ExpensesPage() {
   const [expandedExpenseId, setExpandedExpenseId] = useState<string | null>(null);
   const [deletingExpenseId, setDeletingExpenseId] = useState<string | null>(null);
   const deletingExpenseIdRef = useRef<string | null>(null);
+  const [renderLimit, setRenderLimit] = useState(50);
+
+  useEffect(() => {
+    setRenderLimit(50);
+  }, [search, filterCatId]);
 
   // Edit Modal
   const [editing, setEditing] = useState<Expense | null>(null);
@@ -364,6 +370,11 @@ export function ExpensesPage() {
       return true;
     });
   }, [expenses, search, filterCatId]);
+
+  const visibleExpenses = useMemo(
+    () => filteredExpenses.slice(0, renderLimit),
+    [filteredExpenses, renderLimit]
+  );
 
   const tooltipContentStyle = {
     backgroundColor: 'var(--cm-chart-tooltip-bg)',
@@ -652,7 +663,7 @@ export function ExpensesPage() {
           <>
             {/* Mobile Compact Expandable List */}
             <div className="md:hidden divide-y divide-[var(--cm-border)]">
-              {filteredExpenses.map((exp) => (
+              {visibleExpenses.map((exp) => (
                 <CompactExpandableRow
                   key={exp.id}
                   title={exp.title}
@@ -707,7 +718,7 @@ export function ExpensesPage() {
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-[var(--cm-border)] text-xs sm:text-sm">
-                  {filteredExpenses.map((exp) => (
+                  {visibleExpenses.map((exp) => (
                     <tr key={exp.id} className="hover:bg-[var(--cm-bg-hover)]">
                       <td className="py-2 px-3 font-mono-num whitespace-nowrap text-xs text-[var(--cm-text-secondary)]">
                         {formatDateDDMMYYYY(exp.expenseDate)}
@@ -748,19 +759,42 @@ export function ExpensesPage() {
                 </tbody>
               </table>
             </div>
-            {hasOlderExpenses && (
-              <div className="px-4 py-3 border-t border-[var(--cm-border)] bg-[var(--cm-bg-subtle)] flex items-center justify-between gap-2 text-xs">
-                <span className="text-[var(--cm-text-muted)]">
-                  Loaded {expenses.length} expenses
+            {(filteredExpenses.length > visibleExpenses.length || hasOlderExpenses) && (
+              <div className="px-4 py-3 border-t border-[var(--cm-border)] bg-[var(--cm-bg-subtle)] flex flex-wrap items-center justify-between gap-2 text-xs">
+                <span className="text-[var(--cm-text-muted)] font-mono-num">
+                  Showing {formatNumber(visibleExpenses.length)} of {formatNumber(filteredExpenses.length)} expenses (
+                  {formatNumber(expenses.length)} loaded)
                 </span>
-                <button
-                  type="button"
-                  disabled={loadingOlderExpenses}
-                  onClick={() => void loadOlderExpenses()}
-                  className="min-h-[36px] px-3.5 py-1.5 font-medium text-[var(--cm-text-primary)] cm-surface border hover:bg-[var(--cm-bg-hover)] rounded-lg disabled:opacity-50 cursor-pointer"
-                >
-                  {loadingOlderExpenses ? 'Loading older expenses…' : 'Load Older Expenses'}
-                </button>
+                <div className="flex flex-wrap items-center gap-2">
+                  {filteredExpenses.length > visibleExpenses.length && (
+                    <>
+                      <button
+                        type="button"
+                        onClick={() => setRenderLimit((n) => n + 50)}
+                        className="min-h-[34px] px-3 py-1 font-medium text-[var(--cm-text-primary)] cm-surface border hover:bg-[var(--cm-bg-hover)] rounded-lg cursor-pointer"
+                      >
+                        Show {Math.min(50, filteredExpenses.length - visibleExpenses.length)} more
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setRenderLimit(filteredExpenses.length)}
+                        className="min-h-[34px] px-3 py-1 font-medium text-[var(--cm-accent-text)] hover:underline cursor-pointer"
+                      >
+                        Show all ({formatNumber(filteredExpenses.length)})
+                      </button>
+                    </>
+                  )}
+                  {hasOlderExpenses && (
+                    <button
+                      type="button"
+                      disabled={loadingOlderExpenses}
+                      onClick={() => void loadOlderExpenses()}
+                      className="min-h-[36px] px-3.5 py-1.5 font-medium text-[var(--cm-text-primary)] cm-surface border hover:bg-[var(--cm-bg-hover)] rounded-lg disabled:opacity-50 cursor-pointer"
+                    >
+                      {loadingOlderExpenses ? 'Loading older expenses…' : 'Load Older Expenses'}
+                    </button>
+                  )}
+                </div>
               </div>
             )}
           </>

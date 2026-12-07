@@ -1,4 +1,14 @@
-import { collection, getDocs, limit, query, where } from 'firebase/firestore';
+import {
+  collection,
+  getDocs,
+  limit,
+  orderBy,
+  query,
+  startAfter,
+  where,
+  type DocumentData,
+  type QueryDocumentSnapshot,
+} from 'firebase/firestore';
 import { db } from '../lib/firebase';
 import type {
   Category,
@@ -59,6 +69,54 @@ export interface HighlightSegment {
 }
 
 const WORD_SPLIT_REGEX = /[\s\-_/]+/;
+const PRODUCT_NAME_COLLATOR = new Intl.Collator();
+
+interface CachedProductQueryEntry {
+  normalizedQuery: string;
+  candidateIndices: number[];
+  results: ProductSearchResult[];
+}
+
+interface CompiledCatalogIndex {
+  activeItems: SearchableProductItem[];
+  activeIndices: ProductSearchIndex[];
+  recentQueries: CachedProductQueryEntry[];
+}
+
+const compiledCatalogCache = new WeakMap<SearchableProductItem[], CompiledCatalogIndex>();
+
+function getCompiledCatalog(items: SearchableProductItem[]): CompiledCatalogIndex {
+  const existing = compiledCatalogCache.get(items);
+  if (existing) return existing;
+
+  const activeItems: SearchableProductItem[] = [];
+  const activeIndices: ProductSearchIndex[] = [];
+
+  for (let i = 0; i < items.length; i += 1) {
+    const item = items[i];
+    if (item.isActive === false) continue;
+    activeItems.push(item);
+    activeIndices.push(
+      item._searchIdx ||
+        buildProductSearchIndex({
+          name: item.name,
+          brandName: item.brandName,
+          categoryName: item.categoryName,
+          originType: item.originType,
+          bottleSize: item.bottleSize,
+          storageLocation: item.storageLocation,
+        })
+    );
+  }
+
+  const compiled: CompiledCatalogIndex = {
+    activeItems,
+    activeIndices,
+    recentQueries: [],
+  };
+  compiledCatalogCache.set(items, compiled);
+  return compiled;
+}
 
 function buildProductSearchIndex(fields: {
   name: string;
@@ -213,9 +271,88 @@ export function normalizeSearchTokens(rawQuery: string): string[] {
   return normalized.split(' ').filter(Boolean);
 }
 
+export interface PaginatedProductsPage {
+  items: SearchableProductItem[];
+  lastDoc: QueryDocumentSnapshot<DocumentData> | null;
+  hasMore: boolean;
+}
+
+/**
+ * Cursor-paginated (`startAfter`) Firestore product query using existing
+ * composite indexes (`products`: [ownerUid, name], `staffCatalog`: [allowedStaffUids, isActive, name]).
+ */
+export async function queryProductsPageFromDatabase(params: {
+  shopId: string;
+  role: 'owner' | 'sales_staff';
+  authUid?: string;
+  pageSize?: number;
+  afterDoc?: QueryDocumentSnapshot<DocumentData> | null;
+  includeInactive?: boolean;
+}): Promise<PaginatedProductsPage> {
+  const pageSize = Math.min(Math.max(params.pageSize ?? 200, 1), 1000);
+  if (params.role === 'owner') {
+    const q = params.afterDoc
+      ? query(
+          collection(db, 'shops', params.shopId, 'products'),
+          where('ownerUid', '==', params.shopId),
+          orderBy('name', 'asc'),
+          startAfter(params.afterDoc),
+          limit(pageSize + 1)
+        )
+      : query(
+          collection(db, 'shops', params.shopId, 'products'),
+          where('ownerUid', '==', params.shopId),
+          orderBy('name', 'asc'),
+          limit(pageSize + 1)
+        );
+    const snap = await getDocs(q);
+    const hasMore = snap.docs.length > pageSize;
+    const docsSlice = hasMore ? snap.docs.slice(0, pageSize) : snap.docs;
+    const mapped = mapProductsToSearchable(
+      docsSlice.map((d) => ({ id: d.id, ...(d.data() as Omit<Product, 'id'>) }))
+    );
+    return {
+      items: params.includeInactive ? mapped : mapped.filter((item) => item.isActive !== false),
+      lastDoc: docsSlice.length > 0 ? docsSlice[docsSlice.length - 1] : null,
+      hasMore,
+    };
+  }
+
+  if (!params.authUid) {
+    return { items: [], lastDoc: null, hasMore: false };
+  }
+  const q = params.afterDoc
+    ? query(
+        collection(db, 'shops', params.shopId, 'staffCatalog'),
+        where('allowedStaffUids', 'array-contains', params.authUid),
+        where('isActive', '==', true),
+        orderBy('name', 'asc'),
+        startAfter(params.afterDoc),
+        limit(pageSize + 1)
+      )
+    : query(
+        collection(db, 'shops', params.shopId, 'staffCatalog'),
+        where('allowedStaffUids', 'array-contains', params.authUid),
+        where('isActive', '==', true),
+        orderBy('name', 'asc'),
+        limit(pageSize + 1)
+      );
+  const snap = await getDocs(q);
+  const hasMore = snap.docs.length > pageSize;
+  const docsSlice = hasMore ? snap.docs.slice(0, pageSize) : snap.docs;
+  const mapped = mapStaffCatalogToSearchable(
+    docsSlice.map((d) => ({ id: d.id, ...(d.data() as Omit<StaffCatalogItem, 'id'>) }))
+  );
+  return {
+    items: params.includeInactive ? mapped : mapped.filter((item) => item.isActive !== false),
+    lastDoc: docsSlice.length > 0 ? docsSlice[docsSlice.length - 1] : null,
+    hasMore,
+  };
+}
+
 /**
  * Direct Firestore query helper for large catalogs when caller needs a fresh
- * paginated slice from the database without composite index dependencies.
+ * bounded slice from the database without composite index dependencies.
  */
 export async function queryProductsFromDatabase(params: {
   shopId: string;
@@ -262,36 +399,57 @@ export function searchProductsCatalog(
 
   const stopTimer = startPerfTimer();
   const normalizedQuery = tokens.join(' ');
+  const compiled = getCompiledCatalog(items);
+  const { activeItems, activeIndices, recentQueries } = compiled;
+
+  // Reuse cached exact result or narrow scan set when extending a recent query prefix
+  let narrowSource: number[] | null = null;
+  let bestPrefixLen = 0;
+  for (let q = 0; q < recentQueries.length; q += 1) {
+    const cached = recentQueries[q];
+    if (cached.normalizedQuery === normalizedQuery) {
+      if (items.length >= 25) {
+        recordPerfMetric('catalog_search', 'search_products', stopTimer(), {
+          catalogSize: items.length,
+          matchCount: cached.results.length,
+        });
+      }
+      return cached.results;
+    }
+    if (
+      normalizedQuery.startsWith(cached.normalizedQuery) &&
+      cached.normalizedQuery.length > bestPrefixLen
+    ) {
+      bestPrefixLen = cached.normalizedQuery.length;
+      narrowSource = cached.candidateIndices;
+    }
+  }
+
   const results: ProductSearchResult[] = [];
+  const matchedIndices: number[] = [];
   const tokenCount = tokens.length;
+  const loopLen = narrowSource ? narrowSource.length : activeItems.length;
 
-  for (let i = 0; i < items.length; i += 1) {
-    const item = items[i];
-    if (item.isActive === false) continue;
-
-    const idx =
-      item._searchIdx ||
-      buildProductSearchIndex({
-        name: item.name,
-        brandName: item.brandName,
-        categoryName: item.categoryName,
-        originType: item.originType,
-        bottleSize: item.bottleSize,
-        storageLocation: item.storageLocation,
-      });
-
-    const { nameLower, brandLower, categoryLower, combined, nameWords } = idx;
+  for (let pos = 0; pos < loopLen; pos += 1) {
+    const idxPos = narrowSource ? narrowSource[pos] : pos;
+    const idx = activeIndices[idxPos];
+    const combined = idx.combined;
 
     let allMatched = true;
+    for (let t = 0; t < tokenCount; t += 1) {
+      if (!combined.includes(tokens[t])) {
+        allMatched = false;
+        break;
+      }
+    }
+    if (!allMatched) continue;
+
+    const item = activeItems[idxPos];
+    const { nameLower, brandLower, categoryLower, nameWords } = idx;
     let score = 0;
 
     for (let t = 0; t < tokenCount; t += 1) {
       const token = tokens[t];
-      if (!combined.includes(token)) {
-        allMatched = false;
-        break;
-      }
-
       if (nameLower === token) {
         score += 80;
       } else if (nameLower.startsWith(token)) {
@@ -316,8 +474,6 @@ export function searchProductsCatalog(
       }
     }
 
-    if (!allMatched) continue;
-
     if (nameLower === normalizedQuery) score += 120;
     else if (nameLower.startsWith(normalizedQuery)) score += 70;
     else if (nameLower.includes(normalizedQuery)) score += 35;
@@ -325,6 +481,7 @@ export function searchProductsCatalog(
     // Slightly favor in-stock products at equal relevance so sellable items rank first
     if (item.currentStock > 0) score += 5;
 
+    matchedIndices.push(idxPos);
     results.push({ item, score });
   }
 
@@ -333,7 +490,17 @@ export function searchProductsCatalog(
     if ((b.item.currentStock > 0) !== (a.item.currentStock > 0)) {
       return b.item.currentStock > 0 ? 1 : -1;
     }
-    return a.item.name.localeCompare(b.item.name);
+    if (a.item.name === b.item.name) return 0;
+    return PRODUCT_NAME_COLLATOR.compare(a.item.name, b.item.name);
+  });
+
+  if (recentQueries.length >= 6) {
+    recentQueries.shift();
+  }
+  recentQueries.push({
+    normalizedQuery,
+    candidateIndices: matchedIndices,
+    results,
   });
 
   if (items.length >= 25) {

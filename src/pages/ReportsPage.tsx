@@ -18,6 +18,7 @@ import {
   addDaysToIso,
   formatDateDDMMYYYY,
   formatMonthLabel,
+  formatNumber,
   getKarachiDateIso,
   roundMoney,
 } from '../utils/formatters';
@@ -88,6 +89,21 @@ export function ReportsPage() {
   const [showFilters, setShowFilters] = useState(false);
   const [showQuickCards, setShowQuickCards] = useState(false);
   const [expandedRowIdx, setExpandedRowIdx] = useState<number | null>(null);
+  const [previewRenderLimit, setPreviewRenderLimit] = useState(50);
+
+  useEffect(() => {
+    setPreviewRenderLimit(50);
+  }, [
+    reportType,
+    fromDate,
+    toDate,
+    filterProductId,
+    filterCategoryId,
+    filterBrandId,
+    filterSupplierId,
+    filterStaffId,
+    filterPaymentMethod,
+  ]);
 
   const reportTypeOptions = useMemo<SearchableSelectOption[]>(
     () =>
@@ -827,7 +843,7 @@ export function ReportsPage() {
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-[var(--cm-border)] text-xs sm:text-sm">
-                  {report.rows.map((row, idx) => (
+                  {report.rows.slice(0, previewRenderLimit).map((row, idx) => (
                     <tr key={idx} className="hover:bg-[var(--cm-bg-hover)]">
                       {row.map((cell, cIdx) => (
                         <td key={cIdx} className="py-2 px-3 font-mono-num text-[var(--cm-text-secondary)] whitespace-nowrap">
@@ -841,7 +857,7 @@ export function ReportsPage() {
             </div>
 
             <div className="md:hidden divide-y divide-[var(--cm-border)]">
-              {report.rows.map((row, idx) => {
+              {report.rows.slice(0, previewRenderLimit).map((row, idx) => {
                 const primaryLabel = row[0] ?? `Row ${idx + 1}`;
                 const secondaryLabel = row.length > 2 ? `${report.columns[1]}: ${row[1]}` : undefined;
                 const rightValue = row[row.length - 1] ?? '';
@@ -872,6 +888,30 @@ export function ReportsPage() {
                 );
               })}
             </div>
+
+            {report.rows.length > previewRenderLimit && (
+              <div className="px-4 py-3 border-t border-[var(--cm-border)] bg-[var(--cm-bg-subtle)] flex flex-wrap items-center justify-between gap-2 text-xs">
+                <span className="text-[var(--cm-text-muted)] font-mono-num">
+                  Showing {formatNumber(Math.min(previewRenderLimit, report.rows.length))} of {formatNumber(report.rows.length)} preview rows (PDF &amp; Excel exports include all rows)
+                </span>
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setPreviewRenderLimit((n) => n + 50)}
+                    className="min-h-[34px] px-3 py-1 font-medium text-[var(--cm-text-primary)] cm-surface border hover:bg-[var(--cm-bg-hover)] rounded-lg cursor-pointer"
+                  >
+                    Show {Math.min(50, report.rows.length - previewRenderLimit)} more
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setPreviewRenderLimit(report.rows.length)}
+                    className="min-h-[34px] px-3 py-1 font-medium text-[var(--cm-accent-text)] hover:underline cursor-pointer"
+                  >
+                    Show all ({formatNumber(report.rows.length)})
+                  </button>
+                </div>
+              </div>
+            )}
           </>
         )}
       </CompactSection>

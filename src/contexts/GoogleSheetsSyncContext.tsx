@@ -36,6 +36,7 @@ import {
   buildDeltaMonthlySummaryRows,
   buildDeltaStaffPerformanceRows,
   buildSheetSyncPayload,
+  countSheetSyncRecords,
   getNextMonthKey,
   mapCategoriesAndBrandsRows,
   mapExpensesRows,
@@ -1024,10 +1025,8 @@ export function GoogleSheetsSyncProvider({
     }
   };
 
-  const countRecordsForTabs = (tabs: SheetTabName[], data: ShopSnapshotData): number => {
-    const payload = buildSheetSyncPayload(data, tabs);
-    return Object.values(payload).reduce((sum, rows) => sum + (rows?.length ?? 0), 0);
-  };
+  const countRecordsForTabs = (tabs: SheetTabName[], data: ShopSnapshotData): number =>
+    countSheetSyncRecords(data, tabs);
 
   const persistPendingJob = useCallback(
     async (

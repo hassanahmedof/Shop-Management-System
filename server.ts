@@ -594,6 +594,22 @@ async function getPrimaryOwnerUidCached(): Promise<string | null> {
   return ownerSetup && ownerSetup.ownerUid ? String(ownerSetup.ownerUid) : null;
 }
 
+const OWNER_AUTH_CACHE_TTL_MS = 10_000;
+const OWNER_AUTH_CACHE_MAX_ENTRIES = 200;
+const verifiedOwnerAuthCache = new Map<
+  string,
+  { shopId: string; isPrimaryOwner: boolean; expiresAt: number }
+>();
+
+function invalidateOwnerAuthCache(uid?: string): void {
+  if (!uid) {
+    verifiedOwnerAuthCache.clear();
+    return;
+  }
+  verifiedOwnerAuthCache.delete(`${uid}:existing`);
+  verifiedOwnerAuthCache.delete(`${uid}:any`);
+}
+
 async function authorizeOwnerUser(
   user: VerifiedFirebaseUser,
   token: string,
@@ -619,6 +635,36 @@ async function authorizeOwnerUser(
       error: 'Sales Staff accounts are not authorized to access the Owner/Admin portal.',
     };
   }
+
+  const canUseOwnerCache = getDoc === firestoreGetDoc && options?.mode !== 'setup';
+  const ownerCacheKey = `${user.uid}:${options?.requireExistingAdminOrSetup ? 'existing' : 'any'}`;
+  if (canUseOwnerCache) {
+    const cachedAuth = verifiedOwnerAuthCache.get(ownerCacheKey);
+    if (cachedAuth && cachedAuth.expiresAt > Date.now()) {
+      return {
+        ok: true,
+        shopId: cachedAuth.shopId,
+        isPrimaryOwner: cachedAuth.isPrimaryOwner,
+      };
+    }
+    if (cachedAuth) {
+      verifiedOwnerAuthCache.delete(ownerCacheKey);
+    }
+  }
+
+  const cacheOwnerAuthSuccess = (result: { ok: true; shopId: string; isPrimaryOwner: boolean }) => {
+    if (!canUseOwnerCache) return result;
+    if (verifiedOwnerAuthCache.size >= OWNER_AUTH_CACHE_MAX_ENTRIES) {
+      const oldestKey = verifiedOwnerAuthCache.keys().next().value;
+      if (oldestKey) verifiedOwnerAuthCache.delete(oldestKey);
+    }
+    verifiedOwnerAuthCache.set(ownerCacheKey, {
+      shopId: result.shopId,
+      isPrimaryOwner: result.isPrimaryOwner,
+      expiresAt: Date.now() + OWNER_AUTH_CACHE_TTL_MS,
+    });
+    return result;
+  };
 
   const staffMap = await getDoc(`staffAuthMap/${user.uid}`, token);
   if (staffMap) {
@@ -648,7 +694,11 @@ async function authorizeOwnerUser(
           error: 'Initial Admin setup is already completed. Please sign in with your Owner email/username and password.',
         };
       }
-      return { ok: true, shopId: resolvedPrimaryOwnerUid, isPrimaryOwner: true };
+      return cacheOwnerAuthSuccess({
+        ok: true,
+        shopId: resolvedPrimaryOwnerUid,
+        isPrimaryOwner: true,
+      });
     }
 
     // Check if this user is an active added Admin created by the shop Owner/Admin
@@ -677,7 +727,11 @@ async function authorizeOwnerUser(
             error: 'Initial Admin setup is already completed. Please sign in on the Sign In screen.',
           };
         }
-        return { ok: true, shopId: resolvedPrimaryOwnerUid, isPrimaryOwner: false };
+        return cacheOwnerAuthSuccess({
+          ok: true,
+          shopId: resolvedPrimaryOwnerUid,
+          isPrimaryOwner: false,
+        });
       }
       return {
         ok: false,
@@ -705,7 +759,7 @@ async function authorizeOwnerUser(
     }
   }
 
-  return { ok: true, shopId: user.uid, isPrimaryOwner: true };
+  return cacheOwnerAuthSuccess({ ok: true, shopId: user.uid, isPrimaryOwner: true });
 }
 
 async function requireOwnerMiddleware(
@@ -1026,6 +1080,9 @@ export function createCaremartApp(overrides: Partial<ServerDependencies> = {}) {
 
     try {
       const user = await verifyIdTokenDep(token);
+      if (mode === 'setup') {
+        invalidateOwnerAuthCache();
+      }
       const authCheck = await authorizeOwnerUser(user, token, { mode });
       if (!authCheck.ok) {
         clearSessionCookie(req, res);
@@ -1102,6 +1159,11 @@ export function createCaremartApp(overrides: Partial<ServerDependencies> = {}) {
   });
 
   app.post('/api/auth/logout', (req, res) => {
+    const cookies = parseCookies(req.headers.cookie);
+    const session = verifySessionToken(cookies[SESSION_COOKIE_NAME]);
+    if (session?.uid) {
+      invalidateOwnerAuthCache(session.uid);
+    }
     clearSessionCookie(req, res);
     res.json({ ok: true });
   });
@@ -1331,6 +1393,7 @@ export function createCaremartApp(overrides: Partial<ServerDependencies> = {}) {
         return;
       }
 
+      invalidateOwnerAuthCache();
       res.json({
         authorized: true,
         enforcedRole: 'admin',
@@ -1343,6 +1406,7 @@ export function createCaremartApp(overrides: Partial<ServerDependencies> = {}) {
     '/api/admin/admins/:adminMemberId/authorize',
     requireOwnerMiddleware,
     (req: AuthenticatedRequest, res) => {
+      invalidateOwnerAuthCache();
       res.json({
         authorized: true,
         shopId: req.shopId!,
@@ -1355,6 +1419,7 @@ export function createCaremartApp(overrides: Partial<ServerDependencies> = {}) {
     '/api/admin/admins/:adminMemberId/reset-password/authorize',
     requireOwnerMiddleware,
     (req: AuthenticatedRequest, res) => {
+      invalidateOwnerAuthCache();
       res.json({
         authorized: true,
         shopId: req.shopId!,

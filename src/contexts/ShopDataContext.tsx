@@ -49,8 +49,10 @@ import {
 } from '../services/staffService';
 import { scheduleCatalogIntelligenceBuild } from '../services/catalogIntelligenceService';
 import {
-  mapProductsToSearchable,
-  mapStaffCatalogToSearchable,
+  reconcileSearchableProducts,
+  reconcileSearchableStaffCatalog,
+  type SearchableProductsReconcileState,
+  type SearchableStaffReconcileState,
 } from '../services/productSearchService';
 import {
   type CooccurrenceSaleInput,
@@ -98,6 +100,7 @@ import type {
   ExpenseCategory,
   InventoryBatch,
   Product,
+  ProductPackagingUnit,
   ProductTemplate,
   Purchase,
   PurchaseItem,
@@ -106,6 +109,7 @@ import type {
   ShopSettings,
   StaffCatalogItem,
   StaffMember,
+  StaffPackagingOption,
   StaffSale,
   StockAdjustment,
   StockMovement,
@@ -273,8 +277,8 @@ export function ShopDataProvider({ children }: { children: ReactNode }) {
   });
 
 function haveSameRawPackaging(
-  a?: Product['packagingUnits'],
-  b?: Product['packagingUnits']
+  a?: Array<ProductPackagingUnit | StaffPackagingOption>,
+  b?: Array<ProductPackagingUnit | StaffPackagingOption>
 ): boolean {
   const listA = Array.isArray(a) ? a : [];
   const listB = Array.isArray(b) ? b : [];
@@ -290,10 +294,10 @@ function haveSameRawPackaging(
       (u.containsQty ?? 0) !== (v.containsQty ?? 0) ||
       (u.parentUnitName || '') !== (v.parentUnitName || '') ||
       Boolean(u.allowSale) !== Boolean(v.allowSale) ||
-      Boolean(u.allowPurchase) !== Boolean(v.allowPurchase) ||
+      Boolean('allowPurchase' in u ? u.allowPurchase : false) !== Boolean('allowPurchase' in v ? v.allowPurchase : false) ||
       u.salePrice !== v.salePrice ||
       u.wholesalePrice !== v.wholesalePrice ||
-      u.purchasePrice !== v.purchasePrice ||
+      ('purchasePrice' in u ? u.purchasePrice : undefined) !== ('purchasePrice' in v ? v.purchasePrice : undefined) ||
       Boolean(u.isDefaultSale) !== Boolean(v.isDefaultSale)
     ) {
       return false;
@@ -309,6 +313,28 @@ function isProductSameForIntelligence(a: Product | undefined, b: Product): boole
     (a.brandId || '') === (b.brandId || '') &&
     (a.brandName || '') === (b.brandName || '') &&
     (a.categoryId || '') === (b.categoryId || '') &&
+    (a.categoryName || '') === (b.categoryName || '') &&
+    (a.originType || '') === (b.originType || '') &&
+    (a.bottleSize || '') === (b.bottleSize || '') &&
+    (a.storageLocation || '') === (b.storageLocation || '') &&
+    (a.baseUnit || a.unit) === (b.baseUnit || b.unit) &&
+    Boolean(a.isReturnable) === Boolean(b.isReturnable) &&
+    (a.returnableUnitName || '') === (b.returnableUnitName || '') &&
+    Number(a.salePrice) === Number(b.salePrice) &&
+    Boolean(a.isActive) === Boolean(b.isActive) &&
+    haveSameRawPackaging(a.packagingUnits, b.packagingUnits)
+  );
+}
+
+function isStaffCatalogSameForIntelligence(
+  a: StaffCatalogItem | undefined,
+  b: StaffCatalogItem
+): boolean {
+  if (!a) return false;
+  return (
+    a.productId === b.productId &&
+    a.name === b.name &&
+    (a.brandName || '') === (b.brandName || '') &&
     (a.categoryName || '') === (b.categoryName || '') &&
     (a.originType || '') === (b.originType || '') &&
     (a.bottleSize || '') === (b.bottleSize || '') &&
@@ -341,6 +367,21 @@ function isProductSameForIntelligence(a: Product | undefined, b: Product): boole
     productTemplates: null,
     productsById: new Map(),
   });
+  const staffCatalogIntelPrevRef = useRef<{
+    shopId: string;
+    itemsById: Map<string, StaffCatalogItem>;
+  }>({
+    shopId: '',
+    itemsById: new Map(),
+  });
+  const intelOwnerReconcileRef = useRef<{
+    shopId: string;
+    state: SearchableProductsReconcileState;
+  } | null>(null);
+  const intelStaffReconcileRef = useRef<{
+    shopId: string;
+    state: SearchableStaffReconcileState;
+  } | null>(null);
   const lookupBackfillSigRef = useRef<string>('');
   const reconcilingIdsRef = useRef<Set<string>>(new Set());
   const cooccurrenceBackfillSigRef = useRef<string>('');
@@ -2063,17 +2104,41 @@ function isProductSameForIntelligence(a: Product | undefined, b: Product): boole
         productsById: nextProductsById,
       };
 
-      scheduleCatalogIntelligenceBuild(
-        shopId,
-        mapProductsToSearchable(products, { categories, productTemplates })
+      const nextProductsState = reconcileSearchableProducts(
+        products,
+        { categories, productTemplates },
+        intelOwnerReconcileRef.current?.shopId === shopId
+          ? intelOwnerReconcileRef.current.state
+          : null,
+        { includeInactive: true }
       );
+      intelOwnerReconcileRef.current = { shopId, state: nextProductsState };
+      scheduleCatalogIntelligenceBuild(shopId, nextProductsState.items);
       return;
     }
     if (staffCatalog.length === 0) return;
-    scheduleCatalogIntelligenceBuild(
-      shopId,
-      mapStaffCatalogToSearchable(staffCatalog.filter((c) => c.isActive))
+    const prevStaff = staffCatalogIntelPrevRef.current;
+    const sameStaffMetadata =
+      prevStaff.shopId === shopId &&
+      prevStaff.itemsById.size === staffCatalog.length &&
+      staffCatalog.every((item) =>
+        isStaffCatalogSameForIntelligence(prevStaff.itemsById.get(item.productId), item)
+      );
+    if (sameStaffMetadata) return;
+
+    const nextStaffById = new Map<string, StaffCatalogItem>();
+    for (const item of staffCatalog) nextStaffById.set(item.productId, item);
+    staffCatalogIntelPrevRef.current = { shopId, itemsById: nextStaffById };
+
+    const nextStaffState = reconcileSearchableStaffCatalog(
+      staffCatalog,
+      intelStaffReconcileRef.current?.shopId === shopId
+        ? intelStaffReconcileRef.current.state
+        : null,
+      { includeInactive: false }
     );
+    intelStaffReconcileRef.current = { shopId, state: nextStaffState };
+    scheduleCatalogIntelligenceBuild(shopId, nextStaffState.items);
   }, [shopId, sessionRole, liveListenersSettled, products, categories, productTemplates, staffCatalog]);
 
   // Background non-blocking low-inventory Discord monitor (Owner only, zero extra Firestore reads)

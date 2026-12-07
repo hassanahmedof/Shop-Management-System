@@ -20,7 +20,10 @@ import { SearchableSelect, type SearchableSelectOption } from '../components/Sea
 import { useAuth } from '../contexts/AuthContext';
 import { useShopData } from '../contexts/ShopDataContext';
 import { useToast } from '../contexts/ToastContext';
-import { mapProductsToSearchable } from '../services/productSearchService';
+import {
+  reconcileSearchableProducts,
+  type SearchableProductsReconcileState,
+} from '../services/productSearchService';
 import { computeTopActivityValues } from '../services/recordSearchService';
 import {
   createBrand,
@@ -248,10 +251,21 @@ export function ProductsPage({ onOpenCatalogSettings }: ProductsPageProps = {}) 
     setCatalogRenderLimit(50);
   }, [search, filterCat, filterBrand, filterSupplier, filterOrigin, filterStatus]);
 
-  const searchableCatalog = useMemo(
-    () => mapProductsToSearchable(products, { categories, productTemplates }),
+  const prevSearchableCatalogRef = useRef<SearchableProductsReconcileState | null>(null);
+  const searchableCatalogState = useMemo(
+    () =>
+      reconcileSearchableProducts(
+        products,
+        { categories, productTemplates },
+        prevSearchableCatalogRef.current,
+        { includeInactive: true }
+      ),
     [products, categories, productTemplates]
   );
+  useEffect(() => {
+    prevSearchableCatalogRef.current = searchableCatalogState;
+  }, [searchableCatalogState]);
+  const searchableCatalog = searchableCatalogState.items;
 
   const categoryOptions = useMemo<SearchableSelectOption[]>(
     () =>

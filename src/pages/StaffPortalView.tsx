@@ -27,9 +27,11 @@ import {
 } from '../services/historyPaginationService';
 import { isNetworkOrOfflineError, type DisplayStaffSale } from '../services/offlineSyncService';
 import {
-  mapStaffCatalogToSearchable,
+  haveSameStaffCatalogSearchMetadata,
   queryProductsFromDatabase,
+  reconcileSearchableStaffCatalog,
   type SearchableProductItem,
+  type SearchableStaffReconcileState,
 } from '../services/productSearchService';
 import { createStaffSale } from '../services/staffService';
 import type { PaymentMethod, StaffCatalogItem, StaffPortalSection, StaffSale } from '../types/shop';
@@ -216,25 +218,69 @@ export function StaffPortalView({ activeSection, onNavigate }: StaffPortalViewPr
     () => new Map(effectiveCatalog.map((c) => [c.productId, c])),
     [effectiveCatalog]
   );
+  const prevAllowedUnitsRef = useRef<
+    Map<string, { entry: StaffCatalogItem; units: ReturnType<typeof getAllowedSaleUnits> }>
+  >(new Map());
+  const prevAllowedUnitsMapRef = useRef<Map<string, ReturnType<typeof getAllowedSaleUnits>> | null>(
+    null
+  );
   const allowedUnitsByProductId = useMemo(() => {
+    const prevMap = prevAllowedUnitsRef.current;
+    const prevUnitsMap = prevAllowedUnitsMapRef.current;
     const map = new Map<string, ReturnType<typeof getAllowedSaleUnits>>();
+    let anyChanged = !prevUnitsMap || prevUnitsMap.size !== effectiveCatalog.length;
     for (const c of effectiveCatalog) {
-      map.set(c.productId, getAllowedSaleUnits(c));
+      const cached = prevMap.get(c.productId);
+      if (cached && haveSameStaffCatalogSearchMetadata(cached.entry, c)) {
+        map.set(c.productId, cached.units);
+      } else {
+        map.set(c.productId, getAllowedSaleUnits(c));
+        anyChanged = true;
+      }
+    }
+    if (!anyChanged && prevUnitsMap) {
+      return prevUnitsMap;
     }
     return map;
   }, [effectiveCatalog]);
+
+  useEffect(() => {
+    prevAllowedUnitsMapRef.current = allowedUnitsByProductId;
+    const next = new Map<
+      string,
+      { entry: StaffCatalogItem; units: ReturnType<typeof getAllowedSaleUnits> }
+    >();
+    for (const c of effectiveCatalog) {
+      const units = allowedUnitsByProductId.get(c.productId);
+      if (units) next.set(c.productId, { entry: c, units });
+    }
+    prevAllowedUnitsRef.current = next;
+  }, [effectiveCatalog, allowedUnitsByProductId]);
 
   const activeCatalog = useMemo(
     () => effectiveCatalog.filter((c) => c.isActive !== false),
     [effectiveCatalog]
   );
 
+  const prevSearchableStaffRef = useRef<SearchableStaffReconcileState | null>(null);
+  const searchableStaffState = useMemo(
+    () =>
+      reconcileSearchableStaffCatalog(activeCatalog, prevSearchableStaffRef.current, {
+        includeInactive: false,
+      }),
+    [activeCatalog]
+  );
+
+  useEffect(() => {
+    prevSearchableStaffRef.current = searchableStaffState;
+  }, [searchableStaffState]);
+
   const searchableStaffItems = useMemo(() => {
     if (activeCatalog.length > 0) {
-      return mapStaffCatalogToSearchable(activeCatalog);
+      return searchableStaffState.items;
     }
     return (dbFallbackCatalog || []).filter((i) => i.isActive !== false);
-  }, [activeCatalog, dbFallbackCatalog]);
+  }, [activeCatalog.length, searchableStaffState.items, dbFallbackCatalog]);
 
   const {
     suggestion: upsellSuggestion,

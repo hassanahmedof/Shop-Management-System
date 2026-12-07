@@ -70,11 +70,12 @@ export interface HighlightSegment {
 
 const WORD_SPLIT_REGEX = /[\s\-_/]+/;
 const PRODUCT_NAME_COLLATOR = new Intl.Collator();
+const MAX_RECENT_COMPILED_CATALOGS = 4;
 
 interface CachedProductQueryEntry {
   normalizedQuery: string;
   candidateIndices: number[];
-  results: ProductSearchResult[];
+  results: ProductSearchResult[] | null;
 }
 
 interface CompiledCatalogIndex {
@@ -83,38 +84,137 @@ interface CompiledCatalogIndex {
   recentQueries: CachedProductQueryEntry[];
 }
 
+export interface ProductSearchPerfStats {
+  indexBuilds: number;
+  compiledCatalogRebuilds: number;
+  compiledIndexReuses: number;
+  candidateCacheHits: number;
+}
+
+const searchPerfStats: ProductSearchPerfStats = {
+  indexBuilds: 0,
+  compiledCatalogRebuilds: 0,
+  compiledIndexReuses: 0,
+  candidateCacheHits: 0,
+};
+
+export function getProductSearchPerfStats(): ProductSearchPerfStats {
+  return { ...searchPerfStats };
+}
+
+export function resetProductSearchPerfStats(): void {
+  searchPerfStats.indexBuilds = 0;
+  searchPerfStats.compiledCatalogRebuilds = 0;
+  searchPerfStats.compiledIndexReuses = 0;
+  searchPerfStats.candidateCacheHits = 0;
+}
+
 const compiledCatalogCache = new WeakMap<SearchableProductItem[], CompiledCatalogIndex>();
+const itemSearchIndexCache = new WeakMap<SearchableProductItem, ProductSearchIndex>();
+const recentCompiledCatalogs: CompiledCatalogIndex[] = [];
+
+function recordRecentCompiledCatalog(compiled: CompiledCatalogIndex): void {
+  const existingPos = recentCompiledCatalogs.indexOf(compiled);
+  if (existingPos !== -1) {
+    recentCompiledCatalogs.splice(existingPos, 1);
+  } else if (recentCompiledCatalogs.length >= MAX_RECENT_COMPILED_CATALOGS) {
+    recentCompiledCatalogs.shift();
+  }
+  recentCompiledCatalogs.push(compiled);
+}
+
+function getOrCreateItemIndex(item: SearchableProductItem): ProductSearchIndex {
+  if (item._searchIdx) return item._searchIdx;
+  const cached = itemSearchIndexCache.get(item);
+  if (cached) return cached;
+  const built = buildProductSearchIndex({
+    name: item.name,
+    brandName: item.brandName,
+    categoryName: item.categoryName,
+    originType: item.originType,
+    bottleSize: item.bottleSize,
+    storageLocation: item.storageLocation,
+  });
+  itemSearchIndexCache.set(item, built);
+  return built;
+}
+
+function tryReuseCompiledCatalog(activeItems: SearchableProductItem[]): CompiledCatalogIndex | null {
+  for (let c = recentCompiledCatalogs.length - 1; c >= 0; c -= 1) {
+    const prev = recentCompiledCatalogs[c];
+    if (prev.activeItems.length !== activeItems.length) continue;
+
+    let sameTopology = true;
+    let allItemsIdentical = true;
+    for (let i = 0; i < activeItems.length; i += 1) {
+      const nextItem = activeItems[i];
+      const prevItem = prev.activeItems[i];
+      if (nextItem.id !== prevItem.id) {
+        sameTopology = false;
+        break;
+      }
+      if (nextItem !== prevItem) {
+        allItemsIdentical = false;
+        const nextIdx = nextItem._searchIdx ?? itemSearchIndexCache.get(nextItem);
+        if (!nextIdx || nextIdx !== prev.activeIndices[i]) {
+          sameTopology = false;
+          break;
+        }
+      }
+    }
+
+    if (!sameTopology) continue;
+
+    if (allItemsIdentical) {
+      return prev;
+    }
+
+    searchPerfStats.compiledIndexReuses += 1;
+    const reused: CompiledCatalogIndex = {
+      activeItems,
+      activeIndices: prev.activeIndices,
+      recentQueries: prev.recentQueries.map((entry) => ({
+        normalizedQuery: entry.normalizedQuery,
+        candidateIndices: entry.candidateIndices,
+        results: null,
+      })),
+    };
+    recentCompiledCatalogs[c] = reused;
+    return reused;
+  }
+  return null;
+}
 
 function getCompiledCatalog(items: SearchableProductItem[]): CompiledCatalogIndex {
   const existing = compiledCatalogCache.get(items);
   if (existing) return existing;
 
   const activeItems: SearchableProductItem[] = [];
-  const activeIndices: ProductSearchIndex[] = [];
-
   for (let i = 0; i < items.length; i += 1) {
     const item = items[i];
     if (item.isActive === false) continue;
     activeItems.push(item);
-    activeIndices.push(
-      item._searchIdx ||
-        buildProductSearchIndex({
-          name: item.name,
-          brandName: item.brandName,
-          categoryName: item.categoryName,
-          originType: item.originType,
-          bottleSize: item.bottleSize,
-          storageLocation: item.storageLocation,
-        })
-    );
   }
 
+  const reused = tryReuseCompiledCatalog(activeItems);
+  if (reused) {
+    compiledCatalogCache.set(items, reused);
+    return reused;
+  }
+
+  const activeIndices: ProductSearchIndex[] = new Array(activeItems.length);
+  for (let i = 0; i < activeItems.length; i += 1) {
+    activeIndices[i] = getOrCreateItemIndex(activeItems[i]);
+  }
+
+  searchPerfStats.compiledCatalogRebuilds += 1;
   const compiled: CompiledCatalogIndex = {
     activeItems,
     activeIndices,
     recentQueries: [],
   };
   compiledCatalogCache.set(items, compiled);
+  recordRecentCompiledCatalog(compiled);
   return compiled;
 }
 
@@ -126,6 +226,7 @@ function buildProductSearchIndex(fields: {
   bottleSize?: string;
   storageLocation?: string;
 }): ProductSearchIndex {
+  searchPerfStats.indexBuilds += 1;
   const nameLower = fields.name.toLowerCase();
   const brandLower = fields.brandName.toLowerCase();
   const categoryLower = fields.categoryName.toLowerCase();
@@ -263,6 +364,290 @@ export function mapStaffCatalogToSearchable(catalog: StaffCatalogItem[]): Search
       }),
     };
   });
+}
+
+function haveSamePackagingArray(
+  pkgsA: Array<ProductPackagingUnit | StaffPackagingOption> | undefined,
+  pkgsB: Array<ProductPackagingUnit | StaffPackagingOption> | undefined
+): boolean {
+  const listA = Array.isArray(pkgsA) ? pkgsA : [];
+  const listB = Array.isArray(pkgsB) ? pkgsB : [];
+  if (listA.length !== listB.length) return false;
+  for (let i = 0; i < listA.length; i += 1) {
+    const u = listA[i];
+    const v = listB[i];
+    if (
+      !u ||
+      !v ||
+      u.unitName !== v.unitName ||
+      u.conversionQty !== v.conversionQty ||
+      (u.containsQty ?? 0) !== (v.containsQty ?? 0) ||
+      (u.parentUnitName || '') !== (v.parentUnitName || '') ||
+      Boolean(u.allowSale) !== Boolean(v.allowSale) ||
+      Boolean('allowPurchase' in u ? u.allowPurchase : false) !== Boolean('allowPurchase' in v ? v.allowPurchase : false) ||
+      u.salePrice !== v.salePrice ||
+      u.wholesalePrice !== v.wholesalePrice ||
+      ('purchasePrice' in u ? u.purchasePrice : undefined) !== ('purchasePrice' in v ? v.purchasePrice : undefined) ||
+      Boolean(u.isDefaultSale) !== Boolean(v.isDefaultSale)
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
+
+export function haveSameProductSearchMetadata(a: Product, b: Product): boolean {
+  if (
+    a.name !== b.name ||
+    (a.brandId || '') !== (b.brandId || '') ||
+    (a.brandName || '') !== (b.brandName || '') ||
+    (a.categoryId || '') !== (b.categoryId || '') ||
+    (a.categoryName || '') !== (b.categoryName || '') ||
+    a.salePrice !== b.salePrice ||
+    (a.wholesalePrice ?? 0) !== (b.wholesalePrice ?? 0) ||
+    a.purchasePrice !== b.purchasePrice ||
+    a.unit !== b.unit ||
+    (a.baseUnit || '') !== (b.baseUnit || '') ||
+    (a.originType || '') !== (b.originType || '') ||
+    (a.bottleSize || '') !== (b.bottleSize || '') ||
+    (a.storageLocation || '') !== (b.storageLocation || '') ||
+    Boolean(a.isReturnable) !== Boolean(b.isReturnable) ||
+    (a.returnableUnitName || '') !== (b.returnableUnitName || '') ||
+    (a.depositPerReturnable ?? 0) !== (b.depositPerReturnable ?? 0) ||
+    (a.isActive !== false) !== (b.isActive !== false)
+  ) {
+    return false;
+  }
+  return haveSamePackagingArray(a.packagingUnits, b.packagingUnits);
+}
+
+export function haveSameStaffCatalogSearchMetadata(a: StaffCatalogItem, b: StaffCatalogItem): boolean {
+  if (
+    a.productId !== b.productId ||
+    a.name !== b.name ||
+    (a.brandName || '') !== (b.brandName || '') ||
+    (a.categoryName || '') !== (b.categoryName || '') ||
+    a.salePrice !== b.salePrice ||
+    (a.wholesalePrice ?? 0) !== (b.wholesalePrice ?? 0) ||
+    a.unit !== b.unit ||
+    (a.baseUnit || '') !== (b.baseUnit || '') ||
+    (a.originType || '') !== (b.originType || '') ||
+    (a.bottleSize || '') !== (b.bottleSize || '') ||
+    (a.storageLocation || '') !== (b.storageLocation || '') ||
+    Boolean(a.isReturnable) !== Boolean(b.isReturnable) ||
+    (a.returnableUnitName || '') !== (b.returnableUnitName || '') ||
+    (a.depositPerReturnable ?? 0) !== (b.depositPerReturnable ?? 0) ||
+    (a.isActive !== false) !== (b.isActive !== false)
+  ) {
+    return false;
+  }
+  return haveSamePackagingArray(a.packagingUnits, b.packagingUnits);
+}
+
+export interface SearchableProductsReconcileState {
+  categories?: Category[];
+  productTemplates?: ProductTemplate[];
+  includeInactive: boolean;
+  byId: Map<string, { source: Product; item: SearchableProductItem }>;
+  items: SearchableProductItem[];
+}
+
+/**
+ * Incrementally updates SearchableProductItem[] when products change.
+ * Reuses untouched items by reference and updates stock-only changes without
+ * rebuilding ProductSearchIndex strings or calling mapProductsToSearchable across the full catalog.
+ */
+export function reconcileSearchableProducts(
+  products: Product[],
+  enrichment: {
+    categories?: Category[];
+    productTemplates?: ProductTemplate[];
+  } | undefined,
+  prevState: SearchableProductsReconcileState | null,
+  options?: { includeInactive?: boolean }
+): SearchableProductsReconcileState {
+  const includeInactive = Boolean(options?.includeInactive);
+  const categories = enrichment?.categories;
+  const productTemplates = enrichment?.productTemplates;
+
+  if (
+    prevState &&
+    prevState.includeInactive === includeInactive &&
+    prevState.categories === categories &&
+    prevState.productTemplates === productTemplates
+  ) {
+    const nextItems: SearchableProductItem[] = [];
+    const dirtyProducts: Product[] = [];
+    const dirtySlots: number[] = [];
+    const nextById = new Map<string, { source: Product; item: SearchableProductItem }>();
+    let anyChanged = false;
+
+    for (let i = 0; i < products.length; i += 1) {
+      const p = products[i];
+      if (!includeInactive && p.isActive === false) continue;
+
+      const cached = prevState.byId.get(p.id);
+      const slot = nextItems.length;
+      if (cached && haveSameProductSearchMetadata(cached.source, p)) {
+        if (cached.source.currentStock === p.currentStock) {
+          nextItems.push(cached.item);
+          nextById.set(p.id, { source: p, item: cached.item });
+          if (slot >= prevState.items.length || prevState.items[slot] !== cached.item) {
+            anyChanged = true;
+          }
+        } else {
+          const updatedItem: SearchableProductItem = {
+            ...cached.item,
+            currentStock: p.currentStock,
+          };
+          nextItems.push(updatedItem);
+          nextById.set(p.id, { source: p, item: updatedItem });
+          anyChanged = true;
+        }
+      } else {
+        dirtyProducts.push(p);
+        dirtySlots.push(slot);
+        nextItems.push(null as unknown as SearchableProductItem);
+        anyChanged = true;
+      }
+    }
+
+    if (!anyChanged && nextItems.length === prevState.items.length) {
+      return prevState;
+    }
+
+    if (dirtyProducts.length > 0) {
+      const builtDirty = mapProductsToSearchable(dirtyProducts, enrichment);
+      for (let j = 0; j < dirtySlots.length; j += 1) {
+        const slot = dirtySlots[j];
+        const built = builtDirty[j];
+        nextItems[slot] = built;
+        nextById.set(dirtyProducts[j].id, { source: dirtyProducts[j], item: built });
+      }
+    }
+
+    return {
+      categories,
+      productTemplates,
+      includeInactive,
+      byId: nextById,
+      items: nextItems,
+    };
+  }
+
+  const targetProducts = includeInactive
+    ? products
+    : products.filter((p) => p.isActive !== false);
+  const items = mapProductsToSearchable(targetProducts, enrichment);
+  const byId = new Map<string, { source: Product; item: SearchableProductItem }>();
+  for (let i = 0; i < targetProducts.length; i += 1) {
+    const p = targetProducts[i];
+    const item = items[i];
+    if (p && item) {
+      byId.set(p.id, { source: p, item });
+    }
+  }
+  return {
+    categories,
+    productTemplates,
+    includeInactive,
+    byId,
+    items,
+  };
+}
+
+export interface SearchableStaffReconcileState {
+  includeInactive: boolean;
+  byId: Map<string, { source: StaffCatalogItem; item: SearchableProductItem }>;
+  items: SearchableProductItem[];
+}
+
+/**
+ * Incrementally updates SearchableProductItem[] for Staff POS catalog items so
+ * stock updates after offline/online sales do not rebuild search indexes across the entire catalog.
+ */
+export function reconcileSearchableStaffCatalog(
+  catalog: StaffCatalogItem[],
+  prevState: SearchableStaffReconcileState | null,
+  options?: { includeInactive?: boolean }
+): SearchableStaffReconcileState {
+  const includeInactive = Boolean(options?.includeInactive);
+
+  if (prevState && prevState.includeInactive === includeInactive) {
+    const nextItems: SearchableProductItem[] = [];
+    const dirtyEntries: StaffCatalogItem[] = [];
+    const dirtySlots: number[] = [];
+    const nextById = new Map<string, { source: StaffCatalogItem; item: SearchableProductItem }>();
+    let anyChanged = false;
+
+    for (let i = 0; i < catalog.length; i += 1) {
+      const entry = catalog[i];
+      if (!includeInactive && entry.isActive === false) continue;
+
+      const cached = prevState.byId.get(entry.productId);
+      const slot = nextItems.length;
+      if (cached && haveSameStaffCatalogSearchMetadata(cached.source, entry)) {
+        if (cached.source.currentStock === entry.currentStock) {
+          nextItems.push(cached.item);
+          nextById.set(entry.productId, { source: entry, item: cached.item });
+          if (slot >= prevState.items.length || prevState.items[slot] !== cached.item) {
+            anyChanged = true;
+          }
+        } else {
+          const updatedItem: SearchableProductItem = {
+            ...cached.item,
+            currentStock: entry.currentStock,
+          };
+          nextItems.push(updatedItem);
+          nextById.set(entry.productId, { source: entry, item: updatedItem });
+          anyChanged = true;
+        }
+      } else {
+        dirtyEntries.push(entry);
+        dirtySlots.push(slot);
+        nextItems.push(null as unknown as SearchableProductItem);
+        anyChanged = true;
+      }
+    }
+
+    if (!anyChanged && nextItems.length === prevState.items.length) {
+      return prevState;
+    }
+
+    if (dirtyEntries.length > 0) {
+      const builtDirty = mapStaffCatalogToSearchable(dirtyEntries);
+      for (let j = 0; j < dirtySlots.length; j += 1) {
+        const slot = dirtySlots[j];
+        const built = builtDirty[j];
+        nextItems[slot] = built;
+        nextById.set(dirtyEntries[j].productId, { source: dirtyEntries[j], item: built });
+      }
+    }
+
+    return {
+      includeInactive,
+      byId: nextById,
+      items: nextItems,
+    };
+  }
+
+  const targetEntries = includeInactive
+    ? catalog
+    : catalog.filter((c) => c.isActive !== false);
+  const items = mapStaffCatalogToSearchable(targetEntries);
+  const byId = new Map<string, { source: StaffCatalogItem; item: SearchableProductItem }>();
+  for (let i = 0; i < targetEntries.length; i += 1) {
+    const entry = targetEntries[i];
+    const item = items[i];
+    if (entry && item) {
+      byId.set(entry.productId, { source: entry, item });
+    }
+  }
+  return {
+    includeInactive,
+    byId,
+    items,
+  };
 }
 
 export function normalizeSearchTokens(rawQuery: string): string[] {
@@ -404,17 +789,25 @@ export function searchProductsCatalog(
 
   // Reuse cached exact result or narrow scan set when extending a recent query prefix
   let narrowSource: number[] | null = null;
+  let exactCandidateEntry: CachedProductQueryEntry | null = null;
   let bestPrefixLen = 0;
   for (let q = 0; q < recentQueries.length; q += 1) {
     const cached = recentQueries[q];
     if (cached.normalizedQuery === normalizedQuery) {
-      if (items.length >= 25) {
-        recordPerfMetric('catalog_search', 'search_products', stopTimer(), {
-          catalogSize: items.length,
-          matchCount: cached.results.length,
-        });
+      if (cached.results !== null) {
+        if (items.length >= 25) {
+          recordPerfMetric('catalog_search', 'search_products', stopTimer(), {
+            catalogSize: items.length,
+            matchCount: cached.results.length,
+          });
+        }
+        return cached.results;
       }
-      return cached.results;
+      // Stock changed while catalog text metadata stayed intact: rescore matched candidates only
+      searchPerfStats.candidateCacheHits += 1;
+      narrowSource = cached.candidateIndices;
+      exactCandidateEntry = cached;
+      break;
     }
     if (
       normalizedQuery.startsWith(cached.normalizedQuery) &&
@@ -432,18 +825,21 @@ export function searchProductsCatalog(
 
   for (let pos = 0; pos < loopLen; pos += 1) {
     const idxPos = narrowSource ? narrowSource[pos] : pos;
-    const idx = activeIndices[idxPos];
-    const combined = idx.combined;
+    if (exactCandidateEntry === null) {
+      const idx = activeIndices[idxPos];
+      const combined = idx.combined;
 
-    let allMatched = true;
-    for (let t = 0; t < tokenCount; t += 1) {
-      if (!combined.includes(tokens[t])) {
-        allMatched = false;
-        break;
+      let allMatched = true;
+      for (let t = 0; t < tokenCount; t += 1) {
+        if (!combined.includes(tokens[t])) {
+          allMatched = false;
+          break;
+        }
       }
+      if (!allMatched) continue;
     }
-    if (!allMatched) continue;
 
+    const idx = activeIndices[idxPos];
     const item = activeItems[idxPos];
     const { nameLower, brandLower, categoryLower, nameWords } = idx;
     let score = 0;
@@ -481,7 +877,9 @@ export function searchProductsCatalog(
     // Slightly favor in-stock products at equal relevance so sellable items rank first
     if (item.currentStock > 0) score += 5;
 
-    matchedIndices.push(idxPos);
+    if (exactCandidateEntry === null) {
+      matchedIndices.push(idxPos);
+    }
     results.push({ item, score });
   }
 
@@ -494,14 +892,18 @@ export function searchProductsCatalog(
     return PRODUCT_NAME_COLLATOR.compare(a.item.name, b.item.name);
   });
 
-  if (recentQueries.length >= 6) {
-    recentQueries.shift();
+  if (exactCandidateEntry !== null) {
+    exactCandidateEntry.results = results;
+  } else {
+    if (recentQueries.length >= 6) {
+      recentQueries.shift();
+    }
+    recentQueries.push({
+      normalizedQuery,
+      candidateIndices: matchedIndices,
+      results,
+    });
   }
-  recentQueries.push({
-    normalizedQuery,
-    candidateIndices: matchedIndices,
-    results,
-  });
 
   if (items.length >= 25) {
     recordPerfMetric('catalog_search', 'search_products', stopTimer(), {

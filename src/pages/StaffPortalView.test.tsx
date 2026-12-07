@@ -21,6 +21,22 @@ const mockState = vi.hoisted(() => ({
   onNavigateMock: vi.fn(),
 }));
 
+vi.mock('../lib/firebase', () => ({
+  auth: {},
+  db: {},
+  OperationType: {
+    CREATE: 'create',
+    UPDATE: 'update',
+    DELETE: 'delete',
+    LIST: 'list',
+    GET: 'get',
+    WRITE: 'write',
+  },
+  handleFirestoreError: (err: unknown) => {
+    throw err instanceof Error ? err : new Error(String(err));
+  },
+}));
+
 vi.mock('recharts', () => {
   const Stub = ({ children }: { children?: ReactNode }) => <div>{children}</div>;
   return {
@@ -97,22 +113,15 @@ vi.mock('../services/staffService', () => ({
   createStaffSale: (...args: unknown[]) => mockState.createStaffSaleMock(...args),
 }));
 
-vi.mock('../services/productSearchService', () => ({
-  mapStaffCatalogToSearchable: (items: StaffCatalogItem[]) =>
-    items.map((item) => ({
-      id: item.productId,
-      name: item.name,
-      category: item.categoryName,
-      brand: item.brandName,
-      salePrice: item.salePrice,
-      currentStock: item.currentStock,
-      unit: item.unit,
-      baseUnit: item.baseUnit,
-      packagingUnits: item.packagingUnits,
-      isActive: item.isActive,
-    })),
-  queryProductsFromDatabase: vi.fn().mockResolvedValue([]),
-}));
+vi.mock('../services/productSearchService', async () => {
+  const actual = await vi.importActual<typeof import('../services/productSearchService')>(
+    '../services/productSearchService'
+  );
+  return {
+    ...actual,
+    queryProductsFromDatabase: vi.fn().mockResolvedValue([]),
+  };
+});
 
 vi.mock('../hooks/useSalesAssistant', () => ({
   useSalesAssistant: () => ({

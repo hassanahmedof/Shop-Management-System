@@ -16,9 +16,11 @@ import { useShopData } from '../contexts/ShopDataContext';
 import { useToast } from '../contexts/ToastContext';
 import { useSalesAssistant } from '../hooks/useSalesAssistant';
 import {
-  mapProductsToSearchable,
+  haveSameProductSearchMetadata,
   queryProductsFromDatabase,
+  reconcileSearchableProducts,
   type SearchableProductItem,
+  type SearchableProductsReconcileState,
 } from '../services/productSearchService';
 import { computeTopActivityValues } from '../services/recordSearchService';
 import { selectMinimalFifoBatchPrefix } from '../services/inventoryBatchService';
@@ -69,54 +71,6 @@ interface LineFormRow {
 }
 
 const SALES_HISTORY_PAGE_SIZE = 30;
-
-function haveSameProductSearchMetadata(a: Product, b: Product): boolean {
-  if (
-    a.name !== b.name ||
-    (a.brandId || '') !== (b.brandId || '') ||
-    (a.brandName || '') !== (b.brandName || '') ||
-    (a.categoryId || '') !== (b.categoryId || '') ||
-    (a.categoryName || '') !== (b.categoryName || '') ||
-    a.salePrice !== b.salePrice ||
-    (a.wholesalePrice ?? 0) !== (b.wholesalePrice ?? 0) ||
-    a.purchasePrice !== b.purchasePrice ||
-    a.unit !== b.unit ||
-    (a.baseUnit || '') !== (b.baseUnit || '') ||
-    (a.originType || '') !== (b.originType || '') ||
-    (a.bottleSize || '') !== (b.bottleSize || '') ||
-    (a.storageLocation || '') !== (b.storageLocation || '') ||
-    Boolean(a.isReturnable) !== Boolean(b.isReturnable) ||
-    (a.returnableUnitName || '') !== (b.returnableUnitName || '') ||
-    (a.depositPerReturnable ?? 0) !== (b.depositPerReturnable ?? 0) ||
-    (a.isActive !== false) !== (b.isActive !== false)
-  ) {
-    return false;
-  }
-  const pkgsA = Array.isArray(a.packagingUnits) ? a.packagingUnits : [];
-  const pkgsB = Array.isArray(b.packagingUnits) ? b.packagingUnits : [];
-  if (pkgsA.length !== pkgsB.length) return false;
-  for (let i = 0; i < pkgsA.length; i += 1) {
-    const u = pkgsA[i];
-    const v = pkgsB[i];
-    if (
-      !u ||
-      !v ||
-      u.unitName !== v.unitName ||
-      u.conversionQty !== v.conversionQty ||
-      (u.containsQty ?? 0) !== (v.containsQty ?? 0) ||
-      (u.parentUnitName || '') !== (v.parentUnitName || '') ||
-      Boolean(u.allowSale) !== Boolean(v.allowSale) ||
-      Boolean(u.allowPurchase) !== Boolean(v.allowPurchase) ||
-      u.salePrice !== v.salePrice ||
-      u.wholesalePrice !== v.wholesalePrice ||
-      u.purchasePrice !== v.purchasePrice ||
-      Boolean(u.isDefaultSale) !== Boolean(v.isDefaultSale)
-    ) {
-      return false;
-    }
-  }
-  return true;
-}
 
 export function SalesPage() {
   const { user, shopId } = useAuth();
@@ -285,20 +239,30 @@ export function SalesPage() {
   const prevAllowedUnitsRef = useRef<
     Map<string, { prod: Product; units: ReturnType<typeof getAllowedSaleUnits> }>
   >(new Map());
+  const prevAllowedUnitsMapRef = useRef<Map<string, ReturnType<typeof getAllowedSaleUnits>> | null>(
+    null
+  );
   const allowedUnitsByProductId = useMemo(() => {
     const prevMap = prevAllowedUnitsRef.current;
+    const prevUnitsMap = prevAllowedUnitsMapRef.current;
     const map = new Map<string, ReturnType<typeof getAllowedSaleUnits>>();
+    let anyChanged = !prevUnitsMap || prevUnitsMap.size !== products.length;
     for (const p of products) {
       const cached = prevMap.get(p.id);
       if (cached && haveSameProductSearchMetadata(cached.prod, p)) {
         map.set(p.id, cached.units);
       } else {
         map.set(p.id, getAllowedSaleUnits(p));
+        anyChanged = true;
       }
+    }
+    if (!anyChanged && prevUnitsMap) {
+      return prevUnitsMap;
     }
     return map;
   }, [products]);
   useEffect(() => {
+    prevAllowedUnitsMapRef.current = allowedUnitsByProductId;
     const next = new Map<string, { prod: Product; units: ReturnType<typeof getAllowedSaleUnits> }>();
     for (const p of products) {
       const units = allowedUnitsByProductId.get(p.id);
@@ -307,74 +271,28 @@ export function SalesPage() {
     prevAllowedUnitsRef.current = next;
   }, [products, allowedUnitsByProductId]);
 
-  const activeProducts = useMemo(
-    () => products.filter((p) => p.isActive !== false),
-    [products]
+  const prevSearchableStateRef = useRef<SearchableProductsReconcileState | null>(null);
+  const searchableProductsState = useMemo(
+    () =>
+      reconcileSearchableProducts(
+        products,
+        { categories, productTemplates },
+        prevSearchableStateRef.current,
+        { includeInactive: false }
+      ),
+    [products, categories, productTemplates]
   );
 
-  const prevSearchableRef = useRef<{
-    categories: typeof categories;
-    productTemplates: typeof productTemplates;
-    byId: Map<string, { prod: Product; item: SearchableProductItem }>;
-  } | null>(null);
+  useEffect(() => {
+    prevSearchableStateRef.current = searchableProductsState;
+  }, [searchableProductsState]);
 
   const searchableItems = useMemo(() => {
     if (products.length > 0) {
-      const prev = prevSearchableRef.current;
-      if (
-        prev &&
-        prev.categories === categories &&
-        prev.productTemplates === productTemplates &&
-        prev.byId.size > 0
-      ) {
-        const result: SearchableProductItem[] = [];
-        const dirtyProducts: Product[] = [];
-        const dirtyIndices: number[] = [];
-
-        for (let i = 0; i < activeProducts.length; i += 1) {
-          const p = activeProducts[i];
-          const cached = prev.byId.get(p.id);
-          if (cached && haveSameProductSearchMetadata(cached.prod, p)) {
-            if (cached.prod.currentStock === p.currentStock) {
-              result.push(cached.item);
-            } else {
-              result.push({ ...cached.item, currentStock: p.currentStock });
-            }
-          } else {
-            dirtyProducts.push(p);
-            dirtyIndices.push(result.length);
-            result.push(null as unknown as SearchableProductItem);
-          }
-        }
-
-        if (dirtyProducts.length > 0) {
-          const builtDirty = mapProductsToSearchable(dirtyProducts, {
-            categories,
-            productTemplates,
-          });
-          for (let j = 0; j < dirtyIndices.length; j += 1) {
-            result[dirtyIndices[j]] = builtDirty[j];
-          }
-        }
-        return result;
-      }
-      return mapProductsToSearchable(activeProducts, { categories, productTemplates });
+      return searchableProductsState.items;
     }
     return (dbFallbackItems || []).filter((i) => i.isActive !== false);
-  }, [products.length, activeProducts, categories, productTemplates, dbFallbackItems]);
-
-  useEffect(() => {
-    if (products.length === 0) return;
-    const byId = new Map<string, { prod: Product; item: SearchableProductItem }>();
-    for (let i = 0; i < activeProducts.length; i += 1) {
-      const p = activeProducts[i];
-      const item = searchableItems[i];
-      if (p && item && p.id === item.id) {
-        byId.set(p.id, { prod: p, item });
-      }
-    }
-    prevSearchableRef.current = { categories, productTemplates, byId };
-  }, [products.length, activeProducts, searchableItems, categories, productTemplates]);
+  }, [products.length, searchableProductsState.items, dbFallbackItems]);
 
   const {
     suggestion: upsellSuggestion,

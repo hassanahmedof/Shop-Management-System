@@ -74,5 +74,75 @@ Measured in `src/services/salesSearchStabilization.test.ts` on a **5,000-product
 - **Unrelated Dead Helpers & Unused Assets:** Pre-existing dead exports (`queryProductsPageFromDatabase`, `queryOwnerCollectionPageSlice`) and unused `public/assets/aistudio/` assets noted in `docs/SALES_SEARCH_SCALABILITY_AUDIT.md` remain untouched in this phase.
 - **Compiled Catalog LRU Window:** `recentCompiledCatalogs` caches the last 4 active catalog topologies; if an unexpected workflow rotates >4 distinct catalog arrays between searches, `getCompiledCatalog` safely falls back to `itemSearchIndexCache` (`WeakMap`) without rebuilding `_searchIdx` strings for unchanged items.
 
-### Git Commit Status
-- **Not Committed (Blocked in Sandbox):** Running `git status` returns `fatal: not a git repository (or any of the parent directories): .git`, and `gh` CLI is not available in this environment. All code, test, and report changes exist locally in `/app/applet` and **must be reviewed, committed, and pushed manually** from your local Git repository.
+### Git Commit Status (Sandbox Environment)
+- **Not Committed (Blocked in Sandbox):** Running `git status` returns `fatal: not a git repository (or any of the parent directories): .git`, and `gh` CLI is not available in this environment. No fabricated commit SHA is claimed; all local files remain in `/app/applet` for manual review, commit, and push.
+
+---
+
+## 6. Phase 2 Investigation: Bounded Catalog Loading Readiness & Guardrails
+
+### Objective & Decision Taken
+Evaluate and, if safe without risking broken search, offline POS, historical accuracy, or missing products, bound startup loading for Owner Sales POS (`shops/{shopId}/products`) and Staff POS (`shops/{shopId}/staffCatalog`), while keeping all Phase 1 search-cache optimizations untouched.
+
+After a complete trace of listeners, queries, `firestore.rules`, `firestore.indexes.json`, `server.ts`, IndexedDB/offline persistence, and downstream consumers, **zero production source files, rules, or indexes were modified**. A safe, partial-free bounded loading cutover cannot be achieved without schema/rules approval, new composite indexes, a 100% production document backfill, and decoupling full-catalog owner consumers. Implementing a partial cutoff (`limit(K)` or prefix-only `orderBy('name').startAt(...)`) would silently break mid-word/multi-keyword search, drop older products, or break KPIs and offline POS.
+
+---
+
+### Full Consumer & Listener Trace
+
+1. **Firestore Listeners (`src/contexts/ShopDataContext.tsx`):**
+   - **Owner:** Subscribes to unbounded `shops/{shopId}/products` (`where('ownerUid', '==', uid)`, both active and inactive) and unbounded `productTemplates`. Runs startup helpers `ensureDefaultCategories` and `ensureProductsActiveStatus` (`shopBase.ts`).
+   - **Staff:** Subscribes to unbounded `shops/{shopId}/staffCatalog` (`where('allowedStaffUids', 'array-contains', user.uid), where('isActive', '==', true), orderBy('name', 'asc')`) and mirrors to `saveCachedStaffCatalog` (`MAX_STAFF_CATALOG_LOCAL_BYTES = 1_500_000` in `src/services/offlineSyncService.ts`; above ~1.5 MB it clears the `localStorage` mirror and relies on Firestore's `persistentLocalCache` in IndexedDB with default 40 MB LRU cap).
+2. **Downstream `products` Consumers Requiring Full Catalog Today:**
+   - `SalesPage.tsx` (active Quick Add + full `productMap` for Edit Sale / historical order lines)
+   - `ProductsPage.tsx` (active + inactive catalog management, search, and `saleItems` pre-delete checks)
+   - `DashboardPage.tsx` (`computeDashboardSummary(products, ...)` for `totalProducts`, `totalStockQuantity`, `totalInventoryValue`, low/out/expiring alerts)
+   - `InventoryPage.tsx`, `PurchasesPage.tsx`, `ReportsPage.tsx`, `AnalyticsPage.tsx`, `StockAdjustmentsPage.tsx`
+   - `SettingsPage.tsx` (`handleManualBackupExport`, supplier/brand/category delete checks, `rebuildAllCatalogProjections`)
+   - `StaffManagementPage.tsx`, `WebsiteOrdersPage.tsx`, `GoogleSheetsSyncContext.tsx`, `useSalesAssistant.ts`
+
+---
+
+### Verified Architectural Blockers
+
+1. **Search Semantics vs. Native Firestore Queries:** `searchProductsCatalog` (`src/services/productSearchService.ts`) requires case-insensitive **mid-word substring** (`cetam` -> `Paracetamol`), **unordered multi-keyword** (`pampers jumbo`), and **7-field cross-attribute matching** (`name`, `brandName`, `categoryName`, `originType`, `bottleSize`, `storageLocation`, plus template `variant`/`searchKeywords` and category `description`), ranked with `currentStock > 0` preference and `Intl.Collator`. Firestore cannot evaluate substring `includes()` or cross-field unordered matching without loading matching candidates or building n-gram/token indexes, and `orderBy('name').startAt(...)` is explicitly disallowed because it breaks mid-word and attribute search.
+2. **Strict `firestore.rules` Allowlists & Mandatory 100% Backfill:** `isValidProduct` (lines 426–473) and `isValidStaffCatalogItem` (lines 314–346) enforce `data.keys().hasOnly([...])`. Production documents currently have neither search token arrays nor `updatedAt` delta-sync indexes in `firestore.indexes.json`. Adding token/delta fields requires explicit rules deployment, new composite indexes, and backfilling 100% of existing documents before client cutover so legacy SKUs do not vanish.
+3. **Full-Catalog Consumer Coupling:** Bounding `ShopDataContext.products` without migrating `DashboardPage` inventory KPIs (`totalInventoryValue`, `totalStockQuantity`, low-stock/expiry counts) to summary rollups and updating `InventoryPage` / `ReportsPage` / `SettingsPage` / `GoogleSheetsSyncContext` to paginated reads would silently break dashboard KPIs, exports, and referential integrity checks.
+4. **Offline Staff POS vs. `server.ts` Endpoint:** `server.ts` proxies requests using the caller's Firebase ID token (`Authorization: Bearer`) and Firestore REST `:runQuery` (no Firebase Admin SDK). Moving catalog search to `server.ts` still reads full data on cold start, becomes stale on direct client->Firestore writes (`createSale`, `createPurchase`, `createStockAdjustment`), and **cannot serve offline Staff POS**, which requires active assigned SKUs cached locally in IndexedDB/localStorage.
+
+---
+
+### Before / After Comparison & Files Changed (Phase 2)
+
+| Dimension | Before Phase 2 Audit | After Phase 2 Guardrails |
+|---|---|---|
+| **Production App Code, Rules, Indexes** | Phase 1 search stabilization active across `productSearchService.ts`, `SalesPage.tsx`, `StaffPortalView.tsx`, `ProductsPage.tsx`, `ShopDataContext.tsx` | **100% unchanged** — no risky partial truncation, no `firestore.rules`/`firestore.indexes.json` changes, no Phase 1 rewrites |
+| **Catalog Loading & Offline Regressions** | Scale (`remainingScalabilityScale.test.ts`), search stabilization (`salesSearchStabilization.test.ts`), and provisioning (`offlineAndProvisioning.test.ts`) suites | **Added `src/services/catalogLoadingGuardrails.test.ts`** (5 regression tests): 10,500-SKU tail-alphabetical & mid-word/multi-keyword search, `queryProductsPageFromDatabase` exact `pageSize` & `pageSize+1` boundaries, empty/unauth role guards, inactive SKU preservation, deleted-SKU safety, and multi-sale offline queue -> offline pause -> idempotent reconnect sync |
+| **Firestore Read/Write Impact** | Unbounded cold-start snapshots cached in IndexedDB (`persistentLocalCache`) | **0 additional recurring reads or writes**; no new indexes or rules writes |
+| **Cold-Start & Offline Behavior** | Cold start downloads active/owner catalog once into IndexedDB; offline staff POS deducts pending sales locally via `applyPendingSalesToCatalog` and syncs sequentially on reconnect | Preserved verbatim and verified under offline -> reconnect replay simulation |
+
+#### Exact Files Added / Updated in Phase 2
+1. `src/services/catalogLoadingGuardrails.test.ts` *(New — test-only)*
+2. `docs/SALES_SEARCH_OPTIMIZATION_REPORT.md` *(Updated — single consolidated report)*
+
+---
+
+### Updated Verification & Build Results
+
+| Check | Command | Result |
+|---|---|---|
+| Guardrail Regression Suite | `npx vitest run src/services/catalogLoadingGuardrails.test.ts` | **Passed** — **5 / 5 tests passed** |
+| TypeScript / Lint Check | `npx tsc --noEmit` & `lint_applet` | **Passed** (0 errors) |
+| Full Vitest Suite | `npx vitest run --reporter=dot` | **Passed** — **48 test files, 233 / 233 tests passed** (`96.37s`) |
+| Production Build | `npm run build` & `compile_applet` | **Succeeded** — `dist/` (`6,480,232` bytes across 51 files) & `dist-server/server.js` (`194,863` bytes) |
+| Git Status Check | `git status` | `fatal: not a git repository (or any of the parent directories): .git` (**Not committed in sandbox; no commit SHA**) |
+
+---
+
+### Recommended Safest Next Step (Pending User Approval & Schema/Index Migration)
+
+Do **not** cap `ShopDataContext.products` or `staffCatalog` with `limit(N)` or prefix queries. When ready to optimize cold-start reads for >10,000 SKUs, execute this staged migration in strict order:
+1. **Step A (Client + Rollups, Zero Truncation):** Add maintained inventory summary rollups (`totalProducts`, `totalStockQuantity`, `totalInventoryValue`, low/out/expiring buckets) on `shopSummaries` for `DashboardPage`, and switch `SettingsPage` backups/referential checks and `GoogleSheetsSyncContext` to paginated `startAfter` database queries.
+2. **Step B (Approved Rules, Indexes & 100% Backfill):** Update `firestore.rules` allowlists (`hasOnly`) and `firestore.indexes.json` to permit indexed `updatedAtMs` delta cursors on `products` and `staffCatalog`, then run an explicit, verified backfill across 100% of existing documents before deploying client query changes.
+3. **Step C (Delta-Synced Local Catalog + Explicit IndexedDB Sizing):** Configure `CACHE_SIZE_UNLIMITED` (or explicit persistent cache threshold) alongside `getDocs(where('updatedAtMs', '>', lastSyncMs))` + small change-feed/tombstone listener so both Owner POS and Offline Staff POS load **O(changed SKUs)** on startup while preserving full in-memory substring/multi-keyword search and 100% offline capability.
+

@@ -374,8 +374,10 @@ describe('Active / Inactive product enforcement across search, upsells, and Fire
 
     expect(state.docs.get(`shops/${UID}/products/p_toggle`)?.isActive).toBe(false);
     expect(state.docs.get(`shops/${UID}/products/p_toggle`)?.currentStock).toBe(35);
-    expect(state.docs.get(`shops/${UID}/staffCatalog/p_toggle`)?.isActive).toBe(false);
-    expect(state.docs.get(`shops/${UID}/storefrontCatalog/p_toggle`)?.isActive).toBe(false);
+    await vi.waitFor(() => {
+      expect(state.docs.get(`shops/${UID}/staffCatalog/p_toggle`)?.isActive).toBe(false);
+      expect(state.docs.get(`shops/${UID}/storefrontCatalog/p_toggle`)?.isActive).toBe(false);
+    });
 
     // Reactivate product
     await updateProduct(UID, prod.id, {
@@ -398,8 +400,10 @@ describe('Active / Inactive product enforcement across search, upsells, and Fire
 
     expect(state.docs.get(`shops/${UID}/products/p_toggle`)?.isActive).toBe(true);
     expect(state.docs.get(`shops/${UID}/products/p_toggle`)?.currentStock).toBe(35);
-    expect(state.docs.get(`shops/${UID}/staffCatalog/p_toggle`)?.isActive).toBe(true);
-    expect(state.docs.get(`shops/${UID}/storefrontCatalog/p_toggle`)?.isActive).toBe(true);
+    await vi.waitFor(() => {
+      expect(state.docs.get(`shops/${UID}/staffCatalog/p_toggle`)?.isActive).toBe(true);
+      expect(state.docs.get(`shops/${UID}/storefrontCatalog/p_toggle`)?.isActive).toBe(true);
+    });
   });
 
   it('rejects inactive products in createSale and allows reactivation + legacy omitted isActive', async () => {

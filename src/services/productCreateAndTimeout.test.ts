@@ -13,6 +13,7 @@ const state = vi.hoisted(() => ({
   hangProductGetDoc: false,
   hangProjectionExistsGetDoc: false,
   hangNextBatchCommit: false,
+  rejectNextBatchCommitWith: null as Error | null,
   rejectStaffQueryWith: null as Error | null,
   resolveHungStaff: null as (() => void) | null,
   resolveHungOrders: null as (() => void) | null,
@@ -229,6 +230,11 @@ vi.mock('firebase/firestore', () => {
       },
       async commit() {
         state.batchCommitAttempts += 1;
+        if (state.rejectNextBatchCommitWith) {
+          const err = state.rejectNextBatchCommitWith;
+          state.rejectNextBatchCommitWith = null;
+          throw err;
+        }
         if (state.hangNextBatchCommit) {
           state.hangNextBatchCommit = false;
           await new Promise<void>((resolve) => {
@@ -270,7 +276,7 @@ import {
   setStorefrontCatalogEnabled,
   syncCatalogProjectionsForProducts,
 } from './catalogProjectionService';
-import { createProduct } from './productService';
+import { createProduct, updateProduct } from './productService';
 
 const SHOP_ID = 'shop_timeout_test';
 
@@ -297,7 +303,7 @@ function setupMockStorage() {
   } as Storage;
 }
 
-describe('createProduct non-blocking sync & catalogProjectionService timeout protection', () => {
+describe('createProduct/updateProduct non-blocking sync & catalogProjectionService timeout protection', () => {
   beforeEach(() => {
     state.docs.clear();
     state.autoIdSeq = 1;
@@ -309,6 +315,7 @@ describe('createProduct non-blocking sync & catalogProjectionService timeout pro
     state.hangProductGetDoc = false;
     state.hangProjectionExistsGetDoc = false;
     state.hangNextBatchCommit = false;
+    state.rejectNextBatchCommitWith = null;
     state.rejectStaffQueryWith = null;
     state.resolveHungStaff = null;
     state.resolveHungOrders = null;
@@ -677,5 +684,218 @@ describe('createProduct non-blocking sync & catalogProjectionService timeout pro
     ) as StaffCatalogItem | undefined;
     expect(finalStaffDoc?.name).toBe('Fresh Name');
     expect(finalStaffDoc?.salePrice).toBe(25);
+  });
+
+  it('returns from updateProduct immediately after batch.commit() even when background projection sync hangs or fails, and enqueues retry without unhandled rejections', async () => {
+    const unhandled: unknown[] = [];
+    const onUnhandled = (reason: unknown) => {
+      unhandled.push(reason);
+    };
+    process.on('unhandledRejection', onUnhandled);
+
+    try {
+      state.docs.set(`shops/${SHOP_ID}/staff/s1`, {
+        ownerUid: SHOP_ID,
+        authUid: 'staff_uid_a',
+        isActive: true,
+        permissions: { canAddSales: true, canViewStock: true },
+      });
+      state.docs.set(`shops/${SHOP_ID}/products/prod_upd_1`, {
+        ownerUid: SHOP_ID,
+        name: 'Initial Tea',
+        categoryId: 'cat_1',
+        categoryName: 'Drinks',
+        brandId: 'br_1',
+        brandName: 'Tapal',
+        purchasePrice: 70,
+        salePrice: 85,
+        wholesalePrice: 80,
+        currentStock: 12,
+        minStockLevel: 2,
+        maxStockLevel: 50,
+        unit: 'Pack',
+        baseUnit: 'Pack',
+        packagingUnits: [{ name: 'Pack', conversionFactor: 1, salePrice: 85, wholesalePrice: 80, isBase: true }],
+        originType: '',
+        bottleSize: '',
+        storageLocation: '',
+        isReturnable: false,
+        returnableUnitName: '',
+        depositPerReturnable: 0,
+        emptyContainersOnHand: 0,
+        supplierId: 'sup_1',
+        supplierName: 'Main',
+        expiryDate: '',
+        profitMarginPct: 17.6,
+        isActive: true,
+      });
+
+      // 1. Healthy update commits immediately and updates staffCatalog & storefrontCatalog in background
+      await updateProduct(SHOP_ID, 'prod_upd_1', {
+        name: 'Updated Tea',
+        categoryId: 'cat_1',
+        categoryName: 'Drinks',
+        brandId: 'br_1',
+        brandName: 'Tapal',
+        purchasePrice: 72,
+        salePrice: 90.2,
+        wholesalePrice: 85.1,
+        minStockLevel: 2,
+        maxStockLevel: 50,
+        unit: 'Pack',
+        baseUnit: 'Pack',
+        supplierId: 'sup_1',
+        supplierName: 'Main',
+        expiryDate: '',
+        isActive: true,
+      });
+
+      expect(state.docs.get(`shops/${SHOP_ID}/products/prod_upd_1`)?.name).toBe('Updated Tea');
+      expect(state.docs.get(`shops/${SHOP_ID}/products/prod_upd_1`)?.salePrice).toBe(91);
+      expect(state.sheetsTasks).toHaveLength(1);
+      await vi.waitFor(() => {
+        const sc = state.docs.get(
+          `shops/${SHOP_ID}/staffCatalog/prod_upd_1`
+        ) as StaffCatalogItem | undefined;
+        const sf = state.docs.get(
+          `shops/${SHOP_ID}/storefrontCatalog/prod_upd_1`
+        ) as StorefrontCatalogItem | undefined;
+        expect(sc?.name).toBe('Updated Tea');
+        expect(sc?.salePrice).toBe(91);
+        expect(sf?.name).toBe('Updated Tea');
+        expect(sf?.salePrice).toBe(91);
+      });
+
+      // 2. Hung projection sync must not block updateProduct and must enqueue retry on timeout
+      clearCachedCatalogProjectionContext(SHOP_ID);
+      clearCatalogProjectionRetries(SHOP_ID);
+      state.hangStaffQuery = true;
+      const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+
+      const start = Date.now();
+      await updateProduct(SHOP_ID, 'prod_upd_1', {
+        name: 'Tea Hang Test',
+        categoryId: 'cat_1',
+        categoryName: 'Drinks',
+        brandId: 'br_1',
+        brandName: 'Tapal',
+        purchasePrice: 72,
+        salePrice: 99,
+        wholesalePrice: 92,
+        minStockLevel: 2,
+        maxStockLevel: 50,
+        unit: 'Pack',
+        baseUnit: 'Pack',
+        supplierId: 'sup_1',
+        supplierName: 'Main',
+        expiryDate: '',
+        isActive: true,
+      });
+      const elapsed = Date.now() - start;
+
+      expect(elapsed).toBeLessThan(35);
+      expect(state.docs.get(`shops/${SHOP_ID}/products/prod_upd_1`)?.salePrice).toBe(99);
+
+      await vi.waitFor(() => {
+        expect(loadCatalogProjectionRetries(SHOP_ID)).toContain('prod_upd_1');
+        expect(warnSpy).toHaveBeenCalled();
+      });
+
+      state.hangStaffQuery = false;
+      state.resolveHungStaff?.();
+      await new Promise((r) => setTimeout(r, 25));
+
+      expect(
+        (state.docs.get(`shops/${SHOP_ID}/staffCatalog/prod_upd_1`) as StaffCatalogItem | undefined)
+          ?.salePrice
+      ).toBe(91);
+
+      // 3. Immediate projection error must not reject committed updateProduct and must enqueue retry
+      clearCatalogProjectionRetries(SHOP_ID);
+      clearCachedCatalogProjectionContext(SHOP_ID);
+      warnSpy.mockClear();
+      state.rejectStaffQueryWith = new Error('Simulated Firestore unavailability');
+
+      await updateProduct(SHOP_ID, 'prod_upd_1', {
+        name: 'Tea Error Test',
+        categoryId: 'cat_1',
+        categoryName: 'Drinks',
+        brandId: 'br_1',
+        brandName: 'Tapal',
+        purchasePrice: 75,
+        salePrice: 105,
+        wholesalePrice: 98,
+        minStockLevel: 2,
+        maxStockLevel: 50,
+        unit: 'Pack',
+        baseUnit: 'Pack',
+        supplierId: 'sup_1',
+        supplierName: 'Main',
+        expiryDate: '',
+        isActive: true,
+      });
+
+      expect(state.docs.get(`shops/${SHOP_ID}/products/prod_upd_1`)?.salePrice).toBe(105);
+      await vi.waitFor(() => {
+        expect(loadCatalogProjectionRetries(SHOP_ID)).toContain('prod_upd_1');
+        expect(warnSpy).toHaveBeenCalled();
+      });
+
+      warnSpy.mockRestore();
+      expect(unhandled).toHaveLength(0);
+    } finally {
+      process.off('unhandledRejection', onUnhandled);
+    }
+  });
+
+  it('still throws and skips projection retry and Sheets sync when updateProduct batch.commit() fails', async () => {
+    state.docs.set(`shops/${SHOP_ID}/products/prod_fail_1`, {
+      ownerUid: SHOP_ID,
+      name: 'Original Soap',
+      categoryId: 'cat_1',
+      categoryName: 'Bath',
+      brandId: 'br_1',
+      brandName: 'CleanCo',
+      purchasePrice: 40,
+      salePrice: 55,
+      wholesalePrice: 50,
+      currentStock: 8,
+      minStockLevel: 2,
+      maxStockLevel: 20,
+      unit: 'Piece',
+      baseUnit: 'Piece',
+      supplierId: 'sup_1',
+      supplierName: 'Main',
+      expiryDate: '',
+      isActive: true,
+    });
+
+    state.rejectNextBatchCommitWith = new Error('Simulated batch update failure');
+
+    await expect(
+      updateProduct(SHOP_ID, 'prod_fail_1', {
+        name: 'Failed Soap Update',
+        categoryId: 'cat_1',
+        categoryName: 'Bath',
+        brandId: 'br_1',
+        brandName: 'CleanCo',
+        purchasePrice: 45,
+        salePrice: 65,
+        wholesalePrice: 60,
+        minStockLevel: 2,
+        maxStockLevel: 20,
+        unit: 'Piece',
+        baseUnit: 'Piece',
+        supplierId: 'sup_1',
+        supplierName: 'Main',
+        expiryDate: '',
+        isActive: true,
+      })
+    ).rejects.toThrow(/Simulated batch update failure/);
+
+    expect(state.docs.get(`shops/${SHOP_ID}/products/prod_fail_1`)?.name).toBe('Original Soap');
+    expect(state.docs.get(`shops/${SHOP_ID}/products/prod_fail_1`)?.salePrice).toBe(55);
+    expect(loadCatalogProjectionRetries(SHOP_ID)).toHaveLength(0);
+    expect(state.sheetsTasks).toHaveLength(0);
   });
 });

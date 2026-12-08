@@ -284,6 +284,36 @@ Do **not** cap `ShopDataContext.products` or `staffCatalog` with `limit(N)` or p
 | Production Build | `npm run build` & `compile_applet` | **Passed** — `dist/assets/ProductsPage-DMm7dYwP.js` (`109.89 kB` / `21.05 kB` gzip), `dist/assets/index-DacbbYEU.js` (`1,527.49 kB` / `443.56 kB` gzip), `dist-server/server.js` (`192.1kb`) |
 | Git Status Check | `git status` | `fatal: not a git repository (or any of the parent directories): .git` (**Sandbox has no `.git` repo; local changes remain in `/app/applet`**) |
 
+---
+
+## 10. Non-Blocking `updateProduct` Catalog Projection Sync Fix
+
+### Summary of Change
+
+| Area | Before (Verified in Code) | After (Implemented) |
+|---|---|---|
+| **`updateProduct` Post-Commit Projection Sync (`src/services/productService.ts`)** | `updateProduct` called `await batch.commit();` and then `await syncCatalogProjectionsForProducts(uid, [productId]);`, causing a slow or failing projection sync to block or falsely report failure for an already-committed product update. | Preserved `await batch.commit();` intact as an awaited operation (product fields, whole-rupee pricing, audit log, and validation unchanged) and replaced the blocking projection `await` with the existing non-blocking pattern from `createProduct`: `void syncCatalogProjectionsForProducts(uid, [productId]).catch((projErr) => { enqueueCatalogProjectionRetry(uid, [productId]); console.warn('Background catalog projection sync failed after product update:', projErr); });` while preserving `enqueueSheetsBackgroundTask(...)`. |
+
+### Exact Files Modified
+1. `src/services/productService.ts` — Made `syncCatalogProjectionsForProducts(uid, [productId])` non-blocking after `await batch.commit()` inside `updateProduct`, queuing `enqueueCatalogProjectionRetry(uid, [productId])` and logging a warning on failure.
+2. `src/services/group2Phase3CatalogSync.test.ts` — Updated post-`updateProduct` assertions on `staffCatalog` / `storefrontCatalog` to await background completion via `vi.waitFor(...)`.
+3. `src/services/productActiveStatus.test.ts` — Updated post-`updateProduct` assertions on `staffCatalog` / `storefrontCatalog` to await background completion via `vi.waitFor(...)` while continuing to verify immediate `products` document updates synchronously after `await updateProduct(...)`.
+4. `src/services/productCreateAndTimeout.test.ts` — Added regression tests covering healthy `updateProduct` background projection sync, non-blocking completion under hung or failing projection queries with `enqueueCatalogProjectionRetry` queueing and zero unhandled rejections, and preserved error propagation + skipped retry/Sheets queueing when `batch.commit()` fails.
+5. `docs/SALES_SEARCH_OPTIMIZATION_REPORT.md` — Appended this Section 10 summary.
+
+> **Business Logic & Security Confirmation:** Zero changes were made to `firestore.rules`, `firestore.indexes.json`, product update calculations, validation, Firestore batch contents, stock, FIFO, audit logs, permissions, `enqueueSheetsBackgroundTask`, or live deployments.
+
+### Verification Commands & Actual Results
+
+| Check | Command | Exact Result |
+|---|---|---|
+| TypeScript Checks & Unused Analysis | `npm run typecheck && npm run typecheck:app && npm run typecheck:server && npx tsc --noEmit -p tsconfig.test.json && npx tsc --noEmit -p tsconfig.app.json --noUnusedLocals --noUnusedParameters --allowUnreachableCode false` | **Passed** (`0` errors) |
+| ESLint Check | `npx eslint .` | **Passed** (`0` errors, `0` warnings) |
+| Targeted Product & Projection Suites | `npx vitest run src/services/productCreateAndTimeout.test.ts src/services/group2Phase3CatalogSync.test.ts src/services/productActiveStatus.test.ts` | **Passed** — `3` test files, `14 / 14` tests passed (`5.02s`) |
+| Full Test Suite | `npm test -- --reporter=dot` | **Passed** — `53` test files, `248 / 248` tests passed (`84.93s`) |
+| Production Build | `npm run build` | **Passed** — `dist/assets/ProductsPage-BRe3fGqR.js` (`109.99 kB` / `21.07 kB` gzip), `dist/assets/index-C3SFPBr-.js` (`1,527.49 kB` / `443.56 kB` gzip), `dist-server/server.js` (`192.1kb`) |
+
+
 
 
 

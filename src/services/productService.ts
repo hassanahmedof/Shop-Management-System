@@ -302,7 +302,10 @@ export async function updateProduct(
     });
 
     await batch.commit();
-    await syncCatalogProjectionsForProducts(uid, [productId]);
+    void syncCatalogProjectionsForProducts(uid, [productId]).catch((projErr) => {
+      enqueueCatalogProjectionRetry(uid, [productId]);
+      console.warn('Background catalog projection sync failed after product update:', projErr);
+    });
     enqueueSheetsBackgroundTask({
       dedupeId: `${productId}:update:${Date.now()}`,
       shopId: uid,

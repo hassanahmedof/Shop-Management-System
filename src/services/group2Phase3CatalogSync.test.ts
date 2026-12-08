@@ -522,17 +522,19 @@ describe('Group 2 Phase 3 — Write-Through Catalog Projections & Listener Remov
       expiryDate: createdProduct.expiryDate,
       isActive: true,
     });
-    expect(
-      (state.docs.get(`shops/${SHOP_ID}/staffCatalog/${createdId}`) as unknown as StaffCatalogItem)
-        .salePrice
-    ).toBe(95);
-    expect(
-      (
-        state.docs.get(
-          `shops/${SHOP_ID}/storefrontCatalog/${createdId}`
-        ) as unknown as StorefrontCatalogItem
-      ).name
-    ).toBe('Paracetamol Extra');
+    await vi.waitFor(() => {
+      expect(
+        (state.docs.get(`shops/${SHOP_ID}/staffCatalog/${createdId}`) as unknown as StaffCatalogItem)
+          ?.salePrice
+      ).toBe(95);
+      expect(
+        (
+          state.docs.get(
+            `shops/${SHOP_ID}/storefrontCatalog/${createdId}`
+          ) as unknown as StorefrontCatalogItem
+        )?.name
+      ).toBe('Paracetamol Extra');
+    });
 
     // 3. createSale -> decrement stock reflected write-through after flush
     const currentProd = () =>

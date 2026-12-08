@@ -169,7 +169,7 @@ describe('server Discord low_inventory embeds, limits, authorization & deduplica
     ]);
 
     const webhookCalls: Array<{ embeds: unknown[] }> = [];
-    globalThis.fetch = vi.fn(async (url: RequestInfo | URL, init?: RequestInit) => {
+    globalThis.fetch = vi.fn(async (url: Parameters<typeof fetch>[0], init?: RequestInit) => {
       const urlStr = String(url);
       if (urlStr.startsWith('https://discord.com/api/webhooks/')) {
         webhookCalls.push(JSON.parse(String(init?.body || '{}')) as { embeds: unknown[] });

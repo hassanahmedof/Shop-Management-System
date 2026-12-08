@@ -187,4 +187,53 @@ Do **not** cap `ShopDataContext.products` or `staffCatalog` with `limit(N)` or p
 ### Git Commit & Environment Status
 - **Not Committed or Pushed:** `git status` returns `fatal: not a git repository (or any of the parent directories): .git` in this sandbox, so no commit SHA or GitHub push link can be generated here. All Phase 1 changes remain locally in `/app/applet` for manual commit/push, and execution stopped cleanly after Phase 1 awaiting your explicit approval before any Phase 2/Phase 3 work.
 
+---
+
+## 8. Phase 2 Code Splitting, TypeScript Split & Static Asset Verification
+
+### Before / After Summary
+
+| Area | Before (Verified in Code) | After (Phase 2 Implemented or Intentionally Retained/Skipped) |
+|---|---|---|
+| **1. Route-Level Code Splitting (`src/App.tsx`)** | All 14 lazy-loaded views (`ActivityLogsPage`, `AnalyticsPage`, `DashboardPage`, `ExpensesPage`, `InventoryPage`, `ProductsPage`, `PurchasesPage`, `ReportsPage`, `SalesPage`, `SettingsPage`, `StaffManagementPage`, `StaffPortalView`, `StockAdjustmentsPage`, `WebsiteOrdersPage`) already use `React.lazy()` + `<Suspense fallback={<PageSuspenseFallback />}>`. | **Left Untouched (Already Complete):** Verified all 14 page modules emit separate production chunks in `dist/assets/` and are referenced dynamically by `dist/assets/index-*.js`. |
+| **2. TypeScript Configuration Split (`tsconfig.json`, `tsconfig.app.json`, `tsconfig.server.json`, `tsconfig.test.json`, `package.json`)** | Single root `tsconfig.json` mixed `"types": ["vite/client"]` and `"DOM"` across browser code (`src/`), Node code (`server.ts`, `server/`), tooling (`vite.config.ts`, `vitest.config.ts`), and Vitest tests (`src/**/*.test.*` using `node:fs`/`process.cwd()`/`server/googleSheetsService` alongside `localStorage`). | **Safely Split via Project References:**<br>- `tsconfig.app.json`: strict browser/Vite/React client code (`src/`, `shared/`, excluding `**/*.test.ts(x)`) with `"types": ["vite/client"]` and `["ES2022", "DOM", "DOM.Iterable"]`.<br>- `tsconfig.server.json`: strict Node/server code (`server.ts`, `server/`, non-test `shared/`, `src/types/shop.ts`, `vite.config.ts`, `vitest.config.ts`, `firestore.rules.test.ts`, excluding `**/*.test.ts(x)`) with `"types": ["node"]` and `["ES2022"]` (no `DOM`).<br>- `tsconfig.test.json`: Vitest suites (`src/**/*.test.ts(x)`, `shared/**/*.test.ts`, `server/**/*.test.ts`, `firestore.rules.test.ts`) referencing `tsconfig.app.json` and `tsconfig.server.json` with `["vite/client", "node"]` + `DOM`, preventing Node or DOM leakage into production configs without silently excluding any file.<br>- Fixed `server/discordNotifierLowInventory.test.ts:172` (`RequestInfo \| URL` -> `Parameters<typeof fetch>[0]`) so server tests do not rely on DOM globals.<br>- Updated `package.json` with `typecheck:app`, `typecheck:server`, `typecheck` (`tsc -b`), and `lint` (`npm run typecheck && eslint .`) so `tsc --noEmit` on the empty solution root never silently skips checking files. |
+| **3. Static Assets & Vite (`vite.config.ts`, `public/assets/aistudio/`)** | `src/assets/` does not currently exist in the workspace; `public/assets/aistudio/` contains `de5e09af727cfebcec5349fc8760382a_75ebdde0.jpg` (`399,135` bytes) and `original-7169d40663fb75a13bdee2d6bf6ca8f6_a0709e9f.png` (`1,425,346` bytes) with zero references in `src/`, `server/`, `shared/`, `index.html`, `metadata.json`, or `server.ts`. `vite.config.ts` includes `copy-unbundled-src-assets` (`"Do not remove."`) to copy `src/assets` into `dist/src/assets` on build. | **Retained Untouched (Intentional):**<br>- Kept `copy-unbundled-src-assets` in `vite.config.ts`: it exists to preserve root-relative `/src/assets/...` URLs (such as runtime/template `generate_image` assets) in `dist/` builds, guards with `fs.existsSync(srcAssets)`, and adds zero overhead when `src/assets/` is absent.<br>- Kept `public/assets/aistudio/*`: Vite copies them byte-for-byte to `dist/assets/aistudio/*`, avoiding breakage if external AI Studio hosting references those URLs. |
+
+### Exact Files Changed (Phase 2)
+1. `tsconfig.app.json` *(New)* — Client browser/Vite/React composite TypeScript project config (`declarationDir`/`tsBuildInfoFile` under gitignored `node_modules/.tmp/`).
+2. `tsconfig.server.json` *(New)* — Server Node TypeScript project config without DOM/Vite client types.
+3. `tsconfig.test.json` *(New)* — Test project config referencing `tsconfig.app.json` and `tsconfig.server.json` so 100% of `.test.ts`/`.test.tsx` files remain strictly checked.
+4. `tsconfig.json` — Converted to solution-style root `"files": []` with `"references"` to `tsconfig.app.json`, `tsconfig.server.json`, and `tsconfig.test.json`.
+5. `package.json` — Added `typecheck:app`, `typecheck:server`, and `typecheck` scripts; updated `lint` to `npm run typecheck && eslint .`.
+6. `eslint.config.mjs` — Updated comment to reference `tsc -b` (`npm run typecheck`).
+7. `server/discordNotifierLowInventory.test.ts` — Replaced DOM-global `RequestInfo | URL` annotation on line 172 with standard `Parameters<typeof fetch>[0]`.
+8. `docs/SALES_SEARCH_OPTIMIZATION_REPORT.md` — Appended this Phase 2 verification and implementation section.
+
+> **Business Logic & Security Confirmation:** Zero changes were made to sales, purchases, expenses, stock calculations, FIFO, inventory, financial reports, authentication, permissions, `firestore.rules`, `firestore.indexes.json`, database schema, Firebase configuration, or production data. No unnecessary dependencies were added, and nothing was deployed.
+
+### Verification, Intermediate Failures & Final Test Results
+
+- **Initial Failures Caught & Fixed During Verification:**
+  1. `npx tsc --noEmit -p tsconfig.server.json` initially caught `server/discordNotifierLowInventory.test.ts(172,42): error TS2552: Cannot find name 'RequestInfo'` because DOM types had been removed from server checking; fixed with `Parameters<typeof fetch>[0]`.
+  2. Initial `tsconfig.app.json` check including `src/**/*.test.ts` caught 7 Vitest test files under `src/services/` importing `node:fs`/`node:path`/`process.cwd()` or `../../server/googleSheetsService` / `../../firestore.rules.test`; isolated production browser/Node boundaries cleanly via `tsconfig.test.json` so zero files are excluded while keeping production client and server types separate.
+  3. `npx tsc -b --noEmit` failed with `TS6310: Referenced project ... may not disable emit` under composite project references; resolved by using `"typecheck": "tsc -b"` (emitting declarations/tsbuildinfo solely inside gitignored `node_modules/.tmp/`).
+
+- **Final Passing Checks:**
+
+| Check | Command | Exact Result |
+|---|---|---|
+| Client TypeScript Check | `npm run typecheck:app` (`tsc --noEmit -p tsconfig.app.json`) | **Passed** (`0` errors) |
+| Server TypeScript Check | `npm run typecheck:server` (`tsc --noEmit -p tsconfig.server.json`) | **Passed** (`0` errors) |
+| Composite Project-Ref Type Check | `rm -rf node_modules/.tmp && npm run typecheck` (`tsc -b`) | **Passed** (`0` errors; `150 / 150` `.ts`/`.tsx` files covered, `0` uncovered) |
+| ESLint & Combined Lint | `npx eslint .` & `npm run lint` (`lint_applet`) | **Passed** (`0` errors, `0` warnings) |
+| Full Test Suite | `npm test -- --reporter=dot` | **Passed** — `51` test files, `240 / 240` tests passed (`117.08s`) |
+| Production Build | `npm run build` & `compile_applet` | **Passed** — `dist/` (`51` files), `dist-server/server.js` (`192.1kb`) |
+| Lazy-Loaded Pages & Asset URLs | Node verification against `dist/` | **Passed** — `14 / 14` lazy page chunks present in `dist/assets/` & referenced by `dist/assets/index-*.js`; both `public/assets/aistudio/*` files verified byte-for-byte in `dist/assets/aistudio/*` |
+
+### Remaining Risks & Git Status
+- **Unused Hosted Assets Size:** `public/assets/aistudio/` (`~1.74 MiB` across two images) remains unreferenced in application code; retained intentionally until external hosting dependency is confirmed.
+- **Vite 8 Config Warning & Entry Bundle Size:** `vite build` notes `__dirname` in `vite.config.ts:22` (`configLoader: 'native'` future deprecation) and `dist/assets/index-*.js` remains `1,525.50 kB` (`442.95 kB` gzip). Both were left untouched to preserve asset plugin behavior and avoid unapproved build/chunk refactors.
+- **Sandbox Git Status:** `/app/applet` has no `.git` directory (`fatal: not a git repository`), so changes could not be committed or pushed to GitHub from this environment. Execution stopped after Phase 2 awaiting explicit approval before Phase 3.
+
+
 

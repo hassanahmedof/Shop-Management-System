@@ -6,7 +6,7 @@ export default [
       'dist/**/*',
       'dist-server/**/*',
       'node_modules/**/*',
-      // TypeScript 7.0.2 is enforced strictly via `tsc --noEmit`;
+      // TypeScript 7.0.2 is enforced strictly via `tsc -b` (`npm run typecheck`);
       // @typescript-eslint/parser@8.x currently throws on TS 7.0.
       '**/*.ts',
       '**/*.tsx',

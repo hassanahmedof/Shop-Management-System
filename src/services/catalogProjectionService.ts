@@ -41,6 +41,7 @@ export const DEFAULT_CATALOG_PROJECTION_TIMEOUT_MS = 10_000;
 
 let configuredProjectionTimeoutMs = DEFAULT_CATALOG_PROJECTION_TIMEOUT_MS;
 let syncEpochCounter = 0;
+let retryEnqueueSeqCounter = 0;
 
 export class CatalogProjectionTimeoutError extends Error {
   readonly code = 'CATALOG_PROJECTION_TIMEOUT';
@@ -76,6 +77,8 @@ const projectionContextCache = new Map<string, CachedProjectionContext>();
 const pendingScheduledProductIds = new Map<string, Set<string>>();
 const pendingScheduledTimers = new Map<string, ReturnType<typeof setTimeout>>();
 const latestProductSyncEpoch = new Map<string, number>();
+const shopCommitQueue = new Map<string, Promise<void>>();
+const lastRetryEnqueueSeq = new Map<string, number>();
 
 interface ProjectionTimeoutGuard {
   deadlineAt: number;
@@ -172,6 +175,7 @@ export function clearCachedCatalogProjectionContext(shopId?: string): void {
         latestProductSyncEpoch.delete(key);
       }
     }
+    shopCommitQueue.delete(shopId);
     return;
   }
   projectionContextCache.clear();
@@ -181,6 +185,7 @@ export function clearCachedCatalogProjectionContext(shopId?: string): void {
   pendingScheduledTimers.clear();
   pendingScheduledProductIds.clear();
   latestProductSyncEpoch.clear();
+  shopCommitQueue.clear();
   configuredProjectionTimeoutMs = DEFAULT_CATALOG_PROJECTION_TIMEOUT_MS;
 }
 
@@ -256,7 +261,12 @@ export function loadCatalogProjectionRetries(shopId: string): string[] {
     const parsed = JSON.parse(raw);
     if (!Array.isArray(parsed)) return [];
     return Array.from(
-      new Set(parsed.filter((id): id is string => typeof id === 'string' && id.trim().length > 0))
+      new Set(
+        parsed
+          .filter((id): id is string => typeof id === 'string')
+          .map((id) => id.trim())
+          .filter(Boolean)
+      )
     );
   } catch {
     return [];
@@ -267,12 +277,20 @@ function saveCatalogProjectionRetries(shopId: string, productIds: string[]): voi
   if (!shopId) return;
   try {
     if (typeof localStorage === 'undefined') return;
-    if (productIds.length === 0) {
+    const cleaned = Array.from(
+      new Set(
+        productIds
+          .filter((id): id is string => typeof id === 'string')
+          .map((id) => id.trim())
+          .filter(Boolean)
+      )
+    );
+    if (cleaned.length === 0) {
       localStorage.removeItem(`${CATALOG_PROJECTION_RETRY_PREFIX}${shopId}`);
     } else {
       localStorage.setItem(
         `${CATALOG_PROJECTION_RETRY_PREFIX}${shopId}`,
-        JSON.stringify(Array.from(new Set(productIds)))
+        JSON.stringify(cleaned)
       );
     }
   } catch {
@@ -282,12 +300,62 @@ function saveCatalogProjectionRetries(shopId: string, productIds: string[]): voi
 
 export function enqueueCatalogProjectionRetry(shopId: string, productIds: string[]): void {
   if (!shopId || productIds.length === 0) return;
+  const cleaned = Array.from(
+    new Set(
+      productIds
+        .filter((id): id is string => typeof id === 'string')
+        .map((id) => id.trim())
+        .filter(Boolean)
+    )
+  );
+  if (cleaned.length === 0) return;
+  for (const pid of cleaned) {
+    lastRetryEnqueueSeq.set(`${shopId}::${pid}`, ++retryEnqueueSeqCounter);
+  }
   const existing = loadCatalogProjectionRetries(shopId);
-  const merged = Array.from(new Set([...existing, ...productIds.filter(Boolean)]));
+  const merged = Array.from(new Set([...existing, ...cleaned]));
   saveCatalogProjectionRetries(shopId, merged);
 }
 
+function snapshotCatalogProjectionRetries(shopId: string): {
+  ids: string[];
+  seqById: Map<string, number>;
+} {
+  const ids = loadCatalogProjectionRetries(shopId);
+  const seqById = new Map<string, number>();
+  for (const pid of ids) {
+    seqById.set(pid, lastRetryEnqueueSeq.get(`${shopId}::${pid}`) ?? 0);
+  }
+  return { ids, seqById };
+}
+
+function removeCatalogProjectionRetries(
+  shopId: string,
+  processedIds: string[],
+  snapshotSeqById: Map<string, number>
+): void {
+  if (!shopId || processedIds.length === 0) return;
+  const processedSet = new Set(processedIds);
+  const current = loadCatalogProjectionRetries(shopId);
+  if (current.length === 0) return;
+  const remaining = current.filter((pid) => {
+    if (!processedSet.has(pid)) return true;
+    const currentSeq = lastRetryEnqueueSeq.get(`${shopId}::${pid}`) ?? 0;
+    const snapshotSeq = snapshotSeqById.get(pid) ?? 0;
+    return currentSeq > snapshotSeq;
+  });
+  saveCatalogProjectionRetries(shopId, remaining);
+}
+
 export function clearCatalogProjectionRetries(shopId: string): void {
+  if (shopId) {
+    const prefix = `${shopId}::`;
+    for (const key of lastRetryEnqueueSeq.keys()) {
+      if (key.startsWith(prefix)) {
+        lastRetryEnqueueSeq.delete(key);
+      }
+    }
+  }
   saveCatalogProjectionRetries(shopId, []);
 }
 
@@ -526,26 +594,77 @@ async function fetchProductsMapByIds(
   return map;
 }
 
+type BatchOp =
+  | ((batch: ReturnType<typeof writeBatch>) => void)
+  | {
+      apply: (batch: ReturnType<typeof writeBatch>) => void;
+      isActive?: () => boolean;
+    };
+
 async function commitBatchOps(
-  ops: Array<(batch: ReturnType<typeof writeBatch>) => void>,
+  shopId: string,
+  ops: BatchOp[],
   guard?: ProjectionTimeoutGuard
-): Promise<void> {
-  for (let i = 0; i < ops.length; i += BATCH_WRITE_LIMIT) {
-    if (guard?.isAborted()) {
-      throw new CatalogProjectionTimeoutError('commit_projection_batch', guard.timeoutMs);
+): Promise<number> {
+  if (!shopId || ops.length === 0) return 0;
+
+  // Serialize commits per shop so a timed-out in-flight batch.commit() cannot resolve late
+  // and overwrite a newer projection commit for the same shop.
+  const previousTail = shopCommitQueue.get(shopId) ?? Promise.resolve();
+  let releaseTail!: () => void;
+  const currentTail = new Promise<void>((resolve) => {
+    releaseTail = resolve;
+  });
+  shopCommitQueue.set(shopId, currentTail);
+
+  const executionPromise = (async (): Promise<number> => {
+    let committedOps = 0;
+    try {
+      await previousTail;
+      if (guard?.isAborted()) {
+        throw new CatalogProjectionTimeoutError('commit_projection_batch', guard.timeoutMs);
+      }
+      const activeOps = ops.filter((op) =>
+        typeof op === 'function' ? true : !op.isActive || op.isActive()
+      );
+      if (activeOps.length === 0) {
+        return 0;
+      }
+      for (let i = 0; i < activeOps.length; i += BATCH_WRITE_LIMIT) {
+        if (guard?.isAborted()) {
+          throw new CatalogProjectionTimeoutError('commit_projection_batch', guard.timeoutMs);
+        }
+        const chunk = activeOps
+          .slice(i, i + BATCH_WRITE_LIMIT)
+          .filter((op) => (typeof op === 'function' ? true : !op.isActive || op.isActive()));
+        if (chunk.length === 0) continue;
+        const batch = writeBatch(db);
+        for (const op of chunk) {
+          if (typeof op === 'function') {
+            op(batch);
+          } else {
+            op.apply(batch);
+          }
+        }
+        await batch.commit();
+        committedOps += chunk.length;
+      }
+      return committedOps;
+    } finally {
+      releaseTail();
+      if (shopCommitQueue.get(shopId) === currentTail) {
+        shopCommitQueue.delete(shopId);
+      }
     }
-    const chunk = ops.slice(i, i + BATCH_WRITE_LIMIT);
-    const batch = writeBatch(db);
-    for (const op of chunk) {
-      op(batch);
-    }
-    const commitPromise = batch.commit();
-    if (guard) {
-      await guard.run('commit_projection_batch', commitPromise);
-    } else {
-      await commitPromise;
-    }
+  })();
+
+  // Prevent unhandled rejections if the caller times out before the underlying commit settles.
+  executionPromise.catch(() => undefined);
+
+  if (guard) {
+    return await guard.run('commit_projection_batch', executionPromise);
   }
+  return await executionPromise;
 }
 
 export async function syncCatalogProjectionsForProducts(
@@ -620,7 +739,7 @@ export async function syncCatalogProjectionsForProducts(
       prodMap.set(id, prod);
     }
 
-    const ops: Array<(batch: ReturnType<typeof writeBatch>) => void> = [];
+    const ops: BatchOp[] = [];
     let written = 0;
     let deleted = 0;
     const deletedCandidateIds: string[] = [];
@@ -636,22 +755,28 @@ export async function syncCatalogProjectionsForProducts(
       }
       if (syncStaff) {
         const staffPayload = buildStaffCatalogDocPayload(shopId, product, allowedStaffUids);
-        ops.push((batch) => {
-          batch.set(doc(db, 'shops', shopId, 'staffCatalog', pid), {
-            ...staffPayload,
-            updatedAt: serverTimestamp(),
-          });
+        ops.push({
+          apply: (batch) => {
+            batch.set(doc(db, 'shops', shopId, 'staffCatalog', pid), {
+              ...staffPayload,
+              updatedAt: serverTimestamp(),
+            });
+          },
+          isActive: () => isLatestForProduct(pid),
         });
         written += 1;
       }
       if (syncStorefront) {
         const reservedQty = pendingReserved.get(pid) || 0;
         const sfPayload = buildStorefrontCatalogDocPayload(shopId, product, reservedQty);
-        ops.push((batch) => {
-          batch.set(doc(db, 'shops', shopId, 'storefrontCatalog', pid), {
-            ...sfPayload,
-            updatedAt: serverTimestamp(),
-          });
+        ops.push({
+          apply: (batch) => {
+            batch.set(doc(db, 'shops', shopId, 'storefrontCatalog', pid), {
+              ...sfPayload,
+              updatedAt: serverTimestamp(),
+            });
+          },
+          isActive: () => isLatestForProduct(pid),
         });
         written += 1;
       }
@@ -668,7 +793,10 @@ export async function syncCatalogProjectionsForProducts(
             const staffRef = doc(db, 'shops', shopId, 'staffCatalog', pid);
             const snap = await guard.run('check_staff_projection_exists', getDoc(staffRef));
             if (!guard.isAborted() && isLatestForProduct(pid) && snap.exists()) {
-              ops.push((batch) => batch.delete(staffRef));
+              ops.push({
+                apply: (batch) => batch.delete(staffRef),
+                isActive: () => isLatestForProduct(pid),
+              });
               deleted += 1;
             }
           }
@@ -676,7 +804,10 @@ export async function syncCatalogProjectionsForProducts(
             const sfRef = doc(db, 'shops', shopId, 'storefrontCatalog', pid);
             const snap = await guard.run('check_storefront_projection_exists', getDoc(sfRef));
             if (!guard.isAborted() && isLatestForProduct(pid) && snap.exists()) {
-              ops.push((batch) => batch.delete(sfRef));
+              ops.push({
+                apply: (batch) => batch.delete(sfRef),
+                isActive: () => isLatestForProduct(pid),
+              });
               deleted += 1;
             }
           }
@@ -688,16 +819,14 @@ export async function syncCatalogProjectionsForProducts(
       throw new CatalogProjectionTimeoutError('sync_catalog_pre_commit', guard.timeoutMs);
     }
 
-    if (ops.length > 0) {
-      await commitBatchOps(ops, guard);
-    }
+    const committedOps = ops.length > 0 ? await commitBatchOps(shopId, ops, guard) : 0;
 
     recordPerfMetric(
       'firebase_tx',
       'write_through_catalog_projection',
       stopTimer(),
       { products: uniqueIds.length, syncStaff, syncStorefront },
-      { docsWritten: ops.length }
+      { docsWritten: committedOps }
     );
 
     return { written, deleted };
@@ -762,7 +891,7 @@ export async function flushScheduledCatalogProjectionSync(shopId: string): Promi
 
 export async function flushPendingCatalogProjectionRetries(shopId: string): Promise<number> {
   if (!shopId) return 0;
-  const queued = loadCatalogProjectionRetries(shopId);
+  const { ids: queued, seqById } = snapshotCatalogProjectionRetries(shopId);
   if (queued.length === 0) return 0;
 
   try {
@@ -770,7 +899,7 @@ export async function flushPendingCatalogProjectionRetries(shopId: string): Prom
       suppressRetryEnqueue: true,
       throwOnError: true,
     });
-    clearCatalogProjectionRetries(shopId);
+    removeCatalogProjectionRetries(shopId, queued, seqById);
     return queued.length;
   } catch {
     return 0;
@@ -796,7 +925,7 @@ export async function syncCatalogProjectionsForStaffChange(
         updatedAt: serverTimestamp(),
       });
     });
-    await commitBatchOps(ops);
+    await commitBatchOps(shopId, ops);
     return { updatedCount: preloadedProducts.length };
   }
 
@@ -858,6 +987,9 @@ export async function rebuildAllCatalogProjections(
   if (!shopId) {
     return { processedProducts: 0, totalProducts: 0, writtenOps: 0, deletedOps: 0 };
   }
+
+  const { ids: initialRetryIds, seqById: initialRetrySeqById } =
+    snapshotCatalogProjectionRetries(shopId);
 
   const syncStaff = options?.syncStaff !== false;
   const syncStorefront =
@@ -944,7 +1076,7 @@ export async function rebuildAllCatalogProjections(
     }
 
     if (ops.length > 0) {
-      await commitBatchOps(ops);
+      await commitBatchOps(shopId, ops);
     }
 
     processedProducts += page.items.length;
@@ -985,7 +1117,7 @@ export async function rebuildAllCatalogProjections(
         }
       }
       if (ops.length > 0) {
-        await commitBatchOps(ops);
+        await commitBatchOps(shopId, ops);
       }
       cursor = page.lastDoc;
       hasMore = page.hasMore && page.lastDoc !== null;
@@ -1000,7 +1132,7 @@ export async function rebuildAllCatalogProjections(
     await pruneOrphans('storefrontCatalog');
   }
 
-  clearCatalogProjectionRetries(shopId);
+  removeCatalogProjectionRetries(shopId, initialRetryIds, initialRetrySeqById);
   options?.onProgress?.({
     processedProducts,
     totalProducts,

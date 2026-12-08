@@ -18,6 +18,7 @@ const state = vi.hoisted(() => ({
   resolveHungStaff: null as (() => void) | null,
   resolveHungOrders: null as (() => void) | null,
   resolveHungBatchCommit: null as (() => void) | null,
+  rejectHungBatchCommit: null as ((err: Error) => void) | null,
   projectionBatchCommits: 0,
   batchCommitAttempts: 0,
 }));
@@ -237,8 +238,9 @@ vi.mock('firebase/firestore', () => {
         }
         if (state.hangNextBatchCommit) {
           state.hangNextBatchCommit = false;
-          await new Promise<void>((resolve) => {
+          await new Promise<void>((resolve, reject) => {
             state.resolveHungBatchCommit = resolve;
+            state.rejectHungBatchCommit = reject;
           });
         }
         for (const op of queuedOps) op();
@@ -270,8 +272,11 @@ import {
   CatalogProjectionTimeoutError,
   clearCachedCatalogProjectionContext,
   clearCatalogProjectionRetries,
+  enqueueCatalogProjectionRetry,
+  flushPendingCatalogProjectionRetries,
   getCatalogProjectionTimeoutMs,
   loadCatalogProjectionRetries,
+  rebuildAllCatalogProjections,
   setCatalogProjectionTimeoutMs,
   setStorefrontCatalogEnabled,
   syncCatalogProjectionsForProducts,
@@ -320,6 +325,7 @@ describe('createProduct/updateProduct non-blocking sync & catalogProjectionServi
     state.resolveHungStaff = null;
     state.resolveHungOrders = null;
     state.resolveHungBatchCommit = null;
+    state.rejectHungBatchCommit = null;
     state.projectionBatchCommits = 0;
     state.batchCommitAttempts = 0;
     setupMockStorage();
@@ -897,5 +903,251 @@ describe('createProduct/updateProduct non-blocking sync & catalogProjectionServi
     expect(state.docs.get(`shops/${SHOP_ID}/products/prod_fail_1`)?.salePrice).toBe(55);
     expect(loadCatalogProjectionRetries(SHOP_ID)).toHaveLength(0);
     expect(state.sheetsTasks).toHaveLength(0);
+  });
+
+  it('prevents a timed-out older projection batch commit from overwriting a newer sync and recovers cleanly when an older commit rejects', async () => {
+    const baseProduct: Product = {
+      id: 'p_late_commit',
+      ownerUid: SHOP_ID,
+      name: 'Stale Older Name',
+      categoryId: 'cat_1',
+      categoryName: 'Drinks',
+      brandId: 'br_1',
+      brandName: 'Tapal',
+      purchasePrice: 80,
+      salePrice: 100,
+      wholesalePrice: 95,
+      currentStock: 10,
+      minStockLevel: 2,
+      maxStockLevel: 50,
+      unit: 'Pack',
+      baseUnit: 'Pack',
+      supplierId: 'sup_1',
+      supplierName: 'Main',
+      expiryDate: '',
+      profitMarginPct: 20,
+      isActive: true,
+    };
+
+    // 1. Older projection batch commit starts and remains unresolved
+    state.hangNextBatchCommit = true;
+    const olderSync = syncCatalogProjectionsForProducts(SHOP_ID, ['p_late_commit'], {
+      preloadedProducts: [baseProduct],
+      allowedStaffUids: ['u1'],
+      pendingReservedByProduct: new Map(),
+      throwOnError: true,
+      timeoutMs: 25,
+    });
+    const olderRejection = olderSync.then(
+      () => null,
+      (err: unknown) => err
+    );
+
+    await vi.waitFor(() => {
+      expect(state.batchCommitAttempts).toBe(1);
+      expect(state.resolveHungBatchCommit).toBeTruthy();
+    });
+
+    // 2. Older caller reaches its timeout while the underlying commit is still unresolved
+    expect(await olderRejection).toBeInstanceOf(CatalogProjectionTimeoutError);
+    expect(loadCatalogProjectionRetries(SHOP_ID)).toContain('p_late_commit');
+
+    // 3. Newer sync starts while the older commit is still unresolved
+    const newerSync = syncCatalogProjectionsForProducts(SHOP_ID, ['p_late_commit'], {
+      preloadedProducts: [
+        {
+          ...baseProduct,
+          name: 'Newer Authoritative Name',
+          salePrice: 250,
+        },
+      ],
+      allowedStaffUids: ['u1'],
+      pendingReservedByProduct: new Map(),
+      throwOnError: true,
+      timeoutMs: 500,
+    });
+
+    // Newer commit must NOT overtake the older unresolved commit for the same shop
+    await new Promise((r) => setTimeout(r, 15));
+    expect(state.batchCommitAttempts).toBe(1);
+
+    // 4. Older commit resolves late
+    const resolveFirst = state.resolveHungBatchCommit as (() => void) | null;
+    state.resolveHungBatchCommit = null;
+    state.rejectHungBatchCommit = null;
+    resolveFirst?.();
+
+    // 5. Newer sync completes after the older commit settles
+    await expect(newerSync).resolves.toEqual({ written: 2, deleted: 0 });
+    expect(state.batchCommitAttempts).toBe(2);
+
+    // 6. Final projections contain newer data, never stale older data
+    const finalStaff = state.docs.get(
+      `shops/${SHOP_ID}/staffCatalog/p_late_commit`
+    ) as StaffCatalogItem | undefined;
+    const finalStorefront = state.docs.get(
+      `shops/${SHOP_ID}/storefrontCatalog/p_late_commit`
+    ) as StorefrontCatalogItem | undefined;
+    expect(finalStaff?.name).toBe('Newer Authoritative Name');
+    expect(finalStaff?.salePrice).toBe(250);
+    expect(finalStorefront?.name).toBe('Newer Authoritative Name');
+    expect(finalStorefront?.salePrice).toBe(250);
+
+    // Also verify a timed-out commit that rejects late does NOT leave the shop commit queue blocked
+    clearCatalogProjectionRetries(SHOP_ID);
+    state.hangNextBatchCommit = true;
+    const failedHungSync = syncCatalogProjectionsForProducts(SHOP_ID, ['p_late_commit'], {
+      preloadedProducts: [{ ...baseProduct, name: 'Rejected Hung Name', salePrice: 300 }],
+      allowedStaffUids: ['u1'],
+      pendingReservedByProduct: new Map(),
+      throwOnError: true,
+      timeoutMs: 25,
+    });
+    const failedHungRejection = failedHungSync.then(
+      () => null,
+      (err: unknown) => err
+    );
+
+    await vi.waitFor(() => {
+      expect(state.batchCommitAttempts).toBe(3);
+      expect(state.rejectHungBatchCommit).toBeTruthy();
+    });
+    expect(await failedHungRejection).toBeInstanceOf(CatalogProjectionTimeoutError);
+
+    const recoverySync = syncCatalogProjectionsForProducts(SHOP_ID, ['p_late_commit'], {
+      preloadedProducts: [{ ...baseProduct, name: 'Post-Reject Recovered Name', salePrice: 325 }],
+      allowedStaffUids: ['u1'],
+      pendingReservedByProduct: new Map(),
+      throwOnError: true,
+      timeoutMs: 500,
+    });
+
+    await new Promise((r) => setTimeout(r, 15));
+    expect(state.batchCommitAttempts).toBe(3);
+
+    const rejectHung = state.rejectHungBatchCommit as ((err: Error) => void) | null;
+    state.resolveHungBatchCommit = null;
+    state.rejectHungBatchCommit = null;
+    rejectHung?.(new Error('Late network commit rejection'));
+
+    await expect(recoverySync).resolves.toEqual({ written: 2, deleted: 0 });
+    expect(state.batchCommitAttempts).toBe(4);
+    expect(
+      (
+        state.docs.get(
+          `shops/${SHOP_ID}/staffCatalog/p_late_commit`
+        ) as StaffCatalogItem | undefined
+      )?.name
+    ).toBe('Post-Reject Recovered Name');
+  });
+
+  it('preserves retry IDs added concurrently during flush or full rebuild and retains IDs on failure', async () => {
+    setCatalogProjectionTimeoutMs(500);
+    state.docs.set(`shops/${SHOP_ID}/staff/s1`, {
+      ownerUid: SHOP_ID,
+      authUid: 'staff_uid_a',
+      isActive: true,
+      permissions: { canAddSales: true, canViewStock: true },
+    });
+    state.docs.set(`shops/${SHOP_ID}/products/prod_A`, {
+      ownerUid: SHOP_ID,
+      name: 'Product A',
+      categoryId: 'cat_1',
+      categoryName: 'Food',
+      brandId: 'br_1',
+      brandName: 'Co',
+      purchasePrice: 20,
+      salePrice: 30,
+      wholesalePrice: 28,
+      currentStock: 10,
+      minStockLevel: 2,
+      maxStockLevel: 50,
+      unit: 'Piece',
+      baseUnit: 'Piece',
+      supplierId: 'sup_1',
+      supplierName: 'Main',
+      expiryDate: '',
+      isActive: true,
+    });
+    state.docs.set(`shops/${SHOP_ID}/products/prod_B`, {
+      ownerUid: SHOP_ID,
+      name: 'Product B',
+      categoryId: 'cat_1',
+      categoryName: 'Food',
+      brandId: 'br_1',
+      brandName: 'Co',
+      purchasePrice: 40,
+      salePrice: 55,
+      wholesalePrice: 50,
+      currentStock: 6,
+      minStockLevel: 1,
+      maxStockLevel: 30,
+      unit: 'Piece',
+      baseUnit: 'Piece',
+      supplierId: 'sup_1',
+      supplierName: 'Main',
+      expiryDate: '',
+      isActive: true,
+    });
+
+    // 1. Flush starts with Product A (duplicates collapsed cleanly)
+    enqueueCatalogProjectionRetry(SHOP_ID, ['prod_A', 'prod_A', '  prod_A  ']);
+    expect(loadCatalogProjectionRetries(SHOP_ID)).toEqual(['prod_A']);
+
+    state.hangNextBatchCommit = true;
+    const flushA = flushPendingCatalogProjectionRetries(SHOP_ID);
+    await vi.waitFor(() => {
+      expect(state.resolveHungBatchCommit).toBeTruthy();
+    });
+
+    // 2. Product B is enqueued while the flush for A is in progress
+    enqueueCatalogProjectionRetry(SHOP_ID, ['prod_B']);
+    expect(loadCatalogProjectionRetries(SHOP_ID)).toEqual(['prod_A', 'prod_B']);
+
+    // 3. Flush for A succeeds
+    const resolveFlushA = state.resolveHungBatchCommit as (() => void) | null;
+    state.resolveHungBatchCommit = null;
+    state.rejectHungBatchCommit = null;
+    resolveFlushA?.();
+    await expect(flushA).resolves.toBe(1);
+
+    // 4. A is removed, B remains queued
+    expect(loadCatalogProjectionRetries(SHOP_ID)).toEqual(['prod_B']);
+    expect(state.docs.has(`shops/${SHOP_ID}/staffCatalog/prod_A`)).toBe(true);
+    expect(state.docs.has(`shops/${SHOP_ID}/staffCatalog/prod_B`)).toBe(false);
+
+    // 5. If a flush fails, queued retry IDs remain intact
+    state.rejectNextBatchCommitWith = new Error('Transient commit failure during retry');
+    await expect(flushPendingCatalogProjectionRetries(SHOP_ID)).resolves.toBe(0);
+    expect(loadCatalogProjectionRetries(SHOP_ID)).toEqual(['prod_B']);
+
+    // Also verify re-enqueuing the same ID during an in-progress flush preserves it for next retry
+    state.hangNextBatchCommit = true;
+    const flushB = flushPendingCatalogProjectionRetries(SHOP_ID);
+    await vi.waitFor(() => {
+      expect(state.resolveHungBatchCommit).toBeTruthy();
+    });
+    enqueueCatalogProjectionRetry(SHOP_ID, ['prod_B']);
+    const resolveFlushB = state.resolveHungBatchCommit as (() => void) | null;
+    state.resolveHungBatchCommit = null;
+    state.rejectHungBatchCommit = null;
+    resolveFlushB?.();
+    await expect(flushB).resolves.toBe(1);
+    expect(loadCatalogProjectionRetries(SHOP_ID)).toEqual(['prod_B']);
+
+    // 6. Full catalog rebuild removes pre-existing retries but preserves retries enqueued mid-rebuild
+    state.hangNextBatchCommit = true;
+    const rebuildPromise = rebuildAllCatalogProjections(SHOP_ID);
+    await vi.waitFor(() => {
+      expect(state.resolveHungBatchCommit).toBeTruthy();
+    });
+    enqueueCatalogProjectionRetry(SHOP_ID, ['prod_C_mid_rebuild']);
+    const resolveRebuild = state.resolveHungBatchCommit as (() => void) | null;
+    state.resolveHungBatchCommit = null;
+    state.rejectHungBatchCommit = null;
+    resolveRebuild?.();
+    await rebuildPromise;
+
+    expect(loadCatalogProjectionRetries(SHOP_ID)).toEqual(['prod_C_mid_rebuild']);
   });
 });

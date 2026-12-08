@@ -313,6 +313,44 @@ Do **not** cap `ShopDataContext.products` or `staffCatalog` with `limit(N)` or p
 | Full Test Suite | `npm test -- --reporter=dot` | **Passed** — `53` test files, `248 / 248` tests passed (`84.93s`) |
 | Production Build | `npm run build` | **Passed** — `dist/assets/ProductsPage-BRe3fGqR.js` (`109.99 kB` / `21.07 kB` gzip), `dist/assets/index-C3SFPBr-.js` (`1,527.49 kB` / `443.56 kB` gzip), `dist-server/server.js` (`192.1kb`) |
 
+---
+
+## 11. Scoped Concurrency & Safety Fixes (Late-Commit Race, Retry Queue Race, and FIFO Truncation Audit)
+
+### Pre-Existing Completed Work Verified Untouched
+- **`src/services/productService.ts` (`updateProduct` & `createProduct`)**: Verified `updateProduct` (lines 304–308) already executes `syncCatalogProjectionsForProducts(uid, [productId])` non-blocking after `await batch.commit()` with `.catch(...)` calling `enqueueCatalogProjectionRetry(uid, [productId])`. Left completely untouched.
+
+---
+
+### Audit & Implementation Summary
+
+| Scope Item | Verified State Before | Action Taken & Rationale |
+|---|---|---|
+| **1. FIFO Allocation Truncation (`.slice(0, 50)`)** (`src/services/saleLedgerService.ts:243`, `src/services/staffService.ts:1274`, `src/services/salesService.ts:773`) | `batchAllocations` is truncated at 50 entries on sale creation, staff reconciliation, and sale edit. Although a single allocation `{ batchId, consumedBaseQty, unitCostInBase }` is ~80–120 bytes (so even ~495 allocations within Firestore's 500-write transaction limit is ~40–55 KiB, well under Firestore's 1 MiB document limit), `firestore.rules:583` (`isValidSaleItem`) strictly enforces `data.batchAllocations.size() <= 50`, `firestore.rules:557-563` and `525-529` enforce `hasOnly([...])` field allowlists, and undeclared subcollections are denied. Splitting a line item across multiple `saleItems` docs without rules/schema changes would break `editSale` (`salesService.ts` 1-item-per-`(productId, unitName)` key), `SalesPage` item-count checks, Sheets/Excel `Sales Details` export row semantics, and whole-rupee rounding. | **Left untouched (safely stopped per constraints).** Fixing this safely requires either: **(Option A — Simplest, backward-compatible)** raising `data.batchAllocations.size() <= 50` in `firestore.rules:583` to `<= 495` (or `<= 500`, bounded by Firestore's 500-write transaction ceiling) and removing `.slice(0, 50)` in all 3 services; or **(Option B — Unlimited multi-tx scale)** moving overflow allocations into a new `shops/{shopId}/saleItemAllocations` subcollection with matching `firestore.rules` and paginated cancellation/edit reads if transactions ever span > ~495 batches across multiple batched commits. |
+| **2. Catalog Projection Late-Commit Race (`src/services/catalogProjectionService.ts`)** | `Promise.race` in `createProjectionTimeoutGuard` timed out the caller's promise after `timeoutMs`, but did not cancel an already-started `batch.commit()`. A newer `syncCatalogProjectionsForProducts` call could therefore commit first and subsequently be overwritten if the older `batch.commit()` settled late. | Added per-shop commit serialization (`shopCommitQueue = new Map<string, Promise<void>>()`) inside `commitBatchOps(shopId, ops, guard?)` (used by `syncCatalogProjectionsForProducts`, `syncCatalogProjectionsForStaffChange`, and `rebuildAllCatalogProjections`). Each commit queues behind `previousTail`, re-checks `guard?.isAborted()` and per-op `isActive()` (`isLatestForProduct(pid)`) immediately before staging and committing each chunk, prevents unhandled rejections on `executionPromise`, and always resolves `currentTail` + cleans up `shopCommitQueue` in `finally` so failed/rejected commits never deadlock later syncs. Updated `clearCachedCatalogProjectionContext(shopId?)` (test helper) to clear `shopCommitQueue`. *(Note: Firestore Web SDK `Promise.race` still cannot abort network transport of an already-started `batch.commit()`; serialization guarantees ordering against subsequent commits.)* |
+| **3. Catalog Projection Retry Queue Concurrency Race (`src/services/catalogProjectionService.ts`)** | Both `flushPendingCatalogProjectionRetries` and `rebuildAllCatalogProjections` could drop product IDs enqueued while an async flush or rebuild was in flight (and did not guard against duplicate/whitespace-padded entries or same-ID re-enqueue mid-flush). | Added `retryEnqueueSeqCounter` and `lastRetryEnqueueSeq = new Map<string, number>()`, normalized/deduped trimmed IDs in `loadCatalogProjectionRetries`, `saveCatalogProjectionRetries`, and `enqueueCatalogProjectionRetry`, and introduced `snapshotCatalogProjectionRetries(shopId)` + `removeCatalogProjectionRetries(shopId, processedIds, snapshotSeqById)`. Both `flushPendingCatalogProjectionRetries` and `rebuildAllCatalogProjections` re-read `localStorage` synchronously post-`await` and remove only snapshot IDs whose enqueue sequence did not advance during the async operation. Failures in `flushPendingCatalogProjectionRetries` retain all queued IDs, and `clearCatalogProjectionRetries(shopId)` clears per-shop sequence tracking. |
+
+---
+
+### Exact Files Modified
+1. `src/services/catalogProjectionService.ts` — Added `shopCommitQueue` per-shop commit serialization + per-op `isActive` guard + safe `finally` queue release in `commitBatchOps`, and sequence-tracked retry queue snapshot/removal (`snapshotCatalogProjectionRetries` / `removeCatalogProjectionRetries`) in `flushPendingCatalogProjectionRetries` and `rebuildAllCatalogProjections`.
+2. `src/services/productCreateAndTimeout.test.ts` — Added `rejectHungBatchCommit` mock hook and 2 focused regression tests covering: (a) the 6-step late-commit race + rejected-older-commit queue recovery on `p_late_commit`, and (b) concurrent enqueue during `flushPendingCatalogProjectionRetries`, failure retention, same-ID re-enqueue preservation, duplicate normalization, and concurrent enqueue during `rebuildAllCatalogProjections`.
+3. `docs/SALES_SEARCH_OPTIMIZATION_REPORT.md` — Appended this Section 11 summary.
+
+> **Business Logic & Security Confirmation:** Zero changes were made to `firestore.rules`, `firestore.indexes.json`, `src/services/productService.ts` (`updateProduct`/`createProduct`), `src/services/saleLedgerService.ts`, `src/services/staffService.ts`, `src/services/salesService.ts`, `src/pages/SalesPage.tsx`, `server.ts`, `src/services/offlineSyncService.ts`, Excel import/export, FIFO/sales/purchase logic, or live deployments.
+
+---
+
+### Verification Commands & Actual Results
+
+| Check | Command | Exact Result |
+|---|---|---|
+| Lint & TypeScript (`tsc -b` + `eslint .`) | `npm run lint` | **Passed** (`0` errors, `0` warnings) |
+| Targeted Projection & Product Suites | `npx vitest run src/services/productCreateAndTimeout.test.ts src/services/group2Phase3CatalogSync.test.ts src/services/productActiveStatus.test.ts` | **Passed** — `3` test files, `16 / 16` tests passed (`2.65s`, including both new regression tests) |
+| Full Test Suite | `npm test -- --reporter=dot` | **Passed** — `53` test files, `250 / 250` tests passed (`76.31s`) |
+| Production Build | `npm run build` | **Passed** — `dist/assets/ProductsPage-CddSbnN5.js` (`109.99 kB` / `21.07 kB` gzip), `dist/assets/index-B1CBuvFu.js` (`1,528.65 kB` / `443.82 kB` gzip), `dist-server/server.js` (`192.1kb`) |
+
+
 
 
 

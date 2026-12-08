@@ -297,6 +297,6 @@ Measured via `src/services/salesPerformanceOptimization.test.ts` (`[P1_BENCHMARK
   - `firestore.rules`, authentication flows, and existing collection schemas were **not** modified.
 
 ### D. Changed & Added Files
-- **Modified:** `src/utils/perfMonitor.ts`, `src/services/shopService.ts`, `src/services/staffService.ts`, `src/services/websiteOrderService.ts`, `src/services/upsellCooccurrenceService.ts`, `src/components/CompactSaleItemsList.tsx`, `src/pages/SalesPage.tsx`, `src/pages/WebsiteOrdersPage.tsx`, `src/contexts/ShopDataContext.tsx`, `docs/SALES_PERFORMANCE_AUDIT.md`
+- **Modified:** `src/utils/perfMonitor.ts`, `src/services/shopService.ts`, `src/services/staffService.ts`, `src/services/websiteOrderService.ts`, `src/services/upsellCooccurrenceService.ts`, `src/components/CompactSaleItemsList.tsx`, `src/pages/SalesPage.tsx`, `src/pages/WebsiteOrdersPage.tsx`, `src/contexts/ShopDataContext.tsx`, `docs/audits/SALES_PERFORMANCE_AUDIT.md`
 - **Added:** `src/services/salesPerformanceOptimization.test.ts`, `src/components/salesPagePaginationUi.test.tsx`
 

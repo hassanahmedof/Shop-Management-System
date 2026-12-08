@@ -235,5 +235,55 @@ Do **not** cap `ShopDataContext.products` or `staffCatalog` with `limit(N)` or p
 - **Vite 8 Config Warning & Entry Bundle Size:** `vite build` notes `__dirname` in `vite.config.ts:22` (`configLoader: 'native'` future deprecation) and `dist/assets/index-*.js` remains `1,525.50 kB` (`442.95 kB` gzip). Both were left untouched to preserve asset plugin behavior and avoid unapproved build/chunk refactors.
 - **Sandbox Git Status:** `/app/applet` has no `.git` directory (`fatal: not a git repository`), so changes could not be committed or pushed to GitHub from this environment. Execution stopped after Phase 2 awaiting explicit approval before Phase 3.
 
+---
+
+## 9. Phase 3 Code Audit, Products Modal Extraction, Deferred Search & Projection Timeout Hardening
+
+### Before / After Summary
+
+| Area | Before (Verified in Code) | After (Implemented or Intentionally Retained) |
+|---|---|---|
+| **A. Unused Imports & Dead Code Audit (`TypeScript 7` Static Analysis)** | `npx tsc --noEmit -p <config> --noUnusedLocals --noUnusedParameters --allowUnreachableCode false` across `tsconfig.app.json`, `tsconfig.server.json`, and `tsconfig.test.json` identified 5 unused imports and 1 unused local helper in `tsconfig.app.json` (`0` in server and test configs). | **Removed Proven-Safe Dead Code Only (6 files):**<br>- `src/contexts/GoogleSheetsSyncContext.tsx`: removed unused `SHEET_TAB_MAP` import.<br>- `src/contexts/ShopDataContext.tsx`: removed unused `getEffectiveBaseUnit` import.<br>- `src/hooks/useSalesAssistant.ts`: removed unused `filterEligibleUpsellCandidates` import.<br>- `src/pages/SalesPage.tsx`: removed unused `pluralizeUnit` import and dead local helper `stepRowQuantity` (`stepCreateRowQuantity` is active).<br>- `src/services/catalogBackfillService.ts`: prefixed unused API-compat parameter `_options?: { forceCheck?: boolean }` (callers such as `catalogTemplateService.ts:119` still pass 4 arguments).<br>- `src/utils/productTemplates.ts`: removed unused `OriginType` type import.<br>**Intentionally Retained:** `src/services/shopService.ts` (active test/compatibility barrel), all `src/components/*.tsx` (verified referenced in non-test `src/`), and existing service helper exports covered by regression tests. |
+| **B. Smooth `ProductsPage` & Template Search (`src/pages/ProductsPage.tsx`, `src/components/ProductFormModal.tsx`)** | `ProductsPage.tsx` filtered the full `products` array and reset `catalogRenderLimit` synchronously on every `search` keystroke; Add-mode template search filtered `productTemplates` synchronously inside `ProductsPage`. | Added `deferredSearch = useDeferredValue(search)` in `ProductsPage.tsx` and `deferredTemplateSearch = useDeferredValue(templateSearch)` in `ProductFormModal.tsx`. Both `<input>` controls update immediately on keystroke while filtering, render-limit resets, and all 5 filters (category, brand, supplier, origin, active/inactive), sorting, and selection remain intact. |
+| **C. Extracted Add/Edit Product Modal (`src/components/ProductFormModal.tsx`)** | Add/Edit modal state (`form`, `packagingUnits`, `templateSearch`, `quickType`, `savingLockRef`, etc.) and 1,400+ lines of modal JSX lived directly inside `ProductsPage.tsx`, causing typing/edits in the modal to re-render the full catalog page. | Extracted all modal state, packaging hierarchy helpers (`toFormPackagingRows`, `computeDerivedBasePrices`, `buildInitialModalState`), handlers (`applyProductTemplate`, `handleSubmit`, `handleQuickCreate`), and modal JSX into `src/components/ProductFormModal.tsx`. `ProductsPage.tsx` mounts `{modalState.open && <ProductFormModal key={modalState.sessionId} ... />}` with `useCallback` handlers, isolating modal typing so catalog rows have **0** extra re-renders while preserving validation, `roundMoney`/`roundMoneyUp` pricing, opening stock conversion, returnables, Edit mode, and `savingLockRef`. |
+| **D. Non-Blocking `createProduct` Save (`src/services/productService.ts`)** | `createProduct` awaited `await syncCatalogProjectionsForProducts(...)` after `await batch.commit()`, hanging the Save Product dialog whenever Firestore `staff` / projection reads/writes stalled. | Preserved main `await batch.commit()` (product, `storefrontCatalog` if enabled, `stockMovements` + `inventoryBatches` when `initialStock > 0`, and `auditLogs`) verbatim. Moved `syncCatalogProjectionsForProducts(uid, [prodRef.id], { preloadedProducts: [createdProduct], syncStorefront: false })` to non-blocking background execution with `.catch(...)` calling `enqueueCatalogProjectionRetry(uid, [prodRef.id])` and preserving `enqueueSheetsBackgroundTask`. Kept `updateProduct` synchronous (now timeout-guarded by Section E). |
+| **E. Firestore Timeout Protection (`src/services/catalogProjectionService.ts`)** | Network calls in `syncCatalogProjectionsForProducts` (`fetchProductsMapByIds`, `resolveAllowedStaffUids`, `resolvePendingReservations`, deleted-candidate `getDoc` probes, and `batch.commit()`) had no timeout bound or run-epoch superseding check. | Added `DEFAULT_CATALOG_PROJECTION_TIMEOUT_MS = 10_000`, `getCatalogProjectionTimeoutMs()`, `setCatalogProjectionTimeoutMs(ms)`, `CatalogProjectionTimeoutError`, `options?.timeoutMs`, and `createProjectionTimeoutGuard(timeoutMs)` guarding every Firestore read, order-item query, deleted-doc existence `getDoc`, and `batch.commit()` chunk. Added `.catch(() => undefined)` on wrapped promises to prevent late-reject unhandled rejections, skipped `projectionContextCache` updates when aborted, and added `latestProductSyncEpoch` so late/superseded runs neither commit stale `ops` nor overwrite newer projections; timeouts/failures cleanly call `enqueueCatalogProjectionRetry`. |
+
+---
+
+### Exact Files Created or Modified
+
+1. `src/contexts/GoogleSheetsSyncContext.tsx` — Removed unused `SHEET_TAB_MAP` import.
+2. `src/contexts/ShopDataContext.tsx` — Removed unused `getEffectiveBaseUnit` import.
+3. `src/hooks/useSalesAssistant.ts` — Removed unused `filterEligibleUpsellCandidates` import.
+4. `src/pages/SalesPage.tsx` — Removed unused `pluralizeUnit` import and dead local `stepRowQuantity` function.
+5. `src/services/catalogBackfillService.ts` — Prefixed unused `options` parameter (`_options`) to preserve signature compatibility.
+6. `src/utils/productTemplates.ts` — Removed unused `OriginType` type import.
+7. `src/services/catalogProjectionService.ts` — Added configurable timeout guard (`CatalogProjectionTimeoutError`), promise rejection safety, aborted-cache skip, and `latestProductSyncEpoch` stale-run protection across all `syncCatalogProjectionsForProducts` Firestore calls.
+8. `src/services/productService.ts` — Kept main `batch.commit()` intact and fired post-commit `syncCatalogProjectionsForProducts` in background with `.catch()` retry queuing.
+9. `src/components/ProductFormModal.tsx` *(New)* — Extracted Add/Edit Product modal state, packaging/pricing logic, `savingLockRef`, and deferred template search.
+10. `src/pages/ProductsPage.tsx` — Added `useDeferredValue(search)` for catalog filtering and switched modal rendering to keyed `<ProductFormModal />`.
+11. `src/services/group2Phase3CatalogSync.test.ts` — Updated line 491–500 to await background `staffCatalog` projection sync via `vi.waitFor(...)` after `createProduct` returns immediately (`storefrontCatalog` still verified synchronously post-commit).
+12. `src/services/productCreateAndTimeout.test.ts` *(New)* — Regression suite verifying zero/opening-stock `createProduct` batches, storefront toggle, non-blocking resolution under hung/failing background sync, retry enqueueing with zero unhandled rejections, timeout coverage across all 5 Firestore phases, and `latestProductSyncEpoch` stale-run protection.
+13. `src/components/productModalAndSearchUi.test.tsx` *(New)* — UI suite verifying immediate search input typing + deferred filtering across filters, Add/Edit flows, whole-rupee template rounding, `savingLockRef` duplicate-click guard, and zero extra catalog row renders while typing inside `ProductFormModal`.
+14. `docs/SALES_SEARCH_OPTIMIZATION_REPORT.md` — Appended this Section 9 summary.
+
+> **Business Logic & Security Confirmation:** Zero changes were made to `firestore.rules`, `firestore.indexes.json`, Firestore document schemas, opening stock / FIFO / batch accounting logic, validation/pricing rounding semantics, sales/purchases/expenses, authentication/permissions, historical records, or live deployments.
+
+---
+
+### Verification Commands & Actual Results
+
+| Check | Command | Exact Result |
+|---|---|---|
+| TypeScript Build & Project Refs | `npm run typecheck && npm run typecheck:app && npm run typecheck:server` (`tsc -b` + `-p tsconfig.app.json` + `-p tsconfig.server.json`) | **Passed** (`0` errors; root `npx tsc --noEmit` is an empty solution file with `"files": []`, so `tsc -b` and `-p` flags cover 100% of app, server, and test files) |
+| Unused Locals / Params / Unreachable Code | `npx tsc --noEmit -p tsconfig.app.json --noUnusedLocals --noUnusedParameters --allowUnreachableCode false` (and same for `tsconfig.server.json` & `tsconfig.test.json`) | **Passed** (`0` unused locals, `0` unused parameters, `0` unreachable statements across all 3 projects) |
+| ESLint & Workspace Lint | `npx eslint .` & `lint_applet` (`npm run lint`) | **Passed** (`0` errors, `0` warnings) |
+| Targeted New & Modified Suites | `npx vitest run src/services/group2Phase3CatalogSync.test.ts src/services/productCreateAndTimeout.test.ts src/components/productModalAndSearchUi.test.tsx src/components/productActiveStatusUi.test.tsx src/pages/duplicateClickProtection.test.tsx` | **Passed** — `5` test files, `22 / 22` tests passed (`8.75s`) |
+| Full Test Suite | `npm test -- --reporter=dot` | **Passed** — `53` test files, `246 / 246` tests passed (`86.14s`) |
+| Production Build | `npm run build` & `compile_applet` | **Passed** — `dist/assets/ProductsPage-DMm7dYwP.js` (`109.89 kB` / `21.05 kB` gzip), `dist/assets/index-DacbbYEU.js` (`1,527.49 kB` / `443.56 kB` gzip), `dist-server/server.js` (`192.1kb`) |
+| Git Status Check | `git status` | `fatal: not a git repository (or any of the parent directories): .git` (**Sandbox has no `.git` repo; local changes remain in `/app/applet`**) |
+
+
 
 

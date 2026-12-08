@@ -27,6 +27,7 @@ import {
 } from '../utils/packaging';
 import { enqueueSheetsBackgroundTask } from './backgroundTaskQueue';
 import {
+  enqueueCatalogProjectionRetry,
   getStorefrontCatalogEnabled,
   syncCatalogProjectionsForProducts,
 } from './catalogProjectionService';
@@ -216,9 +217,12 @@ export async function createProduct(uid: string, input: ProductInput): Promise<s
       ...(cleanImage ? { image: cleanImage } : {}),
       isActive: input.isActive,
     };
-    await syncCatalogProjectionsForProducts(uid, [prodRef.id], {
+    void syncCatalogProjectionsForProducts(uid, [prodRef.id], {
       preloadedProducts: [createdProduct],
       syncStorefront: false,
+    }).catch((projErr) => {
+      enqueueCatalogProjectionRetry(uid, [prodRef.id]);
+      console.warn('Background catalog projection sync failed after product creation:', projErr);
     });
     enqueueSheetsBackgroundTask({
       dedupeId: prodRef.id,

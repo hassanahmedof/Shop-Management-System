@@ -130,7 +130,6 @@ import {
 } from '../services/catalogProjectionService';
 import { addDaysToIso, getKarachiDateIso } from '../utils/formatters';
 import {
-  getEffectiveBaseUnit,
   sortCategoriesForDisplay,
 } from '../utils/packaging';
 import { useAuth } from './AuthContext';

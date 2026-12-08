@@ -488,13 +488,16 @@ describe('Group 2 Phase 3 — Write-Through Catalog Projections & Listener Remov
     const sfAfterCreate = state.docs.get(
       `shops/${SHOP_ID}/storefrontCatalog/${createdId}`
     ) as StorefrontCatalogItem | undefined;
-    const scAfterCreate = state.docs.get(
-      `shops/${SHOP_ID}/staffCatalog/${createdId}`
-    ) as StaffCatalogItem | undefined;
     expect(sfAfterCreate?.name).toBe('Paracetamol 500mg');
     expect(sfAfterCreate?.currentStock).toBe(20);
-    expect(scAfterCreate?.allowedStaffUids).toEqual(['staff_uid_1']);
-    expect(scAfterCreate?.currentStock).toBe(20);
+
+    await vi.waitFor(() => {
+      const scAfterCreate = state.docs.get(
+        `shops/${SHOP_ID}/staffCatalog/${createdId}`
+      ) as StaffCatalogItem | undefined;
+      expect(scAfterCreate?.allowedStaffUids).toEqual(['staff_uid_1']);
+      expect(scAfterCreate?.currentStock).toBe(20);
+    });
 
     // 2. updateProduct syncs price + metadata write-through
     const createdProduct = {

@@ -10,7 +10,6 @@ import {
   useState,
 } from 'react';
 import {
-  SHEET_TAB_MAP,
   SHEET_TABS,
   SUMMARY_SHEET_TABS,
   type SheetDeletedIdsMap,

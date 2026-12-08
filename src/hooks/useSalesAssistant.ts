@@ -17,7 +17,6 @@ import {
 import { normalizeCategoryKey } from '../utils/packaging';
 import {
   type CartAssistantItem,
-  filterEligibleUpsellCandidates,
   getHybridUpsellSuggestion,
   type UpsellSuggestion,
   validateGeminiUpsellResponse,

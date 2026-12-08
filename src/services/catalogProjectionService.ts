@@ -37,6 +37,35 @@ const STOREFRONT_ENABLED_STORAGE_PREFIX = 'cm_storefront_catalog_enabled_v1_';
 const CATALOG_PROJECTION_RETRY_PREFIX = 'cm_catalog_proj_retry_v1_';
 const BATCH_WRITE_LIMIT = 400;
 const PAGINATION_BATCH_SIZE = 500;
+export const DEFAULT_CATALOG_PROJECTION_TIMEOUT_MS = 10_000;
+
+let configuredProjectionTimeoutMs = DEFAULT_CATALOG_PROJECTION_TIMEOUT_MS;
+let syncEpochCounter = 0;
+
+export class CatalogProjectionTimeoutError extends Error {
+  readonly code = 'CATALOG_PROJECTION_TIMEOUT';
+  readonly operation: string;
+  readonly timeoutMs: number;
+
+  constructor(operation: string, timeoutMs: number) {
+    super(`Catalog projection operation "${operation}" timed out after ${timeoutMs}ms.`);
+    this.name = 'CatalogProjectionTimeoutError';
+    this.operation = operation;
+    this.timeoutMs = timeoutMs;
+  }
+}
+
+export function getCatalogProjectionTimeoutMs(): number {
+  return configuredProjectionTimeoutMs;
+}
+
+export function setCatalogProjectionTimeoutMs(ms: number): void {
+  if (!Number.isFinite(ms) || ms <= 0) {
+    configuredProjectionTimeoutMs = DEFAULT_CATALOG_PROJECTION_TIMEOUT_MS;
+    return;
+  }
+  configuredProjectionTimeoutMs = Math.max(1, Math.floor(ms));
+}
 
 export interface CachedProjectionContext {
   allowedStaffUids?: string[];
@@ -46,6 +75,66 @@ export interface CachedProjectionContext {
 const projectionContextCache = new Map<string, CachedProjectionContext>();
 const pendingScheduledProductIds = new Map<string, Set<string>>();
 const pendingScheduledTimers = new Map<string, ReturnType<typeof setTimeout>>();
+const latestProductSyncEpoch = new Map<string, number>();
+
+interface ProjectionTimeoutGuard {
+  deadlineAt: number;
+  timeoutMs: number;
+  isAborted: () => boolean;
+  abort: () => void;
+  run: <T>(operation: string, promise: Promise<T>) => Promise<T>;
+}
+
+function createProjectionTimeoutGuard(timeoutMs: number): ProjectionTimeoutGuard {
+  const effectiveTimeoutMs =
+    Number.isFinite(timeoutMs) && timeoutMs > 0
+      ? Math.max(1, Math.floor(timeoutMs))
+      : DEFAULT_CATALOG_PROJECTION_TIMEOUT_MS;
+  const deadlineAt = Date.now() + effectiveTimeoutMs;
+  let aborted = false;
+
+  const abort = () => {
+    aborted = true;
+  };
+
+  return {
+    deadlineAt,
+    timeoutMs: effectiveTimeoutMs,
+    isAborted: () => aborted,
+    abort,
+    async run<T>(operation: string, promise: Promise<T>): Promise<T> {
+      // Prevent late-settling Firestore promises from raising unhandled rejections after timeout.
+      promise.catch(() => undefined);
+
+      if (aborted) {
+        throw new CatalogProjectionTimeoutError(operation, effectiveTimeoutMs);
+      }
+
+      const remainingMs = deadlineAt - Date.now();
+      if (remainingMs <= 0) {
+        aborted = true;
+        throw new CatalogProjectionTimeoutError(operation, effectiveTimeoutMs);
+      }
+
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      try {
+        return await Promise.race<T>([
+          promise,
+          new Promise<never>((_resolve, reject) => {
+            timer = setTimeout(() => {
+              aborted = true;
+              reject(new CatalogProjectionTimeoutError(operation, effectiveTimeoutMs));
+            }, remainingMs);
+          }),
+        ]);
+      } finally {
+        if (timer !== undefined) {
+          clearTimeout(timer);
+        }
+      }
+    },
+  };
+}
 
 function clip(val: string | undefined | null, maxLen: number): string {
   return (val || '').trim().slice(0, maxLen);
@@ -77,6 +166,12 @@ export function clearCachedCatalogProjectionContext(shopId?: string): void {
       pendingScheduledTimers.delete(shopId);
     }
     pendingScheduledProductIds.delete(shopId);
+    const prefix = `${shopId}::`;
+    for (const key of latestProductSyncEpoch.keys()) {
+      if (key.startsWith(prefix)) {
+        latestProductSyncEpoch.delete(key);
+      }
+    }
     return;
   }
   projectionContextCache.clear();
@@ -85,6 +180,8 @@ export function clearCachedCatalogProjectionContext(shopId?: string): void {
   }
   pendingScheduledTimers.clear();
   pendingScheduledProductIds.clear();
+  latestProductSyncEpoch.clear();
+  configuredProjectionTimeoutMs = DEFAULT_CATALOG_PROJECTION_TIMEOUT_MS;
 }
 
 export function getStorefrontCatalogEnabled(shopId: string): boolean {
@@ -282,54 +379,78 @@ export function buildStorefrontCatalogDocPayload(
 
 async function resolveAllowedStaffUids(
   shopId: string,
-  override?: string[]
+  override?: string[],
+  guard?: ProjectionTimeoutGuard
 ): Promise<string[]> {
   if (override) return override.slice(0, 50);
   const cached = projectionContextCache.get(shopId)?.allowedStaffUids;
   if (cached) return [...cached];
 
-  const snap = await getDocs(
+  const fetchPromise = getDocs(
     query(collection(db, 'shops', shopId, 'staff'), where('ownerUid', '==', shopId))
   );
+  const snap = guard
+    ? await guard.run('fetch_allowed_staff', fetchPromise)
+    : await fetchPromise;
+  if (guard?.isAborted()) {
+    throw new CatalogProjectionTimeoutError('fetch_allowed_staff', guard.timeoutMs);
+  }
   const staffList = snap.docs.map((d) => ({
     id: d.id,
     ...(d.data() as Omit<StaffMember, 'id'>),
   }));
   const uids = computeAllowedStaffUidsFromList(staffList);
-  setCachedCatalogProjectionContext(shopId, { allowedStaffUids: uids });
+  if (!guard?.isAborted()) {
+    setCachedCatalogProjectionContext(shopId, { allowedStaffUids: uids });
+  }
   return uids;
 }
 
 async function resolvePendingReservations(
   shopId: string,
-  override?: Map<string, number>
+  override?: Map<string, number>,
+  guard?: ProjectionTimeoutGuard
 ): Promise<Map<string, number>> {
   if (override) return override;
   const cached = projectionContextCache.get(shopId)?.pendingReservedByProduct;
   if (cached) return cached;
 
-  const ordersSnap = await getDocs(
+  const ordersQuery = getDocs(
     query(
       collection(db, 'shops', shopId, 'websiteOrders'),
       where('ownerUid', '==', shopId),
       where('status', '==', 'Pending Confirmation')
     )
   );
+  const ordersSnap = guard
+    ? await guard.run('fetch_pending_website_orders', ordersQuery)
+    : await ordersQuery;
+  if (guard?.isAborted()) {
+    throw new CatalogProjectionTimeoutError('fetch_pending_website_orders', guard.timeoutMs);
+  }
   if (ordersSnap.empty) {
     const emptyMap = new Map<string, number>();
-    setCachedCatalogProjectionContext(shopId, { pendingReservedByProduct: emptyMap });
+    if (!guard?.isAborted()) {
+      setCachedCatalogProjectionContext(shopId, { pendingReservedByProduct: emptyMap });
+    }
     return emptyMap;
   }
 
   const ordersWithItems: Array<Pick<WebsiteOrder, 'status' | 'items'>> = await Promise.all(
     ordersSnap.docs.map(async (orderDoc) => {
+      if (guard?.isAborted()) {
+        throw new CatalogProjectionTimeoutError('fetch_website_order_items', guard.timeoutMs);
+      }
       const header = orderDoc.data() as WebsiteOrderHeader & { items?: WebsiteOrderItem[] };
-      const itemsSnap = await getDocs(
+      const itemsQuery = getDocs(
         query(
           collection(db, 'shops', shopId, 'websiteOrders', orderDoc.id, 'items'),
           where('ownerUid', '==', shopId)
         )
       );
+      const itemsSnap = guard
+        ? await guard.run('fetch_website_order_items', itemsQuery)
+        : await itemsQuery;
       const items: WebsiteOrderItem[] = !itemsSnap.empty
         ? itemsSnap.docs.map((d) => ({
             id: d.id,
@@ -345,23 +466,36 @@ async function resolvePendingReservations(
     })
   );
 
+  if (guard?.isAborted()) {
+    throw new CatalogProjectionTimeoutError('fetch_pending_website_orders', guard.timeoutMs);
+  }
+
   const map = computePendingReservationsFromOrders(ordersWithItems);
-  setCachedCatalogProjectionContext(shopId, { pendingReservedByProduct: map });
+  if (!guard?.isAborted()) {
+    setCachedCatalogProjectionContext(shopId, { pendingReservedByProduct: map });
+  }
   return map;
 }
 
 async function fetchProductsMapByIds(
   shopId: string,
-  productIds: string[]
+  productIds: string[],
+  guard?: ProjectionTimeoutGuard
 ): Promise<Map<string, Product>> {
   const map = new Map<string, Product>();
   const uniqueIds = Array.from(new Set(productIds.filter(Boolean)));
   if (uniqueIds.length === 0) return map;
 
   if (uniqueIds.length <= 25 || typeof documentId !== 'function') {
-    const snaps = await Promise.all(
+    const fetchAllPromise = Promise.all(
       uniqueIds.map((pid) => getDoc(doc(db, 'shops', shopId, 'products', pid)))
     );
+    const snaps = guard
+      ? await guard.run('fetch_products_by_id', fetchAllPromise)
+      : await fetchAllPromise;
+    if (guard?.isAborted()) {
+      throw new CatalogProjectionTimeoutError('fetch_products_by_id', guard.timeoutMs);
+    }
     for (const s of snaps) {
       if (s.exists()) {
         map.set(s.id, { id: s.id, ...(s.data() as Omit<Product, 'id'>) });
@@ -371,14 +505,20 @@ async function fetchProductsMapByIds(
   }
 
   for (let i = 0; i < uniqueIds.length; i += 30) {
+    if (guard?.isAborted()) {
+      throw new CatalogProjectionTimeoutError('fetch_products_batch', guard.timeoutMs);
+    }
     const chunk = uniqueIds.slice(i, i + 30);
-    const snap = await getDocs(
+    const chunkPromise = getDocs(
       query(
         collection(db, 'shops', shopId, 'products'),
         where('ownerUid', '==', shopId),
         where(documentId(), 'in', chunk)
       )
     );
+    const snap = guard
+      ? await guard.run('fetch_products_batch', chunkPromise)
+      : await chunkPromise;
     for (const d of snap.docs) {
       map.set(d.id, { id: d.id, ...(d.data() as Omit<Product, 'id'>) });
     }
@@ -387,15 +527,24 @@ async function fetchProductsMapByIds(
 }
 
 async function commitBatchOps(
-  ops: Array<(batch: ReturnType<typeof writeBatch>) => void>
+  ops: Array<(batch: ReturnType<typeof writeBatch>) => void>,
+  guard?: ProjectionTimeoutGuard
 ): Promise<void> {
   for (let i = 0; i < ops.length; i += BATCH_WRITE_LIMIT) {
+    if (guard?.isAborted()) {
+      throw new CatalogProjectionTimeoutError('commit_projection_batch', guard.timeoutMs);
+    }
     const chunk = ops.slice(i, i + BATCH_WRITE_LIMIT);
     const batch = writeBatch(db);
     for (const op of chunk) {
       op(batch);
     }
-    await batch.commit();
+    const commitPromise = batch.commit();
+    if (guard) {
+      await guard.run('commit_projection_batch', commitPromise);
+    } else {
+      await commitPromise;
+    }
   }
 }
 
@@ -410,6 +559,7 @@ export async function syncCatalogProjectionsForProducts(
     syncStorefront?: boolean;
     suppressRetryEnqueue?: boolean;
     throwOnError?: boolean;
+    timeoutMs?: number;
   }
 ): Promise<{ written: number; deleted: number }> {
   const uniqueIds = Array.from(new Set(productIds.filter(Boolean)));
@@ -428,6 +578,15 @@ export async function syncCatalogProjectionsForProducts(
     return { written: 0, deleted: 0 };
   }
 
+  const runEpoch = ++syncEpochCounter;
+  for (const pid of uniqueIds) {
+    latestProductSyncEpoch.set(`${shopId}::${pid}`, runEpoch);
+  }
+  const isLatestForProduct = (pid: string): boolean =>
+    latestProductSyncEpoch.get(`${shopId}::${pid}`) === runEpoch;
+
+  const guard = createProjectionTimeoutGuard(options?.timeoutMs ?? configuredProjectionTimeoutMs);
+
   try {
     const prodMap = new Map<string, Product>();
     const missingIds: string[] = [];
@@ -442,12 +601,20 @@ export async function syncCatalogProjectionsForProducts(
     }
 
     const [fetchedMap, allowedStaffUids, pendingReserved] = await Promise.all([
-      missingIds.length > 0 ? fetchProductsMapByIds(shopId, missingIds) : Promise.resolve(new Map<string, Product>()),
-      syncStaff ? resolveAllowedStaffUids(shopId, options?.allowedStaffUids) : Promise.resolve<string[]>([]),
+      missingIds.length > 0
+        ? fetchProductsMapByIds(shopId, missingIds, guard)
+        : Promise.resolve(new Map<string, Product>()),
+      syncStaff
+        ? resolveAllowedStaffUids(shopId, options?.allowedStaffUids, guard)
+        : Promise.resolve<string[]>([]),
       syncStorefront
-        ? resolvePendingReservations(shopId, options?.pendingReservedByProduct)
+        ? resolvePendingReservations(shopId, options?.pendingReservedByProduct, guard)
         : Promise.resolve(new Map<string, number>()),
     ]);
+
+    if (guard.isAborted()) {
+      throw new CatalogProjectionTimeoutError('sync_catalog_reads', guard.timeoutMs);
+    }
 
     for (const [id, prod] of fetchedMap.entries()) {
       prodMap.set(id, prod);
@@ -459,6 +626,9 @@ export async function syncCatalogProjectionsForProducts(
     const deletedCandidateIds: string[] = [];
 
     for (const pid of uniqueIds) {
+      if (!isLatestForProduct(pid)) {
+        continue;
+      }
       const product = prodMap.get(pid);
       if (!product) {
         deletedCandidateIds.push(pid);
@@ -491,18 +661,21 @@ export async function syncCatalogProjectionsForProducts(
     if (deletedCandidateIds.length > 0) {
       await Promise.all(
         deletedCandidateIds.map(async (pid) => {
+          if (guard.isAborted() || !isLatestForProduct(pid)) {
+            return;
+          }
           if (syncStaff) {
             const staffRef = doc(db, 'shops', shopId, 'staffCatalog', pid);
-            const snap = await getDoc(staffRef);
-            if (snap.exists()) {
+            const snap = await guard.run('check_staff_projection_exists', getDoc(staffRef));
+            if (!guard.isAborted() && isLatestForProduct(pid) && snap.exists()) {
               ops.push((batch) => batch.delete(staffRef));
               deleted += 1;
             }
           }
           if (syncStorefront) {
             const sfRef = doc(db, 'shops', shopId, 'storefrontCatalog', pid);
-            const snap = await getDoc(sfRef);
-            if (snap.exists()) {
+            const snap = await guard.run('check_storefront_projection_exists', getDoc(sfRef));
+            if (!guard.isAborted() && isLatestForProduct(pid) && snap.exists()) {
               ops.push((batch) => batch.delete(sfRef));
               deleted += 1;
             }
@@ -511,8 +684,12 @@ export async function syncCatalogProjectionsForProducts(
       );
     }
 
+    if (guard.isAborted()) {
+      throw new CatalogProjectionTimeoutError('sync_catalog_pre_commit', guard.timeoutMs);
+    }
+
     if (ops.length > 0) {
-      await commitBatchOps(ops);
+      await commitBatchOps(ops, guard);
     }
 
     recordPerfMetric(
@@ -525,8 +702,12 @@ export async function syncCatalogProjectionsForProducts(
 
     return { written, deleted };
   } catch (err) {
+    guard.abort();
     if (!options?.suppressRetryEnqueue) {
-      enqueueCatalogProjectionRetry(shopId, uniqueIds);
+      const nonSupersededIds = uniqueIds.filter(isLatestForProduct);
+      if (nonSupersededIds.length > 0) {
+        enqueueCatalogProjectionRetry(shopId, nonSupersededIds);
+      }
     }
     if (options?.throwOnError) {
       throw err;

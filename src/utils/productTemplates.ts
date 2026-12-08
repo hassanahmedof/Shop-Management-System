@@ -1,5 +1,4 @@
 import type {
-  OriginType,
   ProductTemplatePackaging,
 } from '../types/shop';
 import type { DefaultProductTemplateDef } from './productTemplateHelpers';

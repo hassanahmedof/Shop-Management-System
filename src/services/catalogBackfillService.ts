@@ -372,7 +372,7 @@ export async function runDefaultBrandsSync(
   uid: string,
   existingBrands: Brand[] = [],
   existingCategories?: Category[],
-  options?: { forceCheck?: boolean }
+  _options?: { forceCheck?: boolean }
 ): Promise<BrandBackfillStats> {
   const stats: BrandBackfillStats = {
     brandsAdded: 0,

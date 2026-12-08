@@ -49,7 +49,6 @@ import {
   getDefaultSaleUnit,
   getEffectiveBaseUnit,
   isFractionalUnit,
-  pluralizeUnit,
   roundStockQty,
 } from '../utils/packaging';
 import { recordPerfMetric, startPerfTimer } from '../utils/perfMonitor';
@@ -542,21 +541,6 @@ export function SalesPage() {
     },
     [productMap, allowStockOverride]
   );
-
-  const stepRowQuantity = (scope: 'create' | 'edit', key: string, delta: number) => {
-    if (scope === 'create') {
-      stepCreateRowQuantity(key, delta);
-      return;
-    }
-    const row = editRows.find((r) => r.key === key);
-    if (!row) return;
-    const fractional = isFractionalUnit(row.unitName);
-    const cur = Math.max(0, roundStockQty(Number(row.quantity) || 0));
-    const next = fractional
-      ? Math.max(0.25, roundStockQty((cur || 1) + delta))
-      : Math.max(1, Math.floor(cur || 1) + delta);
-    setEditRows((prev) => prev.map((r) => (r.key === key ? { ...r, quantity: String(next) } : r)));
-  };
 
   const updateRowField = useCallback((key: string, field: 'quantity' | 'salePricePerUnit', value: string) => {
     setFormError(null);

@@ -68,3 +68,38 @@ Only `README.md` and `SECURITY.md` remain at the repository root as Markdown fil
 - **Upstream dependency advisories (`xlsx`, `firebase`):** `bun audit` flags pre-existing advisories on `xlsx@0.18.5` and `@grpc/grpc-js@1.9.16` (nested under `firebase`). Upgrading or replacing `xlsx` requires explicit product validation of Excel import/export behavior and was kept untouched to protect business logic.
 - **Production environment configuration:** Running `npm start` in production requires `OWNER_GATE_SECRET`, `SESSION_SECRET`, `SERVICE_ACCOUNT_ENCRYPTION_KEY` (>= 32 chars each), plus Firebase project configuration (`firebase-applet-config.json` or `FIREBASE_PROJECT_ID` / `VITE_FIREBASE_*`).
 - **Firestore rules/indexes deployment:** `firestore.rules` and `firestore.indexes.json` were untouched; ensure they remain deployed to the target Firebase project when releasing.
+
+---
+
+## 4. Root Audit Cleanup & Archive Preservation
+
+### Verification Scope
+- **Repository Root (`/`):** Verified only `README.md` and `SECURITY.md` remain as root-level Markdown files.
+- **Archived Copies (`docs/audits/`):** Verified all 10 archived audit/report files remain intact and unmodified in `docs/audits/`:
+  1. `docs/audits/BUTTON_DUPLICATE_CLICK_AUDIT.md`
+  2. `docs/audits/CATALOG_CLEANUP_AND_NOFEA_SUMMARY.md`
+  3. `docs/audits/CATALOG_EXPANSION_REPORT.md`
+  4. `docs/audits/CATALOG_TEMPLATE_FILTER_FIX.md`
+  5. `docs/audits/FIREBASE_USAGE_COST_AUDIT.md`
+  6. `docs/audits/FIRESTORE_RULES_LIST_VALIDATION_REPORT.md`
+  7. `docs/audits/LOW_INVENTORY_NOTIFICATION_AUDIT.md`
+  8. `docs/audits/SALES_PERFORMANCE_AUDIT.md`
+  9. `docs/audits/security_spec.md`
+  10. `docs/audits/walkthrough.md`
+
+### Redundant Root Files Accounted For
+- **Eight duplicate root-level files scoped for removal (verified absent from `/` in the workspace, with archived copies preserved under `docs/audits/`):**
+  1. `CATALOG_EXPANSION_REPORT.md`
+  2. `CATALOG_TEMPLATE_FILTER_FIX.md`
+  3. `FIREBASE_USAGE_COST_AUDIT.md`
+  4. `FIRESTORE_RULES_LIST_VALIDATION_REPORT.md`
+  5. `LOW_INVENTORY_NOTIFICATION_AUDIT.md`
+  6. `SALES_PERFORMANCE_AUDIT.md`
+  7. `security_spec.md`
+  8. `walkthrough.md`
+- **Two root-level files manually deleted on GitHub (not restored at `/`, with archived copies preserved under `docs/audits/`):**
+  1. `BUTTON_DUPLICATE_CLICK_AUDIT.md`
+  2. `CATALOG_CLEANUP_AND_NOFEA_SUMMARY.md`
+
+> **Note:** No application source files, business logic, dependencies, Firebase configuration, Firestore rules/indexes, or data were modified. Local workspace has no `.git` metadata (`git status` exited with `128`).
+

@@ -87,35 +87,83 @@ interface AuthenticatedRequest extends Request {
   };
 }
 
-const configPath = path.resolve(process.cwd(), 'firebase-applet-config.json');
-const fileFirebaseConfig: Partial<FirebaseAppletConfig> = fs.existsSync(configPath)
-  ? (JSON.parse(fs.readFileSync(configPath, 'utf8')) as Partial<FirebaseAppletConfig>)
-  : {};
+function cleanFirebaseConfigString(value: unknown): string {
+  if (typeof value !== 'string') return '';
+  return value.trim().replace(/^["']+|["']+$/g, '').trim();
+}
 
-const firebaseConfig: FirebaseAppletConfig = {
-  projectId:
-    process.env.FIREBASE_PROJECT_ID?.trim() ||
-    process.env.VITE_FIREBASE_PROJECT_ID?.trim() ||
-    fileFirebaseConfig.projectId ||
-    '',
-  appId:
-    process.env.VITE_FIREBASE_APP_ID?.trim() ||
-    fileFirebaseConfig.appId ||
-    '',
-  apiKey:
-    process.env.VITE_FIREBASE_API_KEY?.trim() ||
-    fileFirebaseConfig.apiKey ||
-    '',
-  authDomain:
-    process.env.VITE_FIREBASE_AUTH_DOMAIN?.trim() ||
-    fileFirebaseConfig.authDomain ||
-    '',
-  firestoreDatabaseId:
-    process.env.FIREBASE_DATABASE_ID?.trim() ||
-    process.env.VITE_FIREBASE_DATABASE_ID?.trim() ||
-    fileFirebaseConfig.firestoreDatabaseId ||
-    '(default)',
-};
+export function loadFirebaseConfigFromFile(targetPath: string): Partial<FirebaseAppletConfig> {
+  if (!fs.existsSync(targetPath)) {
+    return {};
+  }
+  const fileLabel = path.basename(targetPath) || 'firebase-applet-config.json';
+  let raw = '';
+  try {
+    raw = fs.readFileSync(targetPath, 'utf8');
+  } catch {
+    console.warn(`[Firebase Config] Unable to read ${fileLabel}; falling back to environment variables.`);
+    return {};
+  }
+
+  if (!raw.trim()) {
+    console.warn(`[Firebase Config] ${fileLabel} is empty; falling back to environment variables.`);
+    return {};
+  }
+
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    console.warn(`[Firebase Config] ${fileLabel} contains malformed JSON; falling back to environment variables.`);
+    return {};
+  }
+
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    console.warn(`[Firebase Config] ${fileLabel} must export a JSON object; falling back to environment variables.`);
+    return {};
+  }
+
+  const obj = parsed as Record<string, unknown>;
+  return {
+    projectId: cleanFirebaseConfigString(obj.projectId),
+    appId: cleanFirebaseConfigString(obj.appId),
+    apiKey: cleanFirebaseConfigString(obj.apiKey),
+    authDomain: cleanFirebaseConfigString(obj.authDomain),
+    firestoreDatabaseId: cleanFirebaseConfigString(obj.firestoreDatabaseId),
+  };
+}
+
+export function resolveServerFirebaseConfig(options?: {
+  configPath?: string;
+  env?: Record<string, string | undefined>;
+}): FirebaseAppletConfig {
+  const targetPath = options?.configPath || path.resolve(process.cwd(), 'firebase-applet-config.json');
+  const env = options?.env ?? process.env;
+  const fileFirebaseConfig = loadFirebaseConfigFromFile(targetPath);
+
+  return {
+    projectId:
+      cleanFirebaseConfigString(env.FIREBASE_PROJECT_ID) ||
+      cleanFirebaseConfigString(env.VITE_FIREBASE_PROJECT_ID) ||
+      cleanFirebaseConfigString(fileFirebaseConfig.projectId),
+    appId:
+      cleanFirebaseConfigString(env.VITE_FIREBASE_APP_ID) ||
+      cleanFirebaseConfigString(fileFirebaseConfig.appId),
+    apiKey:
+      cleanFirebaseConfigString(env.VITE_FIREBASE_API_KEY) ||
+      cleanFirebaseConfigString(fileFirebaseConfig.apiKey),
+    authDomain:
+      cleanFirebaseConfigString(env.VITE_FIREBASE_AUTH_DOMAIN) ||
+      cleanFirebaseConfigString(fileFirebaseConfig.authDomain),
+    firestoreDatabaseId:
+      cleanFirebaseConfigString(env.FIREBASE_DATABASE_ID) ||
+      cleanFirebaseConfigString(env.VITE_FIREBASE_DATABASE_ID) ||
+      cleanFirebaseConfigString(fileFirebaseConfig.firestoreDatabaseId) ||
+      '(default)',
+  };
+}
+
+const firebaseConfig: FirebaseAppletConfig = resolveServerFirebaseConfig();
 
 function getFirebaseProjectId(): string {
   if (!firebaseConfig.projectId) {

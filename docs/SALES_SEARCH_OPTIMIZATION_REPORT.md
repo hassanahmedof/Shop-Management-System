@@ -146,3 +146,45 @@ Do **not** cap `ShopDataContext.products` or `staffCatalog` with `limit(N)` or p
 2. **Step B (Approved Rules, Indexes & 100% Backfill):** Update `firestore.rules` allowlists (`hasOnly`) and `firestore.indexes.json` to permit indexed `updatedAtMs` delta cursors on `products` and `staffCatalog`, then run an explicit, verified backfill across 100% of existing documents before deploying client query changes.
 3. **Step C (Delta-Synced Local Catalog + Explicit IndexedDB Sizing):** Configure `CACHE_SIZE_UNLIMITED` (or explicit persistent cache threshold) alongside `getDocs(where('updatedAtMs', '>', lastSyncMs))` + small change-feed/tombstone listener so both Owner POS and Offline Staff POS load **O(changed SKUs)** on startup while preserving full in-memory substring/multi-keyword search and 100% offline capability.
 
+---
+
+## 7. Phase 1 Code Hardening, Tooling & Dependency Audit
+
+### Before / After Summary
+
+| Area | Before (Verified in Code) | After (Phase 1 Safe Change or Skipped Reason) |
+|---|---|---|
+| **1. `OwnerLowStockLoginNotifier` (`src/App.tsx`)** | `sessionStorage.setItem(sessionKey, '1')` ran **before** `if (totalAlerts <= 0) return;`, permanently suppressing low-stock login alerts whenever products were still loading/empty (`ShopDataContext` clears `loading` early on v2 metadata) or alerts became non-zero later in the session. | **Fixed:** Computes alert counts first; returns without setting `sessionStorage` when `totalAlerts <= 0`; sets `sessionStorage` (with in-memory `useRef` fallback if storage throws) **only after** firing `showToast`. Exported `OwnerLowStockLoginNotifier` cleanly. |
+| **2. Server Firebase Config Parsing (`server.ts`)** | Top-level `JSON.parse(fs.readFileSync(configPath, 'utf8'))` crashed synchronously at import time on malformed JSON or non-object JSON (`null`), and did not strip surrounding quotes from env strings. | **Fixed:** Added `loadFirebaseConfigFromFile` & `resolveServerFirebaseConfig` with `try/catch`, plain-object validation, sanitized `console.warn` (logs only `'firebase-applet-config.json'` + generic reason — never keys, values, or raw contents), and quote stripping while preserving env precedence and `getFirebaseProjectId()` error contract. |
+| **3. Production `start` Script (`package.json`)** | `"start": "NODE_ENV=production node dist-server/server.js"` fails on Windows `cmd.exe`. | **Fixed:** Added `"cross-env": "^10.1.0"` and updated `"start"` to `"cross-env NODE_ENV=production node dist-server/server.js"`. Verified `npx cross-env NODE_ENV=production node -e "console.log(process.env.NODE_ENV)"` outputs `production`. |
+| **4. ESLint & TypeScript Config (`eslint.config.mjs`, `package.json`)** | `npm run lint` ran only `tsc --noEmit`; `eslint.config.mjs` lacked `dist-server/**/*`, omitted JS/MJS rules (causing ignore warnings on `npx eslint .`), and importing `@typescript-eslint/parser@8.75.0` throws `Error: typescript-eslint does not support TS 7.0.` against `typescript@7.0.2`. | **Hardened Safely:** Preserved `tsconfig.json` (`strict: true`) and `@firebase/eslint-plugin-security-rules` (`flat/recommended` on `**/*.rules` untouched). Added `dist-server/**/*` + documented TS 7.0 parser exclusion in `eslint.config.mjs`, enabled safe JS/MJS rules, and updated `"lint"` to `"tsc --noEmit && eslint ."`. |
+| **5. `xlsx` Dependency Audit (`xlsx@0.18.5`)** | `npm audit` returns `ENOLOCK` (repo uses `bun.lock`); `bun audit` flags `xlsx@0.18.5` with 2 High advisories (`GHSA-4r6h-8v6p-xvw6` Prototype Pollution, `GHSA-5pgg-2g8v-p4x9` ReDoS) and no patched npm version >0.18.5. | **Skipped Migration (Blocker Reported) + Tested:** App has **zero** `.xlsx`/`.xls` import paths (`SettingsPage.tsx` imports `.json` only); `xlsx` is lazy-loaded strictly for two internal data exports (`exportAllTabsWorkbook`, `exportReportExcel`). Replacing with `exceljs@4.4.0` pulls `unzipper@^0.10.11` -> deprecated `fstream@^1.0.12` (so vulnerabilities are not automatically eliminated) and uses Node-only `main` / ~1.6 MB+ UMD browser bundle (~4× larger than `xlsx`'s `420.35 kB` chunk). Kept `xlsx` intact and added export regression tests. |
+
+### Exact Files Changed (Phase 1)
+1. `src/App.tsx` — Fixed `OwnerLowStockLoginNotifier` session flag timing and exported component for testing.
+2. `server.ts` — Added `loadFirebaseConfigFromFile` and `resolveServerFirebaseConfig` with safe parsing and non-sensitive warnings.
+3. `package.json` & `bun.lock` — Added `cross-env` (`^10.1.0`), updated `start` and `lint` scripts.
+4. `eslint.config.mjs` — Added `dist-server/**/*`, JS/MJS rules, and documented TS 7.0 exclusion while keeping Firebase security-rules checks intact.
+5. `src/components/OwnerLowStockLoginNotifier.test.tsx` *(New)* — Verifies loading, zero-alert, deferred alert arrival, duplicate-toast prevention, and non-owner toast clearing.
+6. `server/firebaseConfigParsing.test.ts` *(New)* — Verifies malformed/empty/non-object JSON handling, secret-free logging, env precedence, and quote stripping.
+7. `src/utils/excelExportRegression.test.ts` *(New)* — Verifies real `xlsx` OOXML round-trip export compatibility across all 14 workbook tabs and financial reports.
+8. `docs/SALES_SEARCH_OPTIMIZATION_REPORT.md` — Added this consolidated Phase 1 section.
+
+> **Business Logic & Security Confirmation:** Zero changes were made to sales, purchases, expenses, stock calculations, FIFO logic, inventory transactions, financial reports, authentication, permissions, `firestore.rules`, `firestore.indexes.json`, or production data.
+
+### Exact Validation Results
+
+| Check | Command | Exact Result |
+|---|---|---|
+| TypeScript Check | `npx tsc --noEmit` | **Passed** (`0` errors) |
+| Combined Lint Check | `npm run lint` (`tsc --noEmit && eslint .`) | **Passed** (`0` errors, `0` warnings; `firestore.rules` + JS/MJS checked) |
+| Targeted Phase 1 Tests | `npx vitest run src/components/OwnerLowStockLoginNotifier.test.tsx server/firebaseConfigParsing.test.ts src/utils/excelExportRegression.test.ts` | **Passed** — `3` files, `7 / 7` tests passed |
+| Complete Test Suite | `npm test -- --reporter=dot` | **Passed** — `51` test files, `240 / 240` tests passed (`106.90s`) |
+| Production Build | `npm run build` & `compile_applet` | **Passed** — `dist/` (`6,480,347` bytes across `51` files), `dist-server/server.js` (`196,672` bytes) |
+| Cross-Platform Start Check | `npx cross-env NODE_ENV=production node -e "console.log(process.env.NODE_ENV)"` | **Passed** (`production`) |
+| Dependency Audit | `bun audit` (`npm audit` reported `ENOLOCK` under `bun.lock`) | `4` advisories (`xlsx@0.18.5`: 2 high; transitive `firebase > ... > @grpc/grpc-js@1.9.16`: 1 high, 1 low) |
+
+### Git Commit & Environment Status
+- **Not Committed or Pushed:** `git status` returns `fatal: not a git repository (or any of the parent directories): .git` in this sandbox, so no commit SHA or GitHub push link can be generated here. All Phase 1 changes remain locally in `/app/applet` for manual commit/push, and execution stopped cleanly after Phase 1 awaiting your explicit approval before any Phase 2/Phase 3 work.
+
+

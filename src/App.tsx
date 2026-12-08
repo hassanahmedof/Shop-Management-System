@@ -1,4 +1,4 @@
-import { lazy, Suspense, useEffect, useState } from 'react';
+import { lazy, Suspense, useEffect, useRef, useState } from 'react';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { Layout } from './components/Layout';
 import { LoginScreen } from './components/LoginScreen';
@@ -84,10 +84,11 @@ function isRestrictedPathForStaff(pathname: string): boolean {
   );
 }
 
-function OwnerLowStockLoginNotifier({ onNavigate }: { onNavigate: (section: NavSection) => void }) {
+export function OwnerLowStockLoginNotifier({ onNavigate }: { onNavigate: (section: NavSection) => void }) {
   const { user, sessionRole, shopReady } = useAuth();
   const { products, loading } = useShopData();
   const { showToast, clearToasts } = useToast();
+  const notifiedFallbackRef = useRef<Set<string>>(new Set());
 
   useEffect(() => {
     if (!user || sessionRole !== 'owner') {
@@ -97,14 +98,15 @@ function OwnerLowStockLoginNotifier({ onNavigate }: { onNavigate: (section: NavS
     if (!shopReady || loading) return;
 
     const sessionKey = `cm_low_stock_notified_${user.uid}`;
+    let alreadyNotified = false;
+    let canUseSessionStorage = true;
     try {
-      if (sessionStorage.getItem(sessionKey) === '1') {
-        return;
-      }
-      sessionStorage.setItem(sessionKey, '1');
+      alreadyNotified = sessionStorage.getItem(sessionKey) === '1';
     } catch {
-      // Proceed if sessionStorage is unavailable
+      canUseSessionStorage = false;
+      alreadyNotified = notifiedFallbackRef.current.has(sessionKey);
     }
+    if (alreadyNotified) return;
 
     const activeProducts = products.filter((p) => p.isActive !== false);
     const outOfStockCount = activeProducts.filter((p) => p.currentStock <= 0).length;
@@ -132,6 +134,16 @@ function OwnerLowStockLoginNotifier({ onNavigate }: { onNavigate: (section: NavS
       onAction: () => onNavigate('inventory'),
       durationMs: 15000,
     });
+
+    if (canUseSessionStorage) {
+      try {
+        sessionStorage.setItem(sessionKey, '1');
+      } catch {
+        notifiedFallbackRef.current.add(sessionKey);
+      }
+    } else {
+      notifiedFallbackRef.current.add(sessionKey);
+    }
   }, [user, sessionRole, shopReady, loading, products, showToast, clearToasts, onNavigate]);
 
   useEffect(() => {

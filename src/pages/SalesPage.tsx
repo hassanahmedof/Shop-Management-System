@@ -1,5 +1,5 @@
 import { Ban, CheckCircle2, Download, Edit3, Filter, Grid3X3, Search, Trash2, X } from 'lucide-react';
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from 'react';
 import {
   CompactSaleItemsList,
   type CompactSaleRowItem,
@@ -130,6 +130,7 @@ export function SalesPage() {
 
   // Filters & History Window
   const [searchTerm, setSearchTerm] = useState('');
+  const deferredSearchTerm = useDeferredValue(searchTerm);
   const [filterFrom, setFilterFrom] = useState('');
   const [filterTo, setFilterTo] = useState('');
   const [filterProductId, setFilterProductId] = useState('');
@@ -982,7 +983,7 @@ export function SalesPage() {
   };
 
   const filteredSales = useMemo(() => {
-    const q = searchTerm.trim().toLowerCase();
+    const q = deferredSearchTerm.trim().toLowerCase();
     const qDigits = q.replace(/\D/g, '');
     return sales.filter((s) => {
       if (filterFrom && s.saleDate < filterFrom) return false;
@@ -1010,7 +1011,7 @@ export function SalesPage() {
   }, [
     sales,
     saleItemsBySaleId,
-    searchTerm,
+    deferredSearchTerm,
     filterFrom,
     filterTo,
     filterPayment,

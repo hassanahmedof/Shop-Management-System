@@ -40,7 +40,8 @@ export interface GeminiUpsellResult {
   suggested: GeminiUpsellRecommendation | null;
 }
 
-const GEMINI_UPSELL_MODEL = 'gemini-4-hydrogen';
+const GEMINI_UPSELL_MODEL =
+  process.env.GEMINI_UPSELL_MODEL?.trim() || 'gemini-3.5-flash-lite';
 const GEMINI_TIMEOUT_MS = 4500;
 const CACHE_TTL_MS = 5 * 60 * 1000;
 const MAX_CACHE_ENTRIES = 250;
@@ -348,9 +349,13 @@ export async function suggestUpsellWithGemini(
   });
 
   try {
-    const rawText = options?.generateFn
-      ? await options.generateFn({ systemInstruction, contents: compactPayload })
-      : await Promise.race<string>([
+    let rawText: string;
+    if (options?.generateFn) {
+      rawText = await options.generateFn({ systemInstruction, contents: compactPayload });
+    } else {
+      let timeoutId: ReturnType<typeof setTimeout> | undefined;
+      try {
+        rawText = await Promise.race<string>([
           (async () => {
             const response = await ai!.models.generateContent({
               model: GEMINI_UPSELL_MODEL,
@@ -359,7 +364,7 @@ export async function suggestUpsellWithGemini(
                 systemInstruction,
                 thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
                 temperature: 0.2,
-                maxOutputTokens: 180,
+                maxOutputTokens: 1024,
                 responseMimeType: 'application/json',
                 responseSchema: {
                   type: Type.OBJECT,
@@ -382,10 +387,19 @@ export async function suggestUpsellWithGemini(
             });
             return response.text || '';
           })(),
-          new Promise<string>((_, reject) =>
-            setTimeout(() => reject(new Error('Gemini request timed out.')), GEMINI_TIMEOUT_MS)
-          ),
+          new Promise<string>((_, reject) => {
+            timeoutId = setTimeout(
+              () => reject(new Error('Gemini request timed out.')),
+              GEMINI_TIMEOUT_MS
+            );
+          }),
         ]);
+      } finally {
+        if (timeoutId !== undefined) {
+          clearTimeout(timeoutId);
+        }
+      }
+    }
 
     const suggested = validateGeminiRawOutput(rawText, allowedCandidates);
     setCachedResult(cacheKey, suggested);

@@ -728,14 +728,6 @@ export function invalidateRangeCache(
   }
 }
 
-export function getRangeCacheStats(shopId: string): { sliceCount: number; docCount: number } {
-  const map = shopRangeCache.get(shopId);
-  return {
-    sliceCount: map?.size || 0,
-    docCount: totalCachedDocsForShop(shopId),
-  };
-}
-
 export async function fetchDateRangeCollection<T extends { id: string }>(
   shopId: string,
   colName: HistoricalLedgerCollection,

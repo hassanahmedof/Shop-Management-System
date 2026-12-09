@@ -34,6 +34,7 @@ import { useShopData } from '../contexts/ShopDataContext';
 import { useTheme } from '../contexts/ThemeContext';
 import type { NavSection, StaffPortalSection } from '../types/shop';
 import { formatDateDDMMYYYY, getKarachiDateIso } from '../utils/formatters';
+import { preloadPageById } from '../utils/pagePreload';
 import { QuickActionFab } from './QuickActionFab';
 
 interface LayoutProps {
@@ -187,11 +188,21 @@ export function Layout({ activeSection, onNavigate, children }: LayoutProps) {
   const renderNavButton = (item: { id: NavSection | StaffPortalSection; label: string; icon: typeof LayoutDashboard }) => {
     const Icon = item.icon;
     const isActive = activeSection === item.id;
+    const handlePrefetch = () => {
+      if (sessionRole === 'owner') {
+        void preloadPageById(item.id);
+      } else if (sessionRole === 'sales_staff') {
+        void preloadPageById('staff_portal');
+      }
+    };
     return (
       <button
         key={item.id}
         type="button"
         onClick={() => handleNav(item.id)}
+        onMouseEnter={handlePrefetch}
+        onFocus={handlePrefetch}
+        onTouchStart={handlePrefetch}
         className={`w-full flex items-center gap-3 px-3 py-2.5 text-sm font-medium rounded-xl transition-colors whitespace-nowrap cursor-pointer border ${
           isActive
             ? 'bg-[var(--cm-accent-soft)] text-[var(--cm-accent-text)] border-[var(--cm-accent-border)] font-semibold'

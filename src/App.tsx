@@ -10,49 +10,139 @@ import { ThemeProvider } from './contexts/ThemeContext';
 import { ToastProvider, useToast } from './contexts/ToastContext';
 import { initializeDiscordQueueWorker } from './services/discordNotificationService';
 import type { NavSection, StaffPortalSection } from './types/shop';
+import { createLazyPageLoader, preloadPageById } from './utils/pagePreload';
 
-const ActivityLogsPage = lazy(() =>
-  import('./pages/ActivityLogsPage').then((m) => ({ default: m.ActivityLogsPage }))
-);
-const AnalyticsPage = lazy(() =>
-  import('./pages/AnalyticsPage').then((m) => ({ default: m.AnalyticsPage }))
-);
-const DashboardPage = lazy(() =>
-  import('./pages/DashboardPage').then((m) => ({ default: m.DashboardPage }))
-);
-const ExpensesPage = lazy(() =>
-  import('./pages/ExpensesPage').then((m) => ({ default: m.ExpensesPage }))
-);
-const InventoryPage = lazy(() =>
-  import('./pages/InventoryPage').then((m) => ({ default: m.InventoryPage }))
-);
-const ProductsPage = lazy(() =>
-  import('./pages/ProductsPage').then((m) => ({ default: m.ProductsPage }))
-);
-const PurchasesPage = lazy(() =>
-  import('./pages/PurchasesPage').then((m) => ({ default: m.PurchasesPage }))
-);
-const ReportsPage = lazy(() =>
-  import('./pages/ReportsPage').then((m) => ({ default: m.ReportsPage }))
-);
-const SalesPage = lazy(() =>
-  import('./pages/SalesPage').then((m) => ({ default: m.SalesPage }))
-);
-const SettingsPage = lazy(() =>
-  import('./pages/SettingsPage').then((m) => ({ default: m.SettingsPage }))
-);
-const StaffManagementPage = lazy(() =>
-  import('./pages/StaffManagementPage').then((m) => ({ default: m.StaffManagementPage }))
-);
-const StaffPortalView = lazy(() =>
-  import('./pages/StaffPortalView').then((m) => ({ default: m.StaffPortalView }))
-);
-const StockAdjustmentsPage = lazy(() =>
-  import('./pages/StockAdjustmentsPage').then((m) => ({ default: m.StockAdjustmentsPage }))
-);
-const WebsiteOrdersPage = lazy(() =>
-  import('./pages/WebsiteOrdersPage').then((m) => ({ default: m.WebsiteOrdersPage }))
-);
+export { preloadPageById };
+
+const ActivityLogsPage = lazy(createLazyPageLoader('activity'));
+const AnalyticsPage = lazy(createLazyPageLoader('analytics'));
+const DashboardPage = lazy(createLazyPageLoader('dashboard'));
+const ExpensesPage = lazy(createLazyPageLoader('expenses'));
+const InventoryPage = lazy(createLazyPageLoader('inventory'));
+const ProductsPage = lazy(createLazyPageLoader('products'));
+const PurchasesPage = lazy(createLazyPageLoader('purchases'));
+const ReportsPage = lazy(createLazyPageLoader('reports'));
+const SalesPage = lazy(createLazyPageLoader('sales'));
+const SettingsPage = lazy(createLazyPageLoader('settings'));
+const StaffManagementPage = lazy(createLazyPageLoader('staff'));
+const StaffPortalView = lazy(createLazyPageLoader('staff_portal'));
+const StockAdjustmentsPage = lazy(createLazyPageLoader('adjustments'));
+const WebsiteOrdersPage = lazy(createLazyPageLoader('website_orders'));
+
+const OWNER_IDLE_PRELOAD_PAGES: readonly NavSection[] = [
+  'sales',
+  'products',
+  'inventory',
+  'purchases',
+  'expenses',
+  'dashboard',
+];
+
+const IDLE_PRELOAD_TIMEOUT_MS = 2500;
+const IDLE_PRELOAD_FALLBACK_DELAY_MS = 1500;
+
+type NetworkInfoNavigator = Navigator & {
+  connection?: {
+    saveData?: boolean;
+  };
+};
+
+function shouldSkipIdlePreload(): boolean {
+  if (typeof navigator === 'undefined') return true;
+  if (navigator.onLine === false) return true;
+  const conn = (navigator as NetworkInfoNavigator).connection;
+  if (conn?.saveData === true) return true;
+  return false;
+}
+
+function OwnerIdlePagePreloader() {
+  const { user, sessionRole, shopReady } = useAuth();
+
+  useEffect(() => {
+    if (!user || !shopReady || sessionRole !== 'owner') {
+      return;
+    }
+    if (shouldSkipIdlePreload()) {
+      return;
+    }
+
+    let cancelled = false;
+    let idleHandle: number | null = null;
+    let timeoutHandle: ReturnType<typeof setTimeout> | null = null;
+    let nextIndex = 0;
+
+    const clearPending = () => {
+      if (idleHandle !== null && typeof window.cancelIdleCallback === 'function') {
+        window.cancelIdleCallback(idleHandle);
+        idleHandle = null;
+      }
+      if (timeoutHandle !== null) {
+        window.clearTimeout(timeoutHandle);
+        timeoutHandle = null;
+      }
+    };
+
+    const onOffline = () => {
+      cancelled = true;
+      clearPending();
+    };
+
+    const scheduleNext = () => {
+      if (
+        cancelled ||
+        nextIndex >= OWNER_IDLE_PRELOAD_PAGES.length ||
+        shouldSkipIdlePreload()
+      ) {
+        return;
+      }
+      if (typeof window.requestIdleCallback === 'function') {
+        idleHandle = window.requestIdleCallback(
+          () => {
+            idleHandle = null;
+            runStep();
+          },
+          { timeout: IDLE_PRELOAD_TIMEOUT_MS }
+        );
+      } else {
+        timeoutHandle = window.setTimeout(() => {
+          timeoutHandle = null;
+          runStep();
+        }, IDLE_PRELOAD_FALLBACK_DELAY_MS);
+      }
+    };
+
+    const runStep = () => {
+      if (
+        cancelled ||
+        nextIndex >= OWNER_IDLE_PRELOAD_PAGES.length ||
+        shouldSkipIdlePreload()
+      ) {
+        return;
+      }
+      const pageId = OWNER_IDLE_PRELOAD_PAGES[nextIndex];
+      nextIndex += 1;
+      try {
+        void preloadPageById(pageId);
+      } catch {
+        return;
+      }
+      if (!cancelled && nextIndex < OWNER_IDLE_PRELOAD_PAGES.length && !shouldSkipIdlePreload()) {
+        scheduleNext();
+      }
+    };
+
+    window.addEventListener('offline', onOffline);
+    scheduleNext();
+
+    return () => {
+      cancelled = true;
+      clearPending();
+      window.removeEventListener('offline', onOffline);
+    };
+  }, [user, sessionRole, shopReady]);
+
+  return null;
+}
 
 function PageSuspenseFallback() {
   return (
@@ -311,6 +401,7 @@ function MainApp() {
       <OfflineSyncProvider>
         <GoogleSheetsSyncProvider onNavigateToSettings={() => setActiveSection('settings')}>
           <OwnerLowStockLoginNotifier onNavigate={setActiveSection} />
+          <OwnerIdlePagePreloader />
           <Layout
             activeSection={activeSection}
             onNavigate={(s) => setActiveSection(s as NavSection)}

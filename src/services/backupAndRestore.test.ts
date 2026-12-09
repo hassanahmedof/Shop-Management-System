@@ -7,6 +7,11 @@ const mockFs = vi.hoisted(() => {
   const countOverrides = new Map<string, number>();
   const startAfterCursors: Array<{ col: string; cursorId: string }> = [];
   const committedBatches: Array<{ ops: Array<{ type: 'set' | 'update'; path: string; data: Record<string, unknown> }> }> = [];
+  const singletonWriteAttempts: Array<{
+    type: 'batch.set' | 'batch.update' | 'tx.set' | 'tx.update' | 'setDoc';
+    path: string;
+  }> = [];
+  let beforeTransactionGet: ((path: string) => void) | null = null;
   let failOnCommitNumber: number | null = null;
   let commitCounter = 0;
 
@@ -19,11 +24,28 @@ const mockFs = vi.hoisted(() => {
     return map;
   }
 
+  function recordIfSingleton(
+    type: 'batch.set' | 'batch.update' | 'tx.set' | 'tx.update' | 'setDoc',
+    path: string
+  ) {
+    if (path.endsWith('/settings/general') || path.endsWith('/storefront/meta')) {
+      singletonWriteAttempts.push({ type, path });
+    }
+  }
+
   return {
     collections,
     countOverrides,
     startAfterCursors,
     committedBatches,
+    singletonWriteAttempts,
+    recordIfSingleton,
+    setBeforeTransactionGet(fn: ((path: string) => void) | null) {
+      beforeTransactionGet = fn;
+    },
+    runBeforeTransactionGet(path: string) {
+      beforeTransactionGet?.(path);
+    },
     get failOnCommitNumber() {
       return failOnCommitNumber;
     },
@@ -51,6 +73,8 @@ const mockFs = vi.hoisted(() => {
       countOverrides.clear();
       startAfterCursors.length = 0;
       committedBatches.length = 0;
+      singletonWriteAttempts.length = 0;
+      beforeTransactionGet = null;
       failOnCommitNumber = null;
       commitCounter = 0;
     },
@@ -140,8 +164,67 @@ vi.mock('firebase/firestore', () => ({
       data: () => (data ? { ...data } : undefined),
     };
   },
-  setDoc: async (docRef: { colPath: string; id: string }, data: Record<string, unknown>) => {
+  setDoc: async (
+    docRef: { colPath: string; id: string; path: string },
+    data: Record<string, unknown>
+  ) => {
+    mockFs.recordIfSingleton('setDoc', docRef.path);
     mockFs.setDocAt(docRef.colPath, docRef.id, data);
+  },
+  runTransaction: async (
+    _db: unknown,
+    updateFn: (tx: {
+      get: (docRef: { colPath: string; id: string; path: string }) => Promise<{
+        exists: () => boolean;
+        id: string;
+        data: () => Record<string, unknown> | undefined;
+      }>;
+      set: (
+        docRef: { colPath: string; id: string; path: string },
+        data: Record<string, unknown>
+      ) => void;
+      update: (
+        docRef: { colPath: string; id: string; path: string },
+        data: Record<string, unknown>
+      ) => void;
+    }) => Promise<unknown>
+  ) => {
+    const txOps: Array<{
+      type: 'set' | 'update';
+      colPath: string;
+      id: string;
+      path: string;
+      data: Record<string, unknown>;
+    }> = [];
+    const tx = {
+      async get(docRef: { colPath: string; id: string; path: string }) {
+        mockFs.runBeforeTransactionGet(docRef.path);
+        const data = mockFs.getDocAt(docRef.colPath, docRef.id);
+        return {
+          exists: () => Boolean(data),
+          id: docRef.id,
+          data: () => (data ? { ...data } : undefined),
+        };
+      },
+      set(docRef: { colPath: string; id: string; path: string }, data: Record<string, unknown>) {
+        mockFs.recordIfSingleton('tx.set', docRef.path);
+        txOps.push({ type: 'set', colPath: docRef.colPath, id: docRef.id, path: docRef.path, data });
+      },
+      update(docRef: { colPath: string; id: string; path: string }, data: Record<string, unknown>) {
+        mockFs.recordIfSingleton('tx.update', docRef.path);
+        txOps.push({ type: 'update', colPath: docRef.colPath, id: docRef.id, path: docRef.path, data });
+      },
+    };
+    const result = await updateFn(tx);
+    for (const op of txOps) {
+      if (op.type === 'set') {
+        mockFs.setDocAt(op.colPath, op.id, op.data);
+      } else {
+        const existing = mockFs.getDocAt(op.colPath, op.id) || {};
+        mockFs.setDocAt(op.colPath, op.id, { ...existing, ...op.data });
+      }
+    }
+    return result;
   },
   getCountFromServer: async (q: { path: string; colName: string }) => {
     const override = mockFs.countOverrides.get(q.colName) ?? mockFs.countOverrides.get(q.path);
@@ -217,9 +300,11 @@ vi.mock('firebase/firestore', () => ({
     }> = [];
     return {
       set(docRef: { colPath: string; id: string; path: string }, data: Record<string, unknown>) {
+        mockFs.recordIfSingleton('batch.set', docRef.path);
         ops.push({ type: 'set', colPath: docRef.colPath, id: docRef.id, path: docRef.path, data });
       },
       update(docRef: { colPath: string; id: string; path: string }, data: Record<string, unknown>) {
+        mockFs.recordIfSingleton('batch.update', docRef.path);
         ops.push({ type: 'update', colPath: docRef.colPath, id: docRef.id, path: docRef.path, data });
       },
       async commit() {
@@ -1180,5 +1265,414 @@ describe('Backup Export & Non-Destructive Owner-Only Restore', () => {
     expect(result.chunks[0].opCount).toBe(RESTORE_BATCH_LIMIT);
     expect(result.chunks[1].status).toBe('failed');
     expect(result.failedError).toMatch(/Simulated commit failure on batch #2/i);
+  });
+
+  it('preserves existing settings/general and storefront/meta without any overwrite attempt and reports both as preserved', async () => {
+    mockFs.setDocAt(`shops/${SHOP_ID}/settings`, 'general', {
+      ownerUid: SHOP_ID,
+      shopName: 'Live Settings Must Stay',
+      ownerName: 'Live Owner',
+      phone: '03000000001',
+      address: 'Existing Street 1',
+      currency: 'PKR',
+      timezone: 'Asia/Karachi',
+      dateFormat: 'DD-MM-YYYY',
+      language: 'English',
+      expiryAlertDays: 45,
+      autoBackupEnabled: false,
+      lastBackupAt: '2026-04-02',
+      createdAt: mockTs('2026-01-01T00:00:00Z'),
+      updatedAt: mockTs('2026-04-02T00:00:00Z'),
+    });
+    mockFs.setDocAt(`shops/${SHOP_ID}/storefront`, 'meta', {
+      ownerUid: SHOP_ID,
+      shopName: 'Live Storefront Must Stay',
+      phone: '03000000002',
+      address: 'Existing Storefront Blvd',
+      currency: 'PKR',
+      updatedAt: mockTs('2026-04-02T00:00:00Z'),
+    });
+
+    const payload = {
+      schemaVersion: 2,
+      shopId: SHOP_ID,
+      timezone: 'Asia/Karachi',
+      currency: 'PKR',
+      settings: {
+        ownerUid: SHOP_ID,
+        shopName: 'Backup Overwrite Settings',
+        ownerName: 'Backup Owner',
+        phone: '03111111111',
+        address: 'Backup Address',
+        expiryAlertDays: 10,
+        autoBackupEnabled: true,
+        lastBackupAt: '',
+      },
+      storefrontMeta: {
+        ownerUid: SHOP_ID,
+        shopName: 'Backup Overwrite Storefront',
+        phone: '03222222222',
+        address: 'Backup Storefront Address',
+      },
+      categories: [{ id: 'cat_new', ownerUid: SHOP_ID, name: 'Vitamins', description: '' }],
+      brands: [],
+      productTemplates: [],
+      suppliers: [],
+      products: [],
+      expenseCategories: [],
+      inventoryBatches: [],
+      purchases: [],
+      purchaseItems: [],
+      sales: [],
+      saleItems: [],
+      expenses: [],
+      stockMovements: [],
+      stockAdjustments: [],
+    };
+
+    const plan = await prepareBackupRestorePlan(JSON.stringify(payload), {
+      shopId: SHOP_ID,
+      actorUid: SHOP_ID,
+      sessionRole: 'owner',
+    });
+
+    expect(plan.canProceed).toBe(true);
+    expect(plan.singletonStatus).toEqual({
+      settings: 'exists_preserve',
+      storefrontMeta: 'exists_preserve',
+    });
+    expect(plan.operations.some((o) => o.collection === 'settings' || o.collection === 'storefrontMeta')).toBe(false);
+    expect(plan.collections.find((c) => c.collection === 'settings')).toMatchObject({
+      totalInFile: 1,
+      toRestore: 0,
+      skippedCount: 1,
+    });
+    expect(plan.collections.find((c) => c.collection === 'storefrontMeta')).toMatchObject({
+      totalInFile: 1,
+      toRestore: 0,
+      skippedCount: 1,
+    });
+    expect(plan.skippedItems.map((s) => `${s.collection}:${s.id}`)).toEqual(
+      expect.arrayContaining(['settings:general', 'storefrontMeta:meta'])
+    );
+
+    const execRes = await executeBackupRestorePlan(plan, {
+      shopId: SHOP_ID,
+      actorUid: SHOP_ID,
+      sessionRole: 'owner',
+    });
+
+    expect(execRes.success).toBe(true);
+    expect(execRes.verified).toBe(true);
+    // ZERO write/overwrite attempts of any kind targeted settings/general or storefront/meta
+    expect(mockFs.singletonWriteAttempts).toHaveLength(0);
+    expect(mockFs.getDocAt(`shops/${SHOP_ID}/settings`, 'general')).toMatchObject({
+      shopName: 'Live Settings Must Stay',
+      expiryAlertDays: 45,
+    });
+    expect(mockFs.getDocAt(`shops/${SHOP_ID}/storefront`, 'meta')).toMatchObject({
+      shopName: 'Live Storefront Must Stay',
+      address: 'Existing Storefront Blvd',
+    });
+    expect(execRes.singletonResults).toEqual({
+      settings: 'preserved',
+      storefrontMeta: 'preserved',
+    });
+    expect(execRes.preservedCollections).toEqual({
+      settings: 1,
+      storefrontMeta: 1,
+    });
+    expect(execRes.createdCollections).toEqual({
+      categories: 1,
+    });
+  });
+
+  it('creates missing settings/general and storefront/meta atomically via runTransaction (never batch.set) and reports them as created', async () => {
+    const payload = {
+      schemaVersion: 2,
+      shopId: SHOP_ID,
+      timezone: 'Asia/Karachi',
+      currency: 'PKR',
+      settings: {
+        ownerUid: SHOP_ID,
+        shopName: 'Restored Shop Settings',
+        ownerName: 'Umar',
+        phone: '03001234567',
+        address: 'Model Town, Lahore',
+        expiryAlertDays: 30,
+        autoBackupEnabled: true,
+        lastBackupAt: '2026-04-01',
+      },
+      storefrontMeta: {
+        ownerUid: SHOP_ID,
+        shopName: 'Restored Storefront',
+        phone: '03001234567',
+        address: 'Model Town, Lahore',
+      },
+      categories: [],
+      brands: [],
+      productTemplates: [],
+      suppliers: [],
+      products: [],
+      expenseCategories: [],
+      inventoryBatches: [],
+      purchases: [],
+      purchaseItems: [],
+      sales: [],
+      saleItems: [],
+      expenses: [],
+      stockMovements: [],
+      stockAdjustments: [],
+    };
+
+    const plan = await prepareBackupRestorePlan(JSON.stringify(payload), {
+      shopId: SHOP_ID,
+      actorUid: SHOP_ID,
+      sessionRole: 'owner',
+    });
+
+    expect(plan.canProceed).toBe(true);
+    expect(plan.singletonStatus).toEqual({
+      settings: 'missing_create',
+      storefrontMeta: 'missing_create',
+    });
+
+    const execRes = await executeBackupRestorePlan(plan, {
+      shopId: SHOP_ID,
+      actorUid: SHOP_ID,
+      sessionRole: 'owner',
+    });
+
+    expect(execRes.success).toBe(true);
+    expect(execRes.verified).toBe(true);
+    expect(execRes.singletonResults).toEqual({
+      settings: 'created',
+      storefrontMeta: 'created',
+    });
+    expect(execRes.createdCollections).toEqual({
+      settings: 1,
+      storefrontMeta: 1,
+    });
+    expect(execRes.preservedCollections).toEqual({});
+    // Confirmed created exclusively via tx.set and never batch.set
+    expect(mockFs.singletonWriteAttempts).toEqual([
+      { type: 'tx.set', path: `shops/${SHOP_ID}/settings/general` },
+      { type: 'tx.set', path: `shops/${SHOP_ID}/storefront/meta` },
+    ]);
+    expect(mockFs.getDocAt(`shops/${SHOP_ID}/settings`, 'general')).toMatchObject({
+      ownerUid: SHOP_ID,
+      shopName: 'Restored Shop Settings',
+      currency: 'PKR',
+    });
+    expect(mockFs.getDocAt(`shops/${SHOP_ID}/storefront`, 'meta')).toMatchObject({
+      ownerUid: SHOP_ID,
+      shopName: 'Restored Storefront',
+      currency: 'PKR',
+    });
+  });
+
+  it('prevents race-condition overwrites when settings/general or storefront/meta is created between inspection and transaction write', async () => {
+    const payload = {
+      schemaVersion: 2,
+      shopId: SHOP_ID,
+      timezone: 'Asia/Karachi',
+      currency: 'PKR',
+      settings: {
+        ownerUid: SHOP_ID,
+        shopName: 'Backup Settings Stale',
+        ownerName: 'Old Owner',
+        phone: '03009990000',
+        address: 'Old Address',
+        expiryAlertDays: 15,
+        autoBackupEnabled: true,
+        lastBackupAt: '',
+      },
+      storefrontMeta: {
+        ownerUid: SHOP_ID,
+        shopName: 'Backup Storefront Stale',
+        phone: '03009990000',
+        address: 'Old Storefront',
+      },
+      categories: [{ id: 'cat_after', ownerUid: SHOP_ID, name: 'Personal Care', description: '' }],
+      brands: [],
+      productTemplates: [],
+      suppliers: [],
+      products: [],
+      expenseCategories: [],
+      inventoryBatches: [],
+      purchases: [],
+      purchaseItems: [],
+      sales: [],
+      saleItems: [],
+      expenses: [],
+      stockMovements: [],
+      stockAdjustments: [],
+    };
+
+    // During prepareBackupRestorePlan, neither document exists yet
+    const plan = await prepareBackupRestorePlan(JSON.stringify(payload), {
+      shopId: SHOP_ID,
+      actorUid: SHOP_ID,
+      sessionRole: 'owner',
+    });
+
+    expect(plan.canProceed).toBe(true);
+    expect(plan.singletonStatus).toEqual({
+      settings: 'missing_create',
+      storefrontMeta: 'missing_create',
+    });
+
+    // Simulate another process creating settings/general after pre-restore inspection
+    mockFs.setDocAt(`shops/${SHOP_ID}/settings`, 'general', {
+      ownerUid: SHOP_ID,
+      shopName: 'Concurrent Tab Settings',
+      ownerName: 'Live Owner',
+      phone: '03007778888',
+      address: 'Fresh Live Address',
+      currency: 'PKR',
+      timezone: 'Asia/Karachi',
+      dateFormat: 'DD-MM-YYYY',
+      language: 'English',
+      expiryAlertDays: 60,
+      autoBackupEnabled: true,
+      lastBackupAt: '2026-04-03',
+    });
+
+    // Simulate another process creating storefront/meta right inside transaction read window before tx.get completes
+    mockFs.setBeforeTransactionGet((path) => {
+      if (path === `shops/${SHOP_ID}/storefront/meta`) {
+        mockFs.setDocAt(`shops/${SHOP_ID}/storefront`, 'meta', {
+          ownerUid: SHOP_ID,
+          shopName: 'Concurrent Tab Storefront',
+          phone: '03007778889',
+          address: 'Fresh Storefront Address',
+          currency: 'PKR',
+        });
+      }
+    });
+
+    const execRes = await executeBackupRestorePlan(plan, {
+      shopId: SHOP_ID,
+      actorUid: SHOP_ID,
+      sessionRole: 'owner',
+    });
+
+    expect(execRes.success).toBe(true);
+    expect(execRes.verified).toBe(true);
+    // Neither singleton document received a tx.set or batch.set write attempt
+    expect(mockFs.singletonWriteAttempts).toHaveLength(0);
+    // Both concurrently created documents remain completely intact
+    expect(mockFs.getDocAt(`shops/${SHOP_ID}/settings`, 'general')).toMatchObject({
+      shopName: 'Concurrent Tab Settings',
+      expiryAlertDays: 60,
+    });
+    expect(mockFs.getDocAt(`shops/${SHOP_ID}/storefront`, 'meta')).toMatchObject({
+      shopName: 'Concurrent Tab Storefront',
+      address: 'Fresh Storefront Address',
+    });
+    // Regular array collection still restored cleanly
+    expect(mockFs.getDocAt(`shops/${SHOP_ID}/categories`, 'cat_after')?.name).toBe('Personal Care');
+    expect(execRes.singletonResults).toEqual({
+      settings: 'preserved',
+      storefrontMeta: 'preserved',
+    });
+    expect(execRes.preservedCollections).toEqual({
+      settings: 1,
+      storefrontMeta: 1,
+    });
+    expect(execRes.createdCollections).toEqual({
+      categories: 1,
+    });
+    expect(execRes.warnings.join(' ')).toMatch(/settings\/general/i);
+    expect(execRes.warnings.join(' ')).toMatch(/storefront\/meta/i);
+  });
+
+  it('accurately reports mixed singleton outcomes when one singleton is created and the other is preserved', async () => {
+    mockFs.setDocAt(`shops/${SHOP_ID}/settings`, 'general', {
+      ownerUid: SHOP_ID,
+      shopName: 'Already Present Settings',
+      ownerName: 'Umar',
+      phone: '',
+      address: '',
+      currency: 'PKR',
+      timezone: 'Asia/Karachi',
+      dateFormat: 'DD-MM-YYYY',
+      language: 'English',
+      expiryAlertDays: 30,
+      autoBackupEnabled: true,
+      lastBackupAt: '',
+    });
+
+    const payload = {
+      schemaVersion: 2,
+      shopId: SHOP_ID,
+      timezone: 'Asia/Karachi',
+      currency: 'PKR',
+      settings: {
+        ownerUid: SHOP_ID,
+        shopName: 'Should Be Skipped',
+        ownerName: '',
+        phone: '',
+        address: '',
+        expiryAlertDays: 10,
+        autoBackupEnabled: false,
+        lastBackupAt: '',
+      },
+      storefrontMeta: {
+        ownerUid: SHOP_ID,
+        shopName: 'Created Storefront Meta',
+        phone: '03001111111',
+        address: 'Lahore',
+      },
+      categories: [],
+      brands: [],
+      productTemplates: [],
+      suppliers: [],
+      products: [],
+      expenseCategories: [],
+      inventoryBatches: [],
+      purchases: [],
+      purchaseItems: [],
+      sales: [],
+      saleItems: [],
+      expenses: [],
+      stockMovements: [],
+      stockAdjustments: [],
+    };
+
+    const plan = await prepareBackupRestorePlan(JSON.stringify(payload), {
+      shopId: SHOP_ID,
+      actorUid: SHOP_ID,
+      sessionRole: 'owner',
+    });
+
+    expect(plan.singletonStatus).toEqual({
+      settings: 'exists_preserve',
+      storefrontMeta: 'missing_create',
+    });
+
+    const execRes = await executeBackupRestorePlan(plan, {
+      shopId: SHOP_ID,
+      actorUid: SHOP_ID,
+      sessionRole: 'owner',
+    });
+
+    expect(execRes.success).toBe(true);
+    expect(execRes.verified).toBe(true);
+    expect(execRes.singletonResults).toEqual({
+      settings: 'preserved',
+      storefrontMeta: 'created',
+    });
+    expect(execRes.preservedCollections).toEqual({ settings: 1 });
+    expect(execRes.createdCollections).toEqual({ storefrontMeta: 1 });
+    expect(mockFs.singletonWriteAttempts).toEqual([
+      { type: 'tx.set', path: `shops/${SHOP_ID}/storefront/meta` },
+    ]);
+    expect(mockFs.getDocAt(`shops/${SHOP_ID}/settings`, 'general')?.shopName).toBe(
+      'Already Present Settings'
+    );
+    expect(mockFs.getDocAt(`shops/${SHOP_ID}/storefront`, 'meta')?.shopName).toBe(
+      'Created Storefront Meta'
+    );
   });
 });

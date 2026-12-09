@@ -5,6 +5,7 @@ import {
   getDoc,
   getDocs,
   query,
+  runTransaction,
   serverTimestamp,
   setDoc,
   where,
@@ -168,6 +169,9 @@ export interface PreparedWriteOperation {
   finalizeExhaustedBatch?: boolean;
 }
 
+export type SingletonPlanStatus = 'exists_preserve' | 'missing_create' | 'not_in_backup';
+export type SingletonRestoreOutcome = 'created' | 'preserved' | 'not_in_backup' | 'failed';
+
 export interface BackupRestorePlan {
   schemaVersion: 1 | 2;
   sourceShopId: string;
@@ -183,6 +187,10 @@ export interface BackupRestorePlan {
   totalToRestore: number;
   totalSkipped: number;
   totalBlockedByRules: number;
+  singletonStatus?: {
+    settings: SingletonPlanStatus;
+    storefrontMeta: SingletonPlanStatus;
+  };
   fifoStats: {
     activeBatchesToRestore: number;
     exhaustedBatchesToRestore: number;
@@ -218,6 +226,12 @@ export interface BackupRestoreExecutionResult {
   totalWritten: number;
   succeededCollections: Record<string, number>;
   failedCollections: Record<string, number>;
+  preservedCollections?: Record<string, number>;
+  createdCollections?: Record<string, number>;
+  singletonResults?: {
+    settings: SingletonRestoreOutcome;
+    storefrontMeta: SingletonRestoreOutcome;
+  };
   chunks: RestoreChunkOutcome[];
   failedError: string | null;
   warnings: string[];
@@ -1500,22 +1514,40 @@ export async function prepareBackupRestorePlan(
     }
   };
 
-  // Singletons: settings & storefrontMeta
+  // Explicitly inspect both shops/{shopId}/settings/general and shops/{shopId}/storefront/meta
+  const [settingsDocExists, storefrontMetaDocExists] = await Promise.all([
+    singletonDocExists(shopId, 'settings', 'general'),
+    singletonDocExists(shopId, 'storefront', 'meta'),
+  ]);
+
+  const singletonStatus: {
+    settings: SingletonPlanStatus;
+    storefrontMeta: SingletonPlanStatus;
+  } = {
+    settings: 'not_in_backup',
+    storefrontMeta: 'not_in_backup',
+  };
+
   if (parsedUnknown.settings !== undefined && parsedUnknown.settings !== null) {
     if (!isPlainObject(parsedUnknown.settings)) {
       throw new Error('Invalid "settings" field: expected an object or null.');
     }
     const cleanSettings = sanitizeAndValidateSettings(parsedUnknown.settings, shopId);
     const sSummary = getOrCreateSummary('settings', 1);
-    const exists = await singletonDocExists(shopId, 'settings', 'general');
-    if (exists) {
+    if (settingsDocExists) {
       const reason = 'Existing shop settings preserved (non-destructive skip).';
       sSummary.skippedCount += 1;
       addReason(sSummary, reason);
       skippedItems.push({ collection: 'settings', id: 'general', reason, blockedByRules: false });
+      singletonStatus.settings = 'exists_preserve';
     } else {
       sSummary.toRestore += 1;
+      addReason(
+        sSummary,
+        'Missing document staged for atomic create-only restore (existing contents will never be overwritten).'
+      );
       operations.push({ collection: 'settings', id: 'general', data: cleanSettings });
+      singletonStatus.settings = 'missing_create';
     }
   }
 
@@ -1525,8 +1557,7 @@ export async function prepareBackupRestorePlan(
     }
     const cleanMeta = sanitizeAndValidateStorefrontMeta(parsedUnknown.storefrontMeta, shopId);
     const mSummary = getOrCreateSummary('storefrontMeta', 1);
-    const exists = await singletonDocExists(shopId, 'storefront', 'meta');
-    if (exists) {
+    if (storefrontMetaDocExists) {
       const reason = 'Existing storefront profile preserved (non-destructive skip).';
       mSummary.skippedCount += 1;
       addReason(mSummary, reason);
@@ -1536,9 +1567,15 @@ export async function prepareBackupRestorePlan(
         reason,
         blockedByRules: false,
       });
+      singletonStatus.storefrontMeta = 'exists_preserve';
     } else {
       mSummary.toRestore += 1;
+      addReason(
+        mSummary,
+        'Missing document staged for atomic create-only restore (existing contents will never be overwritten).'
+      );
       operations.push({ collection: 'storefrontMeta', id: 'meta', data: cleanMeta });
+      singletonStatus.storefrontMeta = 'missing_create';
     }
   }
 
@@ -1930,6 +1967,7 @@ export async function prepareBackupRestorePlan(
     totalToRestore,
     totalSkipped,
     totalBlockedByRules,
+    singletonStatus,
     fifoStats,
     operations,
     restoredProductIds,
@@ -1965,17 +2003,9 @@ function buildWriteChunks(operations: PreparedWriteOperation[]): {
       opCount,
       apply: (batch, shopId) => {
         for (const op of opsSnapshot) {
-          if (op.collection === 'settings') {
-            batch.set(doc(db, 'shops', shopId, 'settings', 'general'), {
-              ...op.data,
-              createdAt: serverTimestamp(),
-              updatedAt: serverTimestamp(),
-            });
-          } else if (op.collection === 'storefrontMeta') {
-            batch.set(doc(db, 'shops', shopId, 'storefront', 'meta'), {
-              ...op.data,
-              updatedAt: serverTimestamp(),
-            });
+          if (op.collection === 'settings' || op.collection === 'storefrontMeta') {
+            // Handled atomically via create-only runTransaction; never batch.set unconditionally
+            continue;
           } else if (op.collection === 'stockMovements' || op.collection === 'stockAdjustments') {
             batch.set(doc(db, 'shops', shopId, op.collection, op.id), {
               ...op.data,
@@ -2008,6 +2038,9 @@ function buildWriteChunks(operations: PreparedWriteOperation[]): {
   };
 
   for (const op of operations) {
+    if (op.collection === 'settings' || op.collection === 'storefrontMeta') {
+      continue;
+    }
     const neededOps = 1 + (op.childItems ? op.childItems.length : 0);
     if (
       currentOps.length > 0 &&
@@ -2096,21 +2129,147 @@ export async function executeBackupRestorePlan(
     }
   }
 
-  const { createChunks, exhaustBatchChunks } = buildWriteChunks(plan.operations);
-  const allChunks = [...createChunks, ...exhaustBatchChunks];
-  const totalChunks = allChunks.length;
+  const singletonOps = plan.operations.filter(
+    (op): op is PreparedWriteOperation & { collection: 'settings' | 'storefrontMeta' } =>
+      op.collection === 'settings' || op.collection === 'storefrontMeta'
+  );
+  const arrayOps = plan.operations.filter(
+    (op) => op.collection !== 'settings' && op.collection !== 'storefrontMeta'
+  );
+
+  const { createChunks, exhaustBatchChunks } = buildWriteChunks(arrayOps);
+  const totalChunks = singletonOps.length + createChunks.length + exhaustBatchChunks.length;
 
   const succeededCollections: Record<string, number> = {};
   const failedCollections: Record<string, number> = {};
+  const preservedCollections: Record<string, number> = {};
+  const createdCollections: Record<string, number> = {};
+  const singletonResults: {
+    settings: SingletonRestoreOutcome;
+    storefrontMeta: SingletonRestoreOutcome;
+  } = {
+    settings: plan.skippedItems.some((s) => s.collection === 'settings')
+      ? 'preserved'
+      : 'not_in_backup',
+    storefrontMeta: plan.skippedItems.some((s) => s.collection === 'storefrontMeta')
+      ? 'preserved'
+      : 'not_in_backup',
+  };
+  if (singletonResults.settings === 'preserved') {
+    preservedCollections.settings = 1;
+  }
+  if (singletonResults.storefrontMeta === 'preserved') {
+    preservedCollections.storefrontMeta = 1;
+  }
+
   const chunkOutcomes: RestoreChunkOutcome[] = [];
   const warnings = [...plan.warnings];
   let totalWritten = 0;
 
-  for (let idx = 0; idx < createChunks.length; idx += 1) {
-    const chunk = createChunks[idx];
+  // Create-only atomic transaction restores for settings/general and storefront/meta
+  for (let idx = 0; idx < singletonOps.length; idx += 1) {
+    const op = singletonOps[idx];
+    const chunkNumber = idx + 1;
     onProgress?.({
       phase: 'writing',
-      chunkIndex: idx + 1,
+      chunkIndex: chunkNumber,
+      totalChunks,
+      collection: op.collection,
+      writtenCount: totalWritten,
+      totalToWrite: plan.totalToRestore,
+    });
+
+    const docRef =
+      op.collection === 'settings'
+        ? doc(db, 'shops', shopId, 'settings', 'general')
+        : doc(db, 'shops', shopId, 'storefront', 'meta');
+
+    try {
+      const txOutcome = await runTransaction(db, async (tx) => {
+        const snap = await tx.get(docRef);
+        if (snap.exists()) {
+          return 'preserved' as const;
+        }
+        const payload =
+          op.collection === 'settings'
+            ? {
+                ...op.data,
+                createdAt: serverTimestamp(),
+                updatedAt: serverTimestamp(),
+              }
+            : {
+                ...op.data,
+                updatedAt: serverTimestamp(),
+              };
+        tx.set(docRef, payload);
+        return 'created' as const;
+      });
+
+      if (txOutcome === 'created') {
+        totalWritten += 1;
+        succeededCollections[op.collection] = (succeededCollections[op.collection] || 0) + 1;
+        createdCollections[op.collection] = (createdCollections[op.collection] || 0) + 1;
+        singletonResults[op.collection] = 'created';
+        chunkOutcomes.push({
+          chunkIndex: chunkNumber,
+          collection: op.collection,
+          opCount: 1,
+          docIds: [op.id],
+          status: 'succeeded',
+        });
+      } else {
+        preservedCollections[op.collection] = (preservedCollections[op.collection] || 0) + 1;
+        singletonResults[op.collection] = 'preserved';
+        const docPath =
+          op.collection === 'settings' ? 'settings/general' : 'storefront/meta';
+        warnings.push(
+          `Preserved ${docPath}: document already existed at write time and was not overwritten.`
+        );
+        chunkOutcomes.push({
+          chunkIndex: chunkNumber,
+          collection: op.collection,
+          opCount: 0,
+          docIds: [op.id],
+          status: 'succeeded',
+        });
+      }
+    } catch (err) {
+      const errorMessage =
+        err instanceof Error ? err.message : `Transaction restore failed for ${op.collection}.`;
+      singletonResults[op.collection] = 'failed';
+      failedCollections[op.collection] = (failedCollections[op.collection] || 0) + 1;
+      chunkOutcomes.push({
+        chunkIndex: chunkNumber,
+        collection: op.collection,
+        opCount: 1,
+        docIds: [op.id],
+        status: 'failed',
+        error: errorMessage,
+      });
+
+      return {
+        success: false,
+        verified: false,
+        totalPlanned: plan.totalToRestore,
+        totalWritten,
+        succeededCollections,
+        failedCollections,
+        preservedCollections,
+        createdCollections,
+        singletonResults,
+        chunks: chunkOutcomes,
+        failedError: `Restore stopped at chunk ${chunkNumber}/${totalChunks} (${op.collection}): ${errorMessage}`,
+        warnings,
+      };
+    }
+  }
+
+  for (let idx = 0; idx < createChunks.length; idx += 1) {
+    const chunk = createChunks[idx];
+    const overallIdx = singletonOps.length + idx + 1;
+    onProgress?.({
+      phase: 'writing',
+      chunkIndex: overallIdx,
       totalChunks,
       collection: chunk.collection,
       writtenCount: totalWritten,
@@ -2124,8 +2283,10 @@ export async function executeBackupRestorePlan(
       totalWritten += chunk.docIds.length;
       succeededCollections[chunk.collection] =
         (succeededCollections[chunk.collection] || 0) + chunk.docIds.length;
+      createdCollections[chunk.collection] =
+        (createdCollections[chunk.collection] || 0) + chunk.docIds.length;
       chunkOutcomes.push({
-        chunkIndex: idx + 1,
+        chunkIndex: overallIdx,
         collection: chunk.collection,
         opCount: chunk.opCount,
         docIds: chunk.docIds,
@@ -2136,7 +2297,7 @@ export async function executeBackupRestorePlan(
       failedCollections[chunk.collection] =
         (failedCollections[chunk.collection] || 0) + chunk.docIds.length;
       chunkOutcomes.push({
-        chunkIndex: idx + 1,
+        chunkIndex: overallIdx,
         collection: chunk.collection,
         opCount: chunk.opCount,
         docIds: chunk.docIds,
@@ -2151,8 +2312,11 @@ export async function executeBackupRestorePlan(
         totalWritten,
         succeededCollections,
         failedCollections,
+        preservedCollections,
+        createdCollections,
+        singletonResults,
         chunks: chunkOutcomes,
-        failedError: `Restore stopped at chunk ${idx + 1}/${totalChunks} (${chunk.collection}): ${errorMessage}`,
+        failedError: `Restore stopped at chunk ${overallIdx}/${totalChunks} (${chunk.collection}): ${errorMessage}`,
         warnings,
       };
     }
@@ -2160,7 +2324,7 @@ export async function executeBackupRestorePlan(
 
   for (let idx = 0; idx < exhaustBatchChunks.length; idx += 1) {
     const chunk = exhaustBatchChunks[idx];
-    const overallIdx = createChunks.length + idx + 1;
+    const overallIdx = singletonOps.length + createChunks.length + idx + 1;
     onProgress?.({
       phase: 'finalizing',
       chunkIndex: overallIdx,
@@ -2200,6 +2364,9 @@ export async function executeBackupRestorePlan(
         totalWritten,
         succeededCollections,
         failedCollections,
+        preservedCollections,
+        createdCollections,
+        singletonResults,
         chunks: chunkOutcomes,
         failedError: `Restore wrote records, but failed to finalize exhausted FIFO batch status at chunk ${overallIdx}/${totalChunks}: ${errorMessage}`,
         warnings,
@@ -2251,6 +2418,9 @@ export async function executeBackupRestorePlan(
       totalWritten,
       succeededCollections,
       failedCollections,
+      preservedCollections,
+      createdCollections,
+      singletonResults,
       chunks: chunkOutcomes,
       failedError: `Post-restore verification failed: missing restored documents in ${verificationMissing.join(', ')}.`,
       warnings,
@@ -2293,6 +2463,9 @@ export async function executeBackupRestorePlan(
     totalWritten,
     succeededCollections,
     failedCollections,
+    preservedCollections,
+    createdCollections,
+    singletonResults,
     chunks: chunkOutcomes,
     failedError: null,
     warnings,

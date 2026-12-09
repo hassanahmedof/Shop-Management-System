@@ -1,0 +1,2300 @@
+import {
+  collection,
+  doc,
+  documentId,
+  getDoc,
+  getDocs,
+  query,
+  serverTimestamp,
+  setDoc,
+  where,
+  writeBatch,
+  type WriteBatch,
+} from 'firebase/firestore';
+import { db } from '../lib/firebase';
+import type { SessionRole } from '../types/shop';
+import {
+  enqueueCatalogProjectionRetry,
+  syncCatalogProjectionsForProducts,
+} from './catalogProjectionService';
+
+export const RESTORE_BATCH_LIMIT = 400;
+const EXISTING_CHECK_CHUNK_SIZE = 10;
+const VALID_ID_REGEX = /^[a-zA-Z0-9_-]{1,128}$/;
+const DATE_ISO_REGEX = /^\d{4}-\d{2}-\d{2}$/;
+const WEBSITE_PHONE_REGEX = /^[0-9+\-() ]{7,24}$/;
+
+const VALID_PAYMENT_METHODS = new Set(['Cash', 'Online']);
+const VALID_TXN_STATUS = new Set(['completed', 'cancelled']);
+const VALID_BATCH_STATUS = new Set(['active', 'exhausted', 'cancelled']);
+const VALID_MOVEMENT_TYPES = new Set([
+  'sale',
+  'sale_edit',
+  'sale_cancel',
+  'purchase',
+  'purchase_cancel',
+  'adjustment_add',
+  'adjustment_reduce',
+  'adjustment_damaged',
+  'adjustment_expired',
+  'adjustment_missing',
+  'initial_stock',
+]);
+const VALID_ADJUSTMENT_TYPES = new Set(['add', 'reduce', 'damaged', 'expired', 'missing']);
+const VALID_WEBSITE_ORDER_STATUSES = new Set([
+  'Pending Confirmation',
+  'Confirmed',
+  'Out for Delivery',
+  'Delivered',
+  'Cancelled/Rejected',
+]);
+
+const ALLOWED_METADATA_KEYS = new Set([
+  'schemaVersion',
+  'app',
+  'shopId',
+  'exportedAt',
+  'timezone',
+  'currency',
+  'dateFormat',
+  'collectionCounts',
+]);
+
+const REQUIRED_V1_ARRAY_COLLECTIONS = [
+  'categories',
+  'brands',
+  'suppliers',
+  'products',
+  'sales',
+  'saleItems',
+  'purchases',
+  'purchaseItems',
+  'expenseCategories',
+  'expenses',
+  'stockMovements',
+  'stockAdjustments',
+] as const;
+
+const REQUIRED_V2_ARRAY_COLLECTIONS = [
+  ...REQUIRED_V1_ARRAY_COLLECTIONS,
+  'productTemplates',
+  'inventoryBatches',
+] as const;
+
+const OPTIONAL_V2_ARRAY_COLLECTIONS = ['websiteOrders'] as const;
+
+const ALL_RECOVERABLE_ARRAY_COLLECTIONS = [
+  'categories',
+  'brands',
+  'productTemplates',
+  'suppliers',
+  'products',
+  'expenseCategories',
+  'purchases',
+  'purchaseItems',
+  'inventoryBatches',
+  'sales',
+  'saleItems',
+  'expenses',
+  'stockMovements',
+  'stockAdjustments',
+  'websiteOrders',
+] as const;
+
+export type RecoverableArrayCollection = (typeof ALL_RECOVERABLE_ARRAY_COLLECTIONS)[number];
+
+const FORBIDDEN_CREDENTIAL_FIELDS = new Set([
+  'password',
+  'passwordHash',
+  'secret',
+  'secretKey',
+  'apiKey',
+  'token',
+  'accessToken',
+  'refreshToken',
+  'idToken',
+  'private_key',
+  'ownerProof',
+  'webhookUrl',
+  'discordWebhook',
+  'serviceAccount',
+  'loginVersion',
+]);
+
+const CREDENTIAL_COLLECTION_NAMES = new Set([
+  'staff',
+  'staffSales',
+  'adminMembers',
+  'admins',
+  'users',
+  'staffAuthMap',
+  'adminAuthMap',
+  'staffLookup',
+  'adminLookup',
+  'integrations',
+  'sheetsSyncQueue',
+  'credentials',
+  'tokens',
+  'serviceAccount',
+]);
+
+export interface BackupSkippedItemDetail {
+  collection: string;
+  id: string;
+  reason: string;
+  blockedByRules: boolean;
+}
+
+export interface BackupCollectionPlanSummary {
+  collection: string;
+  label: string;
+  totalInFile: number;
+  toRestore: number;
+  skippedCount: number;
+  blockedByRulesCount: number;
+  reasons: string[];
+}
+
+export interface BackupConflictDetail {
+  collection: string;
+  id: string;
+}
+
+export interface PreparedWriteOperation {
+  collection: RecoverableArrayCollection | 'settings' | 'storefrontMeta';
+  id: string;
+  data: Record<string, unknown>;
+  childItems?: Array<{ id: string; data: Record<string, unknown> }>;
+  finalizeExhaustedBatch?: boolean;
+}
+
+export interface BackupRestorePlan {
+  schemaVersion: 1 | 2;
+  sourceShopId: string;
+  targetShopId: string;
+  exportedAt: string;
+  canProceed: boolean;
+  blockingReason: string | null;
+  collections: BackupCollectionPlanSummary[];
+  conflicts: BackupConflictDetail[];
+  skippedItems: BackupSkippedItemDetail[];
+  warnings: string[];
+  totalInFile: number;
+  totalToRestore: number;
+  totalSkipped: number;
+  totalBlockedByRules: number;
+  fifoStats: {
+    activeBatchesToRestore: number;
+    exhaustedBatchesToRestore: number;
+    skippedCancelledBatches: number;
+    saleItemsWithBatchAllocations: number;
+  };
+  operations: PreparedWriteOperation[];
+  restoredProductIds: string[];
+}
+
+export interface RestoreProgressEvent {
+  phase: 'preparing' | 'writing' | 'finalizing' | 'verifying';
+  chunkIndex: number;
+  totalChunks: number;
+  collection: string;
+  writtenCount: number;
+  totalToWrite: number;
+}
+
+export interface RestoreChunkOutcome {
+  chunkIndex: number;
+  collection: string;
+  opCount: number;
+  docIds: string[];
+  status: 'succeeded' | 'failed';
+  error?: string;
+}
+
+export interface BackupRestoreExecutionResult {
+  success: boolean;
+  verified: boolean;
+  totalPlanned: number;
+  totalWritten: number;
+  succeededCollections: Record<string, number>;
+  failedCollections: Record<string, number>;
+  chunks: RestoreChunkOutcome[];
+  failedError: string | null;
+  warnings: string[];
+}
+
+const COLLECTION_LABELS: Record<string, string> = {
+  settings: 'Shop Settings (general)',
+  storefrontMeta: 'Storefront Profile (meta)',
+  categories: 'Categories',
+  brands: 'Brands',
+  productTemplates: 'Product Templates',
+  suppliers: 'Suppliers',
+  products: 'Products',
+  expenseCategories: 'Expense Categories',
+  purchases: 'Purchases',
+  purchaseItems: 'Purchase Items',
+  inventoryBatches: 'FIFO Inventory Batches',
+  sales: 'Sales',
+  saleItems: 'Sale Line Items',
+  expenses: 'Expenses',
+  stockMovements: 'Stock Movements',
+  stockAdjustments: 'Stock Adjustments',
+  websiteOrders: 'Website Orders',
+};
+
+function isPlainObject(val: unknown): val is Record<string, unknown> {
+  return typeof val === 'object' && val !== null && !Array.isArray(val);
+}
+
+function isValidId(val: unknown): val is string {
+  return typeof val === 'string' && VALID_ID_REGEX.test(val);
+}
+
+function isFiniteNonNeg(val: unknown): val is number {
+  return typeof val === 'number' && Number.isFinite(val) && val >= 0;
+}
+
+function isFinitePos(val: unknown): val is number {
+  return typeof val === 'number' && Number.isFinite(val) && val > 0;
+}
+
+function isWholeMoney(val: unknown): val is number {
+  return (
+    typeof val === 'number' &&
+    Number.isFinite(val) &&
+    val >= 0 &&
+    val < 1_000_000_000 &&
+    Math.floor(val) === val
+  );
+}
+
+function isValidDateStr(val: unknown): val is string {
+  return typeof val === 'string' && val.length === 10 && DATE_ISO_REGEX.test(val);
+}
+
+function isValidOptionalDateStr(val: unknown): val is string {
+  return typeof val === 'string' && (val === '' || isValidDateStr(val));
+}
+
+function assertBoundedString(
+  val: unknown,
+  field: string,
+  minLen: number,
+  maxLen: number,
+  ctx: string
+): string {
+  if (typeof val !== 'string') {
+    throw new Error(`${ctx}: "${field}" must be a string.`);
+  }
+  if (val.length < minLen) {
+    throw new Error(`${ctx}: "${field}" is required (min ${minLen} characters).`);
+  }
+  if (val.length > maxLen) {
+    throw new Error(`${ctx}: "${field}" exceeds maximum length of ${maxLen}.`);
+  }
+  return val;
+}
+
+function checkObjectForForbiddenCredentialFields(
+  obj: unknown,
+  ctx: string
+): void {
+  if (!obj || typeof obj !== 'object') return;
+  if (Array.isArray(obj)) {
+    for (let i = 0; i < obj.length; i += 1) {
+      checkObjectForForbiddenCredentialFields(obj[i], `${ctx}[${i}]`);
+    }
+    return;
+  }
+  for (const [k, v] of Object.entries(obj as Record<string, unknown>)) {
+    if (FORBIDDEN_CREDENTIAL_FIELDS.has(k)) {
+      throw new Error(
+        `Security violation: credential or sensitive field "${k}" is not allowed inside backup payloads (${ctx}).`
+      );
+    }
+    if (typeof v === 'object' && v !== null) {
+      checkObjectForForbiddenCredentialFields(v, `${ctx}.${k}`);
+    }
+  }
+}
+
+function assertRecordShopOwnership(
+  rec: Record<string, unknown>,
+  targetShopId: string,
+  ctx: string
+): void {
+  if (typeof rec.ownerUid !== 'string' || !rec.ownerUid.trim()) {
+    throw new Error(`${ctx}: missing "ownerUid".`);
+  }
+  if (rec.ownerUid !== targetShopId) {
+    throw new Error(
+      `Wrong shop ownership: ${ctx} belongs to shop "${rec.ownerUid}", expected "${targetShopId}".`
+    );
+  }
+}
+
+function sanitizeAndValidateCategory(
+  raw: Record<string, unknown>,
+  shopId: string,
+  ctx: string
+): Record<string, unknown> {
+  assertRecordShopOwnership(raw, shopId, ctx);
+  return {
+    ownerUid: shopId,
+    name: assertBoundedString(raw.name, 'name', 1, 100, ctx),
+    description: assertBoundedString(raw.description ?? '', 'description', 0, 300, ctx),
+  };
+}
+
+function sanitizeAndValidateBrand(
+  raw: Record<string, unknown>,
+  shopId: string,
+  ctx: string
+): Record<string, unknown> {
+  assertRecordShopOwnership(raw, shopId, ctx);
+  const out: Record<string, unknown> = {
+    ownerUid: shopId,
+    name: assertBoundedString(raw.name, 'name', 1, 100, ctx),
+  };
+  if (raw.categoryIds !== undefined) {
+    if (
+      !Array.isArray(raw.categoryIds) ||
+      raw.categoryIds.length > 25 ||
+      raw.categoryIds.some((c) => typeof c !== 'string')
+    ) {
+      throw new Error(`${ctx}: "categoryIds" must be an array of at most 25 category ID strings.`);
+    }
+    out.categoryIds = raw.categoryIds;
+  }
+  if (raw.isActive !== undefined) {
+    if (typeof raw.isActive !== 'boolean') {
+      throw new Error(`${ctx}: "isActive" must be a boolean.`);
+    }
+    out.isActive = raw.isActive;
+  }
+  return out;
+}
+
+function sanitizeAndValidateProductTemplate(
+  raw: Record<string, unknown>,
+  shopId: string,
+  ctx: string
+): Record<string, unknown> {
+  assertRecordShopOwnership(raw, shopId, ctx);
+  const out: Record<string, unknown> = {
+    ownerUid: shopId,
+    name: assertBoundedString(raw.name, 'name', 1, 180, ctx),
+    categoryId: assertBoundedString(raw.categoryId ?? '', 'categoryId', 0, 128, ctx),
+    categoryName: assertBoundedString(raw.categoryName ?? '', 'categoryName', 0, 100, ctx),
+    brandId: assertBoundedString(raw.brandId ?? '', 'brandId', 0, 128, ctx),
+    brandName: assertBoundedString(raw.brandName ?? '', 'brandName', 0, 100, ctx),
+    variant: assertBoundedString(raw.variant ?? '', 'variant', 0, 120, ctx),
+    baseUnit: assertBoundedString(raw.baseUnit, 'baseUnit', 1, 40, ctx),
+    isActive: typeof raw.isActive === 'boolean' ? raw.isActive : true,
+  };
+  if (raw.originType !== undefined) {
+    if (raw.originType !== '' && raw.originType !== 'local' && raw.originType !== 'imported') {
+      throw new Error(`${ctx}: invalid "originType".`);
+    }
+    out.originType = raw.originType;
+  }
+  if (raw.defaultPurchaseUnit !== undefined) {
+    out.defaultPurchaseUnit = assertBoundedString(
+      raw.defaultPurchaseUnit,
+      'defaultPurchaseUnit',
+      0,
+      40,
+      ctx
+    );
+  }
+  if (raw.defaultSaleUnit !== undefined) {
+    out.defaultSaleUnit = assertBoundedString(raw.defaultSaleUnit, 'defaultSaleUnit', 0, 40, ctx);
+  }
+  if (raw.packagingUnits !== undefined) {
+    if (
+      !Array.isArray(raw.packagingUnits) ||
+      raw.packagingUnits.length > 15 ||
+      raw.packagingUnits.some((u) => !isPlainObject(u))
+    ) {
+      throw new Error(`${ctx}: "packagingUnits" must be an array of at most 15 objects.`);
+    }
+    out.packagingUnits = raw.packagingUnits;
+  }
+  if (raw.hasUnconfirmedPackaging !== undefined) {
+    if (typeof raw.hasUnconfirmedPackaging !== 'boolean') {
+      throw new Error(`${ctx}: "hasUnconfirmedPackaging" must be boolean.`);
+    }
+    out.hasUnconfirmedPackaging = raw.hasUnconfirmedPackaging;
+  }
+  for (const numField of [
+    'suggestedPurchasePrice',
+    'suggestedSalePrice',
+    'suggestedWholesalePrice',
+  ] as const) {
+    if (raw[numField] !== undefined) {
+      if (!isFiniteNonNeg(raw[numField])) {
+        throw new Error(`${ctx}: "${numField}" must be a non-negative number.`);
+      }
+      out[numField] = raw[numField];
+    }
+  }
+  if (raw.priceSource !== undefined) {
+    out.priceSource = assertBoundedString(raw.priceSource, 'priceSource', 0, 150, ctx);
+  }
+  if (raw.priceUpdatedAt !== undefined) {
+    out.priceUpdatedAt = assertBoundedString(raw.priceUpdatedAt, 'priceUpdatedAt', 0, 40, ctx);
+  }
+  if (raw.trackExpiry !== undefined) {
+    if (typeof raw.trackExpiry !== 'boolean') {
+      throw new Error(`${ctx}: "trackExpiry" must be boolean.`);
+    }
+    out.trackExpiry = raw.trackExpiry;
+  }
+  if (raw.bottleSize !== undefined) {
+    out.bottleSize = assertBoundedString(raw.bottleSize, 'bottleSize', 0, 40, ctx);
+  }
+  if (raw.storageLocation !== undefined) {
+    out.storageLocation = assertBoundedString(raw.storageLocation, 'storageLocation', 0, 80, ctx);
+  }
+  if (raw.isReturnable !== undefined) {
+    if (typeof raw.isReturnable !== 'boolean') {
+      throw new Error(`${ctx}: "isReturnable" must be boolean.`);
+    }
+    out.isReturnable = raw.isReturnable;
+  }
+  if (raw.returnableUnitName !== undefined) {
+    out.returnableUnitName = assertBoundedString(
+      raw.returnableUnitName,
+      'returnableUnitName',
+      0,
+      40,
+      ctx
+    );
+  }
+  if (raw.searchKeywords !== undefined) {
+    if (
+      !Array.isArray(raw.searchKeywords) ||
+      raw.searchKeywords.length > 15 ||
+      raw.searchKeywords.some((k) => typeof k !== 'string')
+    ) {
+      throw new Error(`${ctx}: "searchKeywords" must be at most 15 strings.`);
+    }
+    out.searchKeywords = raw.searchKeywords;
+  }
+  if (raw.isCustom !== undefined) {
+    if (typeof raw.isCustom !== 'boolean') {
+      throw new Error(`${ctx}: "isCustom" must be boolean.`);
+    }
+    out.isCustom = raw.isCustom;
+  }
+  return out;
+}
+
+function sanitizeAndValidateSupplier(
+  raw: Record<string, unknown>,
+  shopId: string,
+  ctx: string
+): Record<string, unknown> {
+  assertRecordShopOwnership(raw, shopId, ctx);
+  if (!isFiniteNonNeg(raw.totalPurchased)) {
+    throw new Error(`${ctx}: "totalPurchased" must be a non-negative number.`);
+  }
+  if (!isFiniteNonNeg(raw.totalPaid)) {
+    throw new Error(`${ctx}: "totalPaid" must be a non-negative number.`);
+  }
+  if (!isFiniteNonNeg(raw.outstandingBalance)) {
+    throw new Error(`${ctx}: "outstandingBalance" must be a non-negative number.`);
+  }
+  const out: Record<string, unknown> = {
+    ownerUid: shopId,
+    name: assertBoundedString(raw.name, 'name', 1, 150, ctx),
+    phone: assertBoundedString(raw.phone ?? '', 'phone', 0, 40, ctx),
+    address: assertBoundedString(raw.address ?? '', 'address', 0, 300, ctx),
+    totalPurchased: raw.totalPurchased,
+    totalPaid: raw.totalPaid,
+    outstandingBalance: raw.outstandingBalance,
+    notes: assertBoundedString(raw.notes ?? '', 'notes', 0, 500, ctx),
+  };
+  if (raw.email !== undefined) {
+    out.email = assertBoundedString(raw.email, 'email', 0, 200, ctx);
+  }
+  return out;
+}
+
+function sanitizeAndValidateProduct(
+  raw: Record<string, unknown>,
+  shopId: string,
+  ctx: string
+): Record<string, unknown> {
+  assertRecordShopOwnership(raw, shopId, ctx);
+  if (!isFiniteNonNeg(raw.purchasePrice)) {
+    throw new Error(`${ctx}: "purchasePrice" must be a non-negative number.`);
+  }
+  if (!isWholeMoney(raw.salePrice)) {
+    throw new Error(`${ctx}: "salePrice" must be a non-negative whole integer PKR amount.`);
+  }
+  if (!isWholeMoney(raw.wholesalePrice)) {
+    throw new Error(`${ctx}: "wholesalePrice" must be a non-negative whole integer PKR amount.`);
+  }
+  if (!isFiniteNonNeg(raw.currentStock)) {
+    throw new Error(`${ctx}: "currentStock" must be a non-negative number.`);
+  }
+  if (!isFiniteNonNeg(raw.minStockLevel) || !isFiniteNonNeg(raw.maxStockLevel)) {
+    throw new Error(`${ctx}: "minStockLevel" and "maxStockLevel" must be non-negative numbers.`);
+  }
+  const expiryDate = raw.expiryDate ?? '';
+  if (!isValidOptionalDateStr(expiryDate)) {
+    throw new Error(`${ctx}: "expiryDate" must be empty or YYYY-MM-DD.`);
+  }
+  if (
+    typeof raw.profitMarginPct !== 'number' ||
+    !Number.isFinite(raw.profitMarginPct) ||
+    raw.profitMarginPct < -1000 ||
+    raw.profitMarginPct > 100
+  ) {
+    throw new Error(`${ctx}: "profitMarginPct" must be between -1000 and 100.`);
+  }
+
+  const out: Record<string, unknown> = {
+    ownerUid: shopId,
+    name: assertBoundedString(raw.name, 'name', 1, 180, ctx),
+    categoryId: assertBoundedString(raw.categoryId ?? '', 'categoryId', 0, 128, ctx),
+    categoryName: assertBoundedString(raw.categoryName ?? '', 'categoryName', 0, 100, ctx),
+    brandId: assertBoundedString(raw.brandId ?? '', 'brandId', 0, 128, ctx),
+    brandName: assertBoundedString(raw.brandName ?? '', 'brandName', 0, 100, ctx),
+    purchasePrice: raw.purchasePrice,
+    salePrice: raw.salePrice,
+    wholesalePrice: raw.wholesalePrice,
+    currentStock: raw.currentStock,
+    minStockLevel: raw.minStockLevel,
+    maxStockLevel: raw.maxStockLevel,
+    unit: assertBoundedString(raw.unit, 'unit', 1, 40, ctx),
+    supplierId: assertBoundedString(raw.supplierId ?? '', 'supplierId', 0, 128, ctx),
+    supplierName: assertBoundedString(raw.supplierName ?? '', 'supplierName', 0, 150, ctx),
+    expiryDate,
+    profitMarginPct: raw.profitMarginPct,
+    isActive: typeof raw.isActive === 'boolean' ? raw.isActive : true,
+  };
+
+  if (raw.baseUnit !== undefined && raw.baseUnit !== '') {
+    out.baseUnit = assertBoundedString(raw.baseUnit, 'baseUnit', 1, 40, ctx);
+  }
+  if (raw.packagingUnits !== undefined) {
+    if (
+      !Array.isArray(raw.packagingUnits) ||
+      raw.packagingUnits.length > 25 ||
+      raw.packagingUnits.some((u) => !isPlainObject(u))
+    ) {
+      throw new Error(`${ctx}: "packagingUnits" must be an array of at most 25 objects.`);
+    }
+    out.packagingUnits = raw.packagingUnits;
+  }
+  if (raw.originType !== undefined) {
+    if (raw.originType !== '' && raw.originType !== 'local' && raw.originType !== 'imported') {
+      throw new Error(`${ctx}: invalid "originType".`);
+    }
+    out.originType = raw.originType;
+  }
+  if (raw.bottleSize !== undefined) {
+    out.bottleSize = assertBoundedString(raw.bottleSize, 'bottleSize', 0, 40, ctx);
+  }
+  if (raw.storageLocation !== undefined) {
+    out.storageLocation = assertBoundedString(raw.storageLocation, 'storageLocation', 0, 80, ctx);
+  }
+  if (raw.isReturnable !== undefined) {
+    if (typeof raw.isReturnable !== 'boolean') {
+      throw new Error(`${ctx}: "isReturnable" must be boolean.`);
+    }
+    out.isReturnable = raw.isReturnable;
+  }
+  if (raw.returnableUnitName !== undefined) {
+    out.returnableUnitName = assertBoundedString(
+      raw.returnableUnitName,
+      'returnableUnitName',
+      0,
+      40,
+      ctx
+    );
+  }
+  if (raw.depositPerReturnable !== undefined) {
+    if (!isWholeMoney(raw.depositPerReturnable)) {
+      throw new Error(`${ctx}: "depositPerReturnable" must be a non-negative whole integer PKR amount.`);
+    }
+    out.depositPerReturnable = raw.depositPerReturnable;
+  }
+  if (raw.emptyContainersOnHand !== undefined) {
+    if (!isFiniteNonNeg(raw.emptyContainersOnHand)) {
+      throw new Error(`${ctx}: "emptyContainersOnHand" must be non-negative.`);
+    }
+    out.emptyContainersOnHand = raw.emptyContainersOnHand;
+  }
+  if (raw.image !== undefined) {
+    out.image = assertBoundedString(raw.image, 'image', 0, 500, ctx);
+  }
+  return out;
+}
+
+function sanitizeAndValidateExpenseCategory(
+  raw: Record<string, unknown>,
+  shopId: string,
+  ctx: string
+): Record<string, unknown> {
+  assertRecordShopOwnership(raw, shopId, ctx);
+  if (typeof raw.isDefault !== 'boolean') {
+    throw new Error(`${ctx}: "isDefault" must be boolean.`);
+  }
+  return {
+    ownerUid: shopId,
+    name: assertBoundedString(raw.name, 'name', 1, 100, ctx),
+    isDefault: raw.isDefault,
+  };
+}
+
+function sanitizeAndValidatePurchase(
+  raw: Record<string, unknown>,
+  shopId: string,
+  ctx: string
+): { status: 'completed' | 'cancelled'; data?: Record<string, unknown> } {
+  assertRecordShopOwnership(raw, shopId, ctx);
+  if (typeof raw.status !== 'string' || !VALID_TXN_STATUS.has(raw.status)) {
+    throw new Error(`${ctx}: invalid "status".`);
+  }
+  if (!isValidDateStr(raw.purchaseDate)) {
+    throw new Error(`${ctx}: "purchaseDate" must be YYYY-MM-DD.`);
+  }
+  if (!isValidId(raw.supplierId)) {
+    throw new Error(`${ctx}: "supplierId" must be a valid ID.`);
+  }
+  if (typeof raw.paymentMethod !== 'string' || !VALID_PAYMENT_METHODS.has(raw.paymentMethod)) {
+    throw new Error(`${ctx}: "paymentMethod" must be "Cash" or "Online".`);
+  }
+  if (!isWholeMoney(raw.totalAmount) || !isWholeMoney(raw.amountPaid) || !isWholeMoney(raw.balanceDue)) {
+    throw new Error(`${ctx}: purchase amounts must be non-negative whole integers.`);
+  }
+  if (!isFiniteNonNeg(raw.totalQuantity) || typeof raw.itemCount !== 'number' || raw.itemCount < 1) {
+    throw new Error(`${ctx}: invalid "totalQuantity" or "itemCount".`);
+  }
+  if (raw.status === 'cancelled') {
+    return { status: 'cancelled' };
+  }
+  return {
+    status: 'completed',
+    data: {
+      ownerUid: shopId,
+      purchaseNumber: assertBoundedString(raw.purchaseNumber, 'purchaseNumber', 1, 40, ctx),
+      purchaseDate: raw.purchaseDate,
+      supplierId: raw.supplierId,
+      supplierName: assertBoundedString(raw.supplierName, 'supplierName', 1, 150, ctx),
+      totalAmount: raw.totalAmount,
+      amountPaid: raw.amountPaid,
+      balanceDue: raw.balanceDue,
+      paymentMethod: raw.paymentMethod,
+      totalQuantity: raw.totalQuantity,
+      itemCount: raw.itemCount,
+      notes: assertBoundedString(raw.notes ?? '', 'notes', 0, 500, ctx),
+      status: 'completed',
+    },
+  };
+}
+
+function sanitizeAndValidatePurchaseItem(
+  raw: Record<string, unknown>,
+  shopId: string,
+  ctx: string
+): { status: 'completed' | 'cancelled'; data?: Record<string, unknown> } {
+  assertRecordShopOwnership(raw, shopId, ctx);
+  if (typeof raw.status !== 'string' || !VALID_TXN_STATUS.has(raw.status)) {
+    throw new Error(`${ctx}: invalid "status".`);
+  }
+  if (!isValidId(raw.purchaseId) || !isValidId(raw.supplierId) || !isValidId(raw.productId)) {
+    throw new Error(`${ctx}: invalid "purchaseId", "supplierId", or "productId".`);
+  }
+  if (!isValidDateStr(raw.purchaseDate)) {
+    throw new Error(`${ctx}: "purchaseDate" must be YYYY-MM-DD.`);
+  }
+  if (!isFinitePos(raw.quantity)) {
+    throw new Error(`${ctx}: "quantity" must be > 0.`);
+  }
+  if (!isWholeMoney(raw.purchasePricePerUnit) || !isWholeMoney(raw.lineTotal)) {
+    throw new Error(`${ctx}: "purchasePricePerUnit" and "lineTotal" must be whole non-negative integers.`);
+  }
+  if (raw.status === 'cancelled') {
+    return { status: 'cancelled' };
+  }
+  const out: Record<string, unknown> = {
+    ownerUid: shopId,
+    purchaseId: raw.purchaseId,
+    purchaseDate: raw.purchaseDate,
+    supplierId: raw.supplierId,
+    productId: raw.productId,
+    productName: assertBoundedString(raw.productName, 'productName', 1, 180, ctx),
+    quantity: raw.quantity,
+    purchasePricePerUnit: raw.purchasePricePerUnit,
+    lineTotal: raw.lineTotal,
+    status: 'completed',
+  };
+  if (raw.unitName !== undefined) {
+    out.unitName = assertBoundedString(raw.unitName, 'unitName', 0, 40, ctx);
+  }
+  if (raw.unitQuantity !== undefined) {
+    if (!isFinitePos(raw.unitQuantity)) throw new Error(`${ctx}: "unitQuantity" must be > 0.`);
+    out.unitQuantity = raw.unitQuantity;
+  }
+  if (raw.conversionFactor !== undefined) {
+    if (!isFinitePos(raw.conversionFactor)) throw new Error(`${ctx}: "conversionFactor" must be > 0.`);
+    out.conversionFactor = raw.conversionFactor;
+  }
+  if (raw.baseQuantity !== undefined) {
+    if (!isFinitePos(raw.baseQuantity)) throw new Error(`${ctx}: "baseQuantity" must be > 0.`);
+    out.baseQuantity = raw.baseQuantity;
+  }
+  if (raw.expiryDate !== undefined) {
+    if (!isValidOptionalDateStr(raw.expiryDate)) {
+      throw new Error(`${ctx}: "expiryDate" must be empty or YYYY-MM-DD.`);
+    }
+    out.expiryDate = raw.expiryDate;
+  }
+  return { status: 'completed', data: out };
+}
+
+function sanitizeAndValidateInventoryBatch(
+  raw: Record<string, unknown>,
+  shopId: string,
+  ctx: string
+): {
+  status: 'active' | 'exhausted' | 'cancelled';
+  data?: Record<string, unknown>;
+} {
+  assertRecordShopOwnership(raw, shopId, ctx);
+  if (typeof raw.status !== 'string' || !VALID_BATCH_STATUS.has(raw.status)) {
+    throw new Error(`${ctx}: invalid "status".`);
+  }
+  if (!isValidId(raw.productId)) {
+    throw new Error(`${ctx}: "productId" must be a valid ID.`);
+  }
+  if (!isValidDateStr(raw.purchaseDate)) {
+    throw new Error(`${ctx}: "purchaseDate" must be YYYY-MM-DD.`);
+  }
+  if (!isFinitePos(raw.initialBaseQty)) {
+    throw new Error(`${ctx}: "initialBaseQty" must be > 0.`);
+  }
+  if (!isFiniteNonNeg(raw.remainingBaseQty) || raw.remainingBaseQty > raw.initialBaseQty) {
+    throw new Error(`${ctx}: "remainingBaseQty" must be between 0 and "initialBaseQty".`);
+  }
+  if (!isFiniteNonNeg(raw.unitCostInBase)) {
+    throw new Error(`${ctx}: "unitCostInBase" must be non-negative.`);
+  }
+  const expiryDate = raw.expiryDate ?? '';
+  if (!isValidOptionalDateStr(expiryDate)) {
+    throw new Error(`${ctx}: "expiryDate" must be empty or YYYY-MM-DD.`);
+  }
+  if (raw.status === 'cancelled') {
+    return { status: 'cancelled' };
+  }
+  if (raw.status === 'exhausted' && raw.remainingBaseQty !== 0) {
+    throw new Error(`${ctx}: exhausted batch must have "remainingBaseQty" equal to 0.`);
+  }
+
+  return {
+    status: raw.status as 'active' | 'exhausted',
+    data: {
+      ownerUid: shopId,
+      productId: raw.productId,
+      productName: assertBoundedString(raw.productName, 'productName', 1, 180, ctx),
+      purchaseId: assertBoundedString(raw.purchaseId, 'purchaseId', 1, 128, ctx),
+      purchaseNumber: assertBoundedString(raw.purchaseNumber, 'purchaseNumber', 1, 40, ctx),
+      purchaseDate: raw.purchaseDate,
+      supplierId: assertBoundedString(raw.supplierId ?? '', 'supplierId', 0, 128, ctx),
+      supplierName: assertBoundedString(raw.supplierName ?? '', 'supplierName', 0, 150, ctx),
+      initialBaseQty: raw.initialBaseQty,
+      remainingBaseQty: raw.remainingBaseQty,
+      unitCostInBase: raw.unitCostInBase,
+      expiryDate,
+      status: 'active', // Always created as active under firestore.rules; finalized to exhausted if needed
+    },
+  };
+}
+
+function sanitizeAndValidateSale(
+  raw: Record<string, unknown>,
+  shopId: string,
+  ctx: string
+): { status: 'completed' | 'cancelled'; data?: Record<string, unknown> } {
+  assertRecordShopOwnership(raw, shopId, ctx);
+  if (typeof raw.status !== 'string' || !VALID_TXN_STATUS.has(raw.status)) {
+    throw new Error(`${ctx}: invalid "status".`);
+  }
+  if (!isValidDateStr(raw.saleDate)) {
+    throw new Error(`${ctx}: "saleDate" must be YYYY-MM-DD.`);
+  }
+  if (typeof raw.paymentMethod !== 'string' || !VALID_PAYMENT_METHODS.has(raw.paymentMethod)) {
+    throw new Error(`${ctx}: "paymentMethod" must be "Cash" or "Online".`);
+  }
+  if (!isWholeMoney(raw.totalAmount)) {
+    throw new Error(`${ctx}: "totalAmount" must be a non-negative whole integer.`);
+  }
+  if (!isFiniteNonNeg(raw.totalCost) || typeof raw.totalProfit !== 'number' || !Number.isFinite(raw.totalProfit)) {
+    throw new Error(`${ctx}: invalid "totalCost" or "totalProfit".`);
+  }
+  if (!isFiniteNonNeg(raw.totalQuantity) || typeof raw.itemCount !== 'number' || raw.itemCount < 1) {
+    throw new Error(`${ctx}: invalid "totalQuantity" or "itemCount".`);
+  }
+  if (raw.status === 'cancelled') {
+    return { status: 'cancelled' };
+  }
+  const out: Record<string, unknown> = {
+    ownerUid: shopId,
+    saleNumber: assertBoundedString(raw.saleNumber, 'saleNumber', 1, 40, ctx),
+    saleDate: raw.saleDate,
+    paymentMethod: raw.paymentMethod,
+    totalAmount: raw.totalAmount,
+    totalCost: raw.totalCost,
+    totalProfit: raw.totalProfit,
+    totalQuantity: raw.totalQuantity,
+    itemCount: raw.itemCount,
+    notes: assertBoundedString(raw.notes ?? '', 'notes', 0, 500, ctx),
+    status: 'completed',
+  };
+  if (raw.saleDateTime !== undefined) {
+    out.saleDateTime = assertBoundedString(raw.saleDateTime, 'saleDateTime', 0, 30, ctx);
+  }
+  if (raw.staffId !== undefined) {
+    out.staffId = assertBoundedString(raw.staffId, 'staffId', 0, 128, ctx);
+  }
+  if (raw.staffName !== undefined) {
+    out.staffName = assertBoundedString(raw.staffName, 'staffName', 0, 120, ctx);
+  }
+  if (raw.recordedByRole !== undefined) {
+    if (
+      raw.recordedByRole !== 'owner' &&
+      raw.recordedByRole !== 'staff' &&
+      raw.recordedByRole !== 'website'
+    ) {
+      throw new Error(`${ctx}: invalid "recordedByRole".`);
+    }
+    out.recordedByRole = raw.recordedByRole;
+  }
+  if (raw.customerWhatsapp !== undefined && raw.customerWhatsapp !== null) {
+    out.customerWhatsapp = assertBoundedString(raw.customerWhatsapp, 'customerWhatsapp', 0, 32, ctx);
+  }
+  return { status: 'completed', data: out };
+}
+
+function sanitizeAndValidateSaleItem(
+  raw: Record<string, unknown>,
+  shopId: string,
+  ctx: string
+): {
+  status: 'completed' | 'cancelled';
+  data?: Record<string, unknown>;
+  allocationBatchIds: string[];
+} {
+  assertRecordShopOwnership(raw, shopId, ctx);
+  if (typeof raw.status !== 'string' || !VALID_TXN_STATUS.has(raw.status)) {
+    throw new Error(`${ctx}: invalid "status".`);
+  }
+  if (!isValidId(raw.saleId) || !isValidId(raw.productId)) {
+    throw new Error(`${ctx}: invalid "saleId" or "productId".`);
+  }
+  if (!isValidDateStr(raw.saleDate)) {
+    throw new Error(`${ctx}: "saleDate" must be YYYY-MM-DD.`);
+  }
+  if (!isFinitePos(raw.quantity)) {
+    throw new Error(`${ctx}: "quantity" must be > 0.`);
+  }
+  if (!isWholeMoney(raw.salePricePerUnit) || !isWholeMoney(raw.lineTotal)) {
+    throw new Error(`${ctx}: "salePricePerUnit" and "lineTotal" must be whole non-negative integers.`);
+  }
+  if (
+    !isFiniteNonNeg(raw.purchasePriceAtSale) ||
+    !isFiniteNonNeg(raw.lineCost) ||
+    typeof raw.lineProfit !== 'number' ||
+    !Number.isFinite(raw.lineProfit)
+  ) {
+    throw new Error(`${ctx}: invalid cost/profit numbers.`);
+  }
+
+  const allocationBatchIds: string[] = [];
+  if (raw.batchAllocations !== undefined) {
+    if (!Array.isArray(raw.batchAllocations) || raw.batchAllocations.length > 50) {
+      throw new Error(`${ctx}: "batchAllocations" must be an array of at most 50 entries.`);
+    }
+    for (let i = 0; i < raw.batchAllocations.length; i += 1) {
+      const alloc = raw.batchAllocations[i];
+      if (
+        !isPlainObject(alloc) ||
+        !isValidId(alloc.batchId) ||
+        !isFinitePos(alloc.consumedBaseQty) ||
+        !isFiniteNonNeg(alloc.unitCostInBase)
+      ) {
+        throw new Error(`${ctx}: invalid "batchAllocations[${i}]" entry.`);
+      }
+      allocationBatchIds.push(alloc.batchId);
+    }
+  }
+
+  if (raw.status === 'cancelled') {
+    return { status: 'cancelled', allocationBatchIds };
+  }
+
+  const out: Record<string, unknown> = {
+    ownerUid: shopId,
+    saleId: raw.saleId,
+    saleDate: raw.saleDate,
+    productId: raw.productId,
+    productName: assertBoundedString(raw.productName, 'productName', 1, 180, ctx),
+    categoryId: assertBoundedString(raw.categoryId ?? '', 'categoryId', 0, 128, ctx),
+    categoryName: assertBoundedString(raw.categoryName ?? '', 'categoryName', 0, 100, ctx),
+    brandId: assertBoundedString(raw.brandId ?? '', 'brandId', 0, 128, ctx),
+    brandName: assertBoundedString(raw.brandName ?? '', 'brandName', 0, 100, ctx),
+    quantity: raw.quantity,
+    salePricePerUnit: raw.salePricePerUnit,
+    purchasePriceAtSale: raw.purchasePriceAtSale,
+    lineTotal: raw.lineTotal,
+    lineCost: raw.lineCost,
+    lineProfit: raw.lineProfit,
+    status: 'completed',
+  };
+  if (raw.unitName !== undefined) {
+    out.unitName = assertBoundedString(raw.unitName, 'unitName', 0, 40, ctx);
+  }
+  if (raw.unitQuantity !== undefined) {
+    if (!isFinitePos(raw.unitQuantity)) throw new Error(`${ctx}: "unitQuantity" must be > 0.`);
+    out.unitQuantity = raw.unitQuantity;
+  }
+  if (raw.conversionFactor !== undefined) {
+    if (!isFinitePos(raw.conversionFactor)) throw new Error(`${ctx}: "conversionFactor" must be > 0.`);
+    out.conversionFactor = raw.conversionFactor;
+  }
+  if (raw.baseQuantity !== undefined) {
+    if (!isFinitePos(raw.baseQuantity)) throw new Error(`${ctx}: "baseQuantity" must be > 0.`);
+    out.baseQuantity = raw.baseQuantity;
+  }
+  if (raw.batchAllocations !== undefined) {
+    out.batchAllocations = (raw.batchAllocations as Array<Record<string, unknown>>).map((a) => ({
+      batchId: a.batchId,
+      consumedBaseQty: a.consumedBaseQty,
+      unitCostInBase: a.unitCostInBase,
+    }));
+  }
+  if (raw.staffId !== undefined) {
+    out.staffId = assertBoundedString(raw.staffId, 'staffId', 0, 128, ctx);
+  }
+  if (raw.staffName !== undefined) {
+    out.staffName = assertBoundedString(raw.staffName, 'staffName', 0, 120, ctx);
+  }
+  return { status: 'completed', data: out, allocationBatchIds };
+}
+
+function sanitizeAndValidateExpense(
+  raw: Record<string, unknown>,
+  shopId: string,
+  ctx: string
+): Record<string, unknown> {
+  assertRecordShopOwnership(raw, shopId, ctx);
+  if (!isFinitePos(raw.amount) || !isWholeMoney(raw.amount)) {
+    throw new Error(`${ctx}: "amount" must be a positive whole integer.`);
+  }
+  if (!isValidDateStr(raw.expenseDate)) {
+    throw new Error(`${ctx}: "expenseDate" must be YYYY-MM-DD.`);
+  }
+  if (typeof raw.paymentMethod !== 'string' || !VALID_PAYMENT_METHODS.has(raw.paymentMethod)) {
+    throw new Error(`${ctx}: "paymentMethod" must be "Cash" or "Online".`);
+  }
+  return {
+    ownerUid: shopId,
+    title: assertBoundedString(raw.title, 'title', 1, 150, ctx),
+    categoryId: assertBoundedString(raw.categoryId ?? '', 'categoryId', 0, 128, ctx),
+    categoryName: assertBoundedString(raw.categoryName, 'categoryName', 1, 100, ctx),
+    amount: raw.amount,
+    expenseDate: raw.expenseDate,
+    paymentMethod: raw.paymentMethod,
+    notes: assertBoundedString(raw.notes ?? '', 'notes', 0, 500, ctx),
+  };
+}
+
+function sanitizeAndValidateStockMovement(
+  raw: Record<string, unknown>,
+  shopId: string,
+  ctx: string
+): Record<string, unknown> {
+  assertRecordShopOwnership(raw, shopId, ctx);
+  if (!isValidId(raw.productId)) {
+    throw new Error(`${ctx}: invalid "productId".`);
+  }
+  if (!isValidDateStr(raw.movementDate)) {
+    throw new Error(`${ctx}: "movementDate" must be YYYY-MM-DD.`);
+  }
+  if (typeof raw.movementType !== 'string' || !VALID_MOVEMENT_TYPES.has(raw.movementType)) {
+    throw new Error(`${ctx}: invalid "movementType".`);
+  }
+  if (
+    typeof raw.quantityChange !== 'number' ||
+    !Number.isFinite(raw.quantityChange) ||
+    !isFiniteNonNeg(raw.previousStock) ||
+    !isFiniteNonNeg(raw.newStock)
+  ) {
+    throw new Error(`${ctx}: invalid movement stock quantities.`);
+  }
+  const out: Record<string, unknown> = {
+    ownerUid: shopId,
+    productId: raw.productId,
+    productName: assertBoundedString(raw.productName, 'productName', 1, 180, ctx),
+    movementDate: raw.movementDate,
+    movementType: raw.movementType,
+    quantityChange: raw.quantityChange,
+    previousStock: raw.previousStock,
+    newStock: raw.newStock,
+    referenceId: assertBoundedString(raw.referenceId ?? '', 'referenceId', 0, 128, ctx),
+    notes: assertBoundedString(raw.notes ?? '', 'notes', 0, 500, ctx),
+  };
+  if (raw.unitName !== undefined) {
+    out.unitName = assertBoundedString(raw.unitName, 'unitName', 0, 40, ctx);
+  }
+  if (raw.unitQuantity !== undefined) {
+    if (!isFinitePos(raw.unitQuantity)) throw new Error(`${ctx}: "unitQuantity" must be > 0.`);
+    out.unitQuantity = raw.unitQuantity;
+  }
+  if (raw.conversionFactor !== undefined) {
+    if (!isFinitePos(raw.conversionFactor)) throw new Error(`${ctx}: "conversionFactor" must be > 0.`);
+    out.conversionFactor = raw.conversionFactor;
+  }
+  if (raw.baseQuantity !== undefined) {
+    if (!isFinitePos(raw.baseQuantity)) throw new Error(`${ctx}: "baseQuantity" must be > 0.`);
+    out.baseQuantity = raw.baseQuantity;
+  }
+  return out;
+}
+
+function sanitizeAndValidateStockAdjustment(
+  raw: Record<string, unknown>,
+  shopId: string,
+  ctx: string
+): Record<string, unknown> {
+  assertRecordShopOwnership(raw, shopId, ctx);
+  if (!isValidId(raw.productId)) {
+    throw new Error(`${ctx}: invalid "productId".`);
+  }
+  if (!isValidDateStr(raw.adjustmentDate)) {
+    throw new Error(`${ctx}: "adjustmentDate" must be YYYY-MM-DD.`);
+  }
+  if (typeof raw.adjustmentType !== 'string' || !VALID_ADJUSTMENT_TYPES.has(raw.adjustmentType)) {
+    throw new Error(`${ctx}: invalid "adjustmentType".`);
+  }
+  if (
+    !isFinitePos(raw.quantity) ||
+    !isFiniteNonNeg(raw.previousStock) ||
+    !isFiniteNonNeg(raw.newStock)
+  ) {
+    throw new Error(`${ctx}: invalid adjustment quantities.`);
+  }
+  const out: Record<string, unknown> = {
+    ownerUid: shopId,
+    productId: raw.productId,
+    productName: assertBoundedString(raw.productName, 'productName', 1, 180, ctx),
+    adjustmentDate: raw.adjustmentDate,
+    adjustmentType: raw.adjustmentType,
+    quantity: raw.quantity,
+    reason: assertBoundedString(raw.reason, 'reason', 1, 200, ctx),
+    notes: assertBoundedString(raw.notes ?? '', 'notes', 0, 500, ctx),
+    previousStock: raw.previousStock,
+    newStock: raw.newStock,
+  };
+  if (raw.unitName !== undefined) {
+    out.unitName = assertBoundedString(raw.unitName, 'unitName', 0, 40, ctx);
+  }
+  if (raw.unitQuantity !== undefined) {
+    if (!isFinitePos(raw.unitQuantity)) throw new Error(`${ctx}: "unitQuantity" must be > 0.`);
+    out.unitQuantity = raw.unitQuantity;
+  }
+  if (raw.conversionFactor !== undefined) {
+    if (!isFinitePos(raw.conversionFactor)) throw new Error(`${ctx}: "conversionFactor" must be > 0.`);
+    out.conversionFactor = raw.conversionFactor;
+  }
+  if (raw.baseQuantity !== undefined) {
+    if (!isFinitePos(raw.baseQuantity)) throw new Error(`${ctx}: "baseQuantity" must be > 0.`);
+    out.baseQuantity = raw.baseQuantity;
+  }
+  return out;
+}
+
+function sanitizeAndValidateWebsiteOrder(
+  raw: Record<string, unknown>,
+  orderId: string,
+  shopId: string,
+  ctx: string
+): {
+  status: string;
+  data?: Record<string, unknown>;
+  childItems: Array<{ id: string; data: Record<string, unknown> }>;
+} {
+  assertRecordShopOwnership(raw, shopId, ctx);
+  if (raw.shopId !== undefined && raw.shopId !== shopId) {
+    throw new Error(`Wrong shop ownership: ${ctx}.shopId belongs to "${String(raw.shopId)}".`);
+  }
+  if (typeof raw.status !== 'string' || !VALID_WEBSITE_ORDER_STATUSES.has(raw.status)) {
+    throw new Error(`${ctx}: invalid "status".`);
+  }
+  if (
+    typeof raw.customerPhone !== 'string' ||
+    !WEBSITE_PHONE_REGEX.test(raw.customerPhone)
+  ) {
+    throw new Error(`${ctx}: invalid "customerPhone".`);
+  }
+  if (raw.paymentMethod !== 'Cash on Delivery') {
+    throw new Error(`${ctx}: "paymentMethod" must be "Cash on Delivery".`);
+  }
+  if (
+    !isWholeMoney(raw.subtotal) ||
+    !isWholeMoney(raw.deliveryFee) ||
+    !isWholeMoney(raw.totalAmount)
+  ) {
+    throw new Error(`${ctx}: monetary fields must be whole non-negative integers.`);
+  }
+  if (
+    typeof raw.itemCount !== 'number' ||
+    raw.itemCount < 1 ||
+    raw.itemCount > 50 ||
+    !isFinitePos(raw.totalQuantity) ||
+    raw.totalQuantity > 100000
+  ) {
+    throw new Error(`${ctx}: invalid "itemCount" or "totalQuantity".`);
+  }
+
+  if (raw.status !== 'Pending Confirmation') {
+    return { status: raw.status, childItems: [] };
+  }
+
+  const rawItems = Array.isArray(raw.items) ? raw.items : [];
+  if (rawItems.length === 0) {
+    return { status: 'MissingItems', childItems: [] };
+  }
+
+  const seenItemIds = new Set<string>();
+  const childItems: Array<{ id: string; data: Record<string, unknown> }> = [];
+
+  for (let i = 0; i < rawItems.length; i += 1) {
+    const it = rawItems[i];
+    if (!isPlainObject(it)) {
+      throw new Error(`${ctx}.items[${i}] must be an object.`);
+    }
+    const itemId = it.id !== undefined ? it.id : `item_${i + 1}`;
+    if (!isValidId(itemId)) {
+      throw new Error(`${ctx}.items[${i}]: invalid item document ID.`);
+    }
+    if (seenItemIds.has(itemId)) {
+      throw new Error(`${ctx}: duplicate website order item ID "${itemId}".`);
+    }
+    seenItemIds.add(itemId);
+
+    if (it.ownerUid !== undefined && it.ownerUid !== shopId) {
+      throw new Error(`Wrong shop ownership: ${ctx}.items[${i}] belongs to another shop.`);
+    }
+    if (!isValidId(it.productId)) {
+      throw new Error(`${ctx}.items[${i}]: invalid "productId".`);
+    }
+    if (!isFinitePos(it.conversionFactor) || !isFinitePos(it.quantity) || !isFinitePos(it.baseQuantity)) {
+      throw new Error(`${ctx}.items[${i}]: invalid quantity or conversionFactor.`);
+    }
+    if (!isWholeMoney(it.unitPrice) || !isWholeMoney(it.lineTotal)) {
+      throw new Error(`${ctx}.items[${i}]: monetary fields must be whole integers.`);
+    }
+
+    childItems.push({
+      id: itemId,
+      data: {
+        ownerUid: shopId,
+        shopId,
+        orderId,
+        productId: it.productId,
+        productName: assertBoundedString(it.productName, 'productName', 1, 180, `${ctx}.items[${i}]`),
+        unitName: assertBoundedString(it.unitName, 'unitName', 1, 40, `${ctx}.items[${i}]`),
+        conversionFactor: it.conversionFactor,
+        quantity: it.quantity,
+        baseQuantity: it.baseQuantity,
+        unitPrice: it.unitPrice,
+        lineTotal: it.lineTotal,
+      },
+    });
+  }
+
+  return {
+    status: 'Pending Confirmation',
+    data: {
+      ownerUid: shopId,
+      shopId,
+      orderNumber: assertBoundedString(raw.orderNumber, 'orderNumber', 3, 40, ctx),
+      customerName: assertBoundedString(raw.customerName, 'customerName', 2, 120, ctx),
+      customerPhone: raw.customerPhone,
+      customerAddress: assertBoundedString(raw.customerAddress, 'customerAddress', 5, 400, ctx),
+      customerNotes: assertBoundedString(raw.customerNotes ?? '', 'customerNotes', 0, 500, ctx),
+      paymentMethod: 'Cash on Delivery',
+      status: 'Pending Confirmation',
+      itemCount: raw.itemCount,
+      totalQuantity: raw.totalQuantity,
+      subtotal: raw.subtotal,
+      deliveryFee: raw.deliveryFee,
+      totalAmount: raw.totalAmount,
+    },
+    childItems,
+  };
+}
+
+function sanitizeAndValidateSettings(
+  raw: Record<string, unknown>,
+  shopId: string
+): Record<string, unknown> {
+  assertRecordShopOwnership(raw, shopId, 'settings');
+  const expiryAlertDays = Number(raw.expiryAlertDays ?? 30);
+  if (!Number.isFinite(expiryAlertDays) || expiryAlertDays < 1 || expiryAlertDays > 365) {
+    throw new Error('settings: "expiryAlertDays" must be between 1 and 365.');
+  }
+  const autoBackupEnabled =
+    typeof raw.autoBackupEnabled === 'boolean' ? raw.autoBackupEnabled : true;
+  return {
+    ownerUid: shopId,
+    shopName: assertBoundedString(raw.shopName, 'shopName', 1, 150, 'settings'),
+    ownerName: assertBoundedString(raw.ownerName ?? '', 'ownerName', 0, 120, 'settings'),
+    phone: assertBoundedString(raw.phone ?? '', 'phone', 0, 40, 'settings'),
+    address: assertBoundedString(raw.address ?? '', 'address', 0, 300, 'settings'),
+    currency: 'PKR',
+    timezone: 'Asia/Karachi',
+    dateFormat: 'DD-MM-YYYY',
+    language: 'English',
+    expiryAlertDays,
+    autoBackupEnabled,
+    lastBackupAt: assertBoundedString(raw.lastBackupAt ?? '', 'lastBackupAt', 0, 64, 'settings'),
+  };
+}
+
+function sanitizeAndValidateStorefrontMeta(
+  raw: Record<string, unknown>,
+  shopId: string
+): Record<string, unknown> {
+  assertRecordShopOwnership(raw, shopId, 'storefrontMeta');
+  return {
+    ownerUid: shopId,
+    shopName: assertBoundedString(raw.shopName, 'shopName', 1, 150, 'storefrontMeta'),
+    phone: assertBoundedString(raw.phone ?? '', 'phone', 0, 40, 'storefrontMeta'),
+    address: assertBoundedString(raw.address ?? '', 'address', 0, 300, 'storefrontMeta'),
+    currency: 'PKR',
+  };
+}
+
+async function fetchExistingDocIdsInCollection(
+  shopId: string,
+  colName: RecoverableArrayCollection,
+  candidateIds: string[]
+): Promise<string[]> {
+  const uniqueIds = Array.from(new Set(candidateIds.filter(Boolean)));
+  if (uniqueIds.length === 0) return [];
+  const existingIds: string[] = [];
+  const colRef = collection(db, 'shops', shopId, colName);
+
+  for (let i = 0; i < uniqueIds.length; i += EXISTING_CHECK_CHUNK_SIZE) {
+    const chunk = uniqueIds.slice(i, i + EXISTING_CHECK_CHUNK_SIZE);
+    const snap = await getDocs(
+      query(colRef, where('ownerUid', '==', shopId), where(documentId(), 'in', chunk))
+    );
+    for (const d of snap.docs) {
+      existingIds.push(d.id);
+    }
+  }
+  return existingIds;
+}
+
+async function singletonDocExists(
+  shopId: string,
+  subcollection: 'settings' | 'storefront',
+  docId: string
+): Promise<boolean> {
+  const snap = await getDoc(doc(db, 'shops', shopId, subcollection, docId));
+  return snap.exists();
+}
+
+export async function prepareBackupRestorePlan(
+  rawJsonText: string,
+  options: {
+    shopId: string;
+    actorUid: string;
+    sessionRole: SessionRole | null | undefined;
+  }
+): Promise<BackupRestorePlan> {
+  const { shopId, actorUid, sessionRole } = options;
+  if (!actorUid || !shopId || sessionRole !== 'owner') {
+    throw new Error('Unauthorized: Only the authenticated shop owner can prepare or restore backups.');
+  }
+
+  let parsedUnknown: unknown;
+  try {
+    parsedUnknown = JSON.parse(rawJsonText);
+  } catch {
+    throw new Error('Invalid JSON file: Unable to parse backup content.');
+  }
+
+  if (!isPlainObject(parsedUnknown)) {
+    throw new Error('Invalid backup format: Root JSON value must be an object.');
+  }
+
+  if (parsedUnknown.type === 'service_account' || parsedUnknown.private_key !== undefined) {
+    throw new Error(
+      'Security error: Service account credentials files cannot be used as shop backups.'
+    );
+  }
+
+  for (const key of Object.keys(parsedUnknown)) {
+    if (CREDENTIAL_COLLECTION_NAMES.has(key)) {
+      throw new Error(
+        `Security error: Credential or auth collection "${key}" is not allowed in shop backup restores.`
+      );
+    }
+    if (
+      !ALLOWED_METADATA_KEYS.has(key) &&
+      key !== 'settings' &&
+      key !== 'storefrontMeta' &&
+      !(ALL_RECOVERABLE_ARRAY_COLLECTIONS as readonly string[]).includes(key)
+    ) {
+      throw new Error(`Invalid backup format: Unrecognized top-level collection or field "${key}".`);
+    }
+  }
+
+  // Schema version validation (support v1 legacy backups with omitted schemaVersion as well as v1 & v2)
+  let schemaVersion: 1 | 2 = 1;
+  if (parsedUnknown.schemaVersion !== undefined) {
+    if (parsedUnknown.schemaVersion !== 1 && parsedUnknown.schemaVersion !== 2) {
+      throw new Error(
+        `Unsupported backup schemaVersion "${String(parsedUnknown.schemaVersion)}". Expected version 1 or 2.`
+      );
+    }
+    schemaVersion = parsedUnknown.schemaVersion;
+  } else {
+    // Require basic v1 markers so arbitrary JSON objects aren't accepted
+    const hasCurrencyOrTimezone =
+      parsedUnknown.currency === 'PKR' || parsedUnknown.timezone === 'Asia/Karachi';
+    const hasAnyCoreArray = REQUIRED_V1_ARRAY_COLLECTIONS.some((c) => Array.isArray(parsedUnknown[c]));
+    if (!hasCurrencyOrTimezone && !hasAnyCoreArray) {
+      throw new Error('Invalid backup file: Unrecognized CareMart backup structure.');
+    }
+  }
+
+  if (parsedUnknown.currency !== undefined && parsedUnknown.currency !== 'PKR') {
+    throw new Error(`Unsupported currency "${String(parsedUnknown.currency)}". Expected "PKR".`);
+  }
+  if (parsedUnknown.timezone !== undefined && parsedUnknown.timezone !== 'Asia/Karachi') {
+    throw new Error(
+      `Unsupported timezone "${String(parsedUnknown.timezone)}". Expected "Asia/Karachi".`
+    );
+  }
+  if (parsedUnknown.shopId !== undefined) {
+    if (typeof parsedUnknown.shopId !== 'string' || parsedUnknown.shopId !== shopId) {
+      throw new Error(
+        `Wrong shop ownership: Backup belongs to shop "${String(parsedUnknown.shopId)}", active shop is "${shopId}".`
+      );
+    }
+  }
+
+  const requiredCollections =
+    schemaVersion === 2 ? REQUIRED_V2_ARRAY_COLLECTIONS : REQUIRED_V1_ARRAY_COLLECTIONS;
+  for (const colName of requiredCollections) {
+    if (!Array.isArray(parsedUnknown[colName])) {
+      throw new Error(
+        `Invalid or missing collection "${colName}": Backup is incomplete or malformed.`
+      );
+    }
+  }
+
+  // Validate optional collections if present
+  for (const optCol of OPTIONAL_V2_ARRAY_COLLECTIONS) {
+    if (parsedUnknown[optCol] !== undefined && !Array.isArray(parsedUnknown[optCol])) {
+      throw new Error(`Invalid collection "${optCol}": expected an array.`);
+    }
+  }
+  if (schemaVersion === 1) {
+    for (const col of ['productTemplates', 'inventoryBatches', 'websiteOrders'] as const) {
+      if (parsedUnknown[col] !== undefined && !Array.isArray(parsedUnknown[col])) {
+        throw new Error(`Invalid collection "${col}": expected an array.`);
+      }
+    }
+  }
+
+  // Reject any embedded credential/secret keys anywhere in the payload
+  checkObjectForForbiddenCredentialFields(parsedUnknown, 'backup');
+
+  // Parse arrays, verify IDs & duplicate IDs, and validate each record
+  const rawCollections: Record<RecoverableArrayCollection, Array<Record<string, unknown>>> = {
+    categories: [],
+    brands: [],
+    productTemplates: [],
+    suppliers: [],
+    products: [],
+    expenseCategories: [],
+    purchases: [],
+    purchaseItems: [],
+    inventoryBatches: [],
+    sales: [],
+    saleItems: [],
+    expenses: [],
+    stockMovements: [],
+    stockAdjustments: [],
+    websiteOrders: [],
+  };
+
+  const docIdsByCollection = new Map<RecoverableArrayCollection, Set<string>>();
+
+  for (const colName of ALL_RECOVERABLE_ARRAY_COLLECTIONS) {
+    const rawVal = parsedUnknown[colName];
+    const arr = Array.isArray(rawVal) ? rawVal : [];
+    const seen = new Set<string>();
+    const list: Array<Record<string, unknown>> = [];
+
+    for (let i = 0; i < arr.length; i += 1) {
+      const item = arr[i];
+      if (!isPlainObject(item)) {
+        throw new Error(`${colName}[${i}]: record must be a JSON object.`);
+      }
+      if (!isValidId(item.id)) {
+        throw new Error(
+          `${colName}[${i}]: invalid document ID "${String(item.id)}". Must match ^[a-zA-Z0-9_-]{1,128}$.`
+        );
+      }
+      if (seen.has(item.id)) {
+        throw new Error(
+          `Duplicate document ID "${item.id}" detected in "${colName}".`
+        );
+      }
+      seen.add(item.id);
+      list.push(item);
+    }
+
+    rawCollections[colName] = list;
+    docIdsByCollection.set(colName, seen);
+  }
+
+  const skippedItems: BackupSkippedItemDetail[] = [];
+  const warnings: string[] = [];
+  const summaryMap = new Map<string, BackupCollectionPlanSummary>();
+  const operations: PreparedWriteOperation[] = [];
+  const restoredProductIds: string[] = [];
+
+  const getOrCreateSummary = (collectionName: string, totalInFile: number) => {
+    let entry = summaryMap.get(collectionName);
+    if (!entry) {
+      entry = {
+        collection: collectionName,
+        label: COLLECTION_LABELS[collectionName] || collectionName,
+        totalInFile,
+        toRestore: 0,
+        skippedCount: 0,
+        blockedByRulesCount: 0,
+        reasons: [],
+      };
+      summaryMap.set(collectionName, entry);
+    }
+    return entry;
+  };
+
+  const addReason = (summary: BackupCollectionPlanSummary, reason: string) => {
+    if (!summary.reasons.includes(reason)) {
+      summary.reasons.push(reason);
+    }
+  };
+
+  // Singletons: settings & storefrontMeta
+  if (parsedUnknown.settings !== undefined && parsedUnknown.settings !== null) {
+    if (!isPlainObject(parsedUnknown.settings)) {
+      throw new Error('Invalid "settings" field: expected an object or null.');
+    }
+    const cleanSettings = sanitizeAndValidateSettings(parsedUnknown.settings, shopId);
+    const sSummary = getOrCreateSummary('settings', 1);
+    const exists = await singletonDocExists(shopId, 'settings', 'general');
+    if (exists) {
+      const reason = 'Existing shop settings preserved (non-destructive skip).';
+      sSummary.skippedCount += 1;
+      addReason(sSummary, reason);
+      skippedItems.push({ collection: 'settings', id: 'general', reason, blockedByRules: false });
+    } else {
+      sSummary.toRestore += 1;
+      operations.push({ collection: 'settings', id: 'general', data: cleanSettings });
+    }
+  }
+
+  if (parsedUnknown.storefrontMeta !== undefined && parsedUnknown.storefrontMeta !== null) {
+    if (!isPlainObject(parsedUnknown.storefrontMeta)) {
+      throw new Error('Invalid "storefrontMeta" field: expected an object or null.');
+    }
+    const cleanMeta = sanitizeAndValidateStorefrontMeta(parsedUnknown.storefrontMeta, shopId);
+    const mSummary = getOrCreateSummary('storefrontMeta', 1);
+    const exists = await singletonDocExists(shopId, 'storefront', 'meta');
+    if (exists) {
+      const reason = 'Existing storefront profile preserved (non-destructive skip).';
+      mSummary.skippedCount += 1;
+      addReason(mSummary, reason);
+      skippedItems.push({
+        collection: 'storefrontMeta',
+        id: 'meta',
+        reason,
+        blockedByRules: false,
+      });
+    } else {
+      mSummary.toRestore += 1;
+      operations.push({ collection: 'storefrontMeta', id: 'meta', data: cleanMeta });
+    }
+  }
+
+  const fifoStats = {
+    activeBatchesToRestore: 0,
+    exhaustedBatchesToRestore: 0,
+    skippedCancelledBatches: 0,
+    saleItemsWithBatchAllocations: 0,
+  };
+
+  // Validate and stage parent-first entity collections
+  const simpleSpecs: Array<{
+    col: RecoverableArrayCollection;
+    validator: (raw: Record<string, unknown>, shopId: string, ctx: string) => Record<string, unknown>;
+  }> = [
+    { col: 'categories', validator: sanitizeAndValidateCategory },
+    { col: 'brands', validator: sanitizeAndValidateBrand },
+    { col: 'productTemplates', validator: sanitizeAndValidateProductTemplate },
+    { col: 'suppliers', validator: sanitizeAndValidateSupplier },
+    { col: 'products', validator: sanitizeAndValidateProduct },
+    { col: 'expenseCategories', validator: sanitizeAndValidateExpenseCategory },
+  ];
+
+  for (const spec of simpleSpecs) {
+    const items = rawCollections[spec.col];
+    const summary = getOrCreateSummary(spec.col, items.length);
+    for (const item of items) {
+      const id = item.id as string;
+      const clean = spec.validator(item, shopId, `${spec.col}/${id}`);
+      summary.toRestore += 1;
+      operations.push({ collection: spec.col, id, data: clean });
+      if (spec.col === 'products') {
+        restoredProductIds.push(id);
+      }
+    }
+  }
+
+  // Purchases
+  const activePurchaseIds = new Set<string>();
+  const purchaseSummary = getOrCreateSummary('purchases', rawCollections.purchases.length);
+  for (const item of rawCollections.purchases) {
+    const id = item.id as string;
+    const res = sanitizeAndValidatePurchase(item, shopId, `purchases/${id}`);
+    if (res.status === 'cancelled' || !res.data) {
+      const reason =
+        'Blocked by firestore.rules create policy (cancelled purchases cannot be created directly).';
+      purchaseSummary.skippedCount += 1;
+      purchaseSummary.blockedByRulesCount += 1;
+      addReason(purchaseSummary, reason);
+      skippedItems.push({ collection: 'purchases', id, reason, blockedByRules: true });
+      continue;
+    }
+    activePurchaseIds.add(id);
+    purchaseSummary.toRestore += 1;
+    operations.push({ collection: 'purchases', id, data: res.data });
+  }
+
+  // Purchase Items
+  const purchaseItemSummary = getOrCreateSummary(
+    'purchaseItems',
+    rawCollections.purchaseItems.length
+  );
+  for (const item of rawCollections.purchaseItems) {
+    const id = item.id as string;
+    const res = sanitizeAndValidatePurchaseItem(item, shopId, `purchaseItems/${id}`);
+    if (res.status === 'cancelled' || !res.data) {
+      const reason =
+        'Blocked by firestore.rules create policy (cancelled purchase items cannot be created directly).';
+      purchaseItemSummary.skippedCount += 1;
+      purchaseItemSummary.blockedByRulesCount += 1;
+      addReason(purchaseItemSummary, reason);
+      skippedItems.push({ collection: 'purchaseItems', id, reason, blockedByRules: true });
+      continue;
+    }
+    purchaseItemSummary.toRestore += 1;
+    operations.push({ collection: 'purchaseItems', id, data: res.data });
+  }
+
+  // Inventory Batches (active + exhausted via rules-safe active->exhausted transition)
+  const restorableBatchIds = new Set<string>();
+  const batchSummary = getOrCreateSummary(
+    'inventoryBatches',
+    rawCollections.inventoryBatches.length
+  );
+  for (const item of rawCollections.inventoryBatches) {
+    const id = item.id as string;
+    const res = sanitizeAndValidateInventoryBatch(item, shopId, `inventoryBatches/${id}`);
+    if (res.status === 'cancelled' || !res.data) {
+      const reason =
+        'Blocked by firestore.rules create policy (cancelled inventory batches cannot be created directly).';
+      batchSummary.skippedCount += 1;
+      batchSummary.blockedByRulesCount += 1;
+      fifoStats.skippedCancelledBatches += 1;
+      addReason(batchSummary, reason);
+      skippedItems.push({ collection: 'inventoryBatches', id, reason, blockedByRules: true });
+      continue;
+    }
+    restorableBatchIds.add(id);
+    batchSummary.toRestore += 1;
+    if (res.status === 'exhausted') {
+      fifoStats.exhaustedBatchesToRestore += 1;
+      addReason(
+        batchSummary,
+        'Exhausted FIFO batches are created active at 0 remaining qty and immediately updated to exhausted.'
+      );
+      operations.push({
+        collection: 'inventoryBatches',
+        id,
+        data: res.data,
+        finalizeExhaustedBatch: true,
+      });
+    } else {
+      fifoStats.activeBatchesToRestore += 1;
+      operations.push({ collection: 'inventoryBatches', id, data: res.data });
+    }
+  }
+
+  // Sales
+  const activeSaleIds = new Set<string>();
+  const saleSummary = getOrCreateSummary('sales', rawCollections.sales.length);
+  for (const item of rawCollections.sales) {
+    const id = item.id as string;
+    const res = sanitizeAndValidateSale(item, shopId, `sales/${id}`);
+    if (res.status === 'cancelled' || !res.data) {
+      const reason =
+        'Blocked by firestore.rules create policy (cancelled sales cannot be created directly).';
+      saleSummary.skippedCount += 1;
+      saleSummary.blockedByRulesCount += 1;
+      addReason(saleSummary, reason);
+      skippedItems.push({ collection: 'sales', id, reason, blockedByRules: true });
+      continue;
+    }
+    activeSaleIds.add(id);
+    saleSummary.toRestore += 1;
+    operations.push({ collection: 'sales', id, data: res.data });
+  }
+
+  // Sale Items (including batchAllocations)
+  const saleItemSummary = getOrCreateSummary('saleItems', rawCollections.saleItems.length);
+  const referencedBatchIdsInSales = new Set<string>();
+  for (const item of rawCollections.saleItems) {
+    const id = item.id as string;
+    const res = sanitizeAndValidateSaleItem(item, shopId, `saleItems/${id}`);
+    if (res.status === 'cancelled' || !res.data) {
+      const reason =
+        'Blocked by firestore.rules create policy (cancelled sale items cannot be created directly).';
+      saleItemSummary.skippedCount += 1;
+      saleItemSummary.blockedByRulesCount += 1;
+      addReason(saleItemSummary, reason);
+      skippedItems.push({ collection: 'saleItems', id, reason, blockedByRules: true });
+      continue;
+    }
+    if (res.allocationBatchIds.length > 0) {
+      fifoStats.saleItemsWithBatchAllocations += 1;
+      res.allocationBatchIds.forEach((bId) => referencedBatchIdsInSales.add(bId));
+    }
+    saleItemSummary.toRestore += 1;
+    operations.push({ collection: 'saleItems', id, data: res.data });
+  }
+
+  // Expenses, Stock Movements, Stock Adjustments
+  const postSaleSpecs: Array<{
+    col: RecoverableArrayCollection;
+    validator: (raw: Record<string, unknown>, shopId: string, ctx: string) => Record<string, unknown>;
+  }> = [
+    { col: 'expenses', validator: sanitizeAndValidateExpense },
+    { col: 'stockMovements', validator: sanitizeAndValidateStockMovement },
+    { col: 'stockAdjustments', validator: sanitizeAndValidateStockAdjustment },
+  ];
+
+  for (const spec of postSaleSpecs) {
+    const items = rawCollections[spec.col];
+    const summary = getOrCreateSummary(spec.col, items.length);
+    for (const item of items) {
+      const id = item.id as string;
+      const clean = spec.validator(item, shopId, `${spec.col}/${id}`);
+      summary.toRestore += 1;
+      operations.push({ collection: spec.col, id, data: clean });
+    }
+  }
+
+  // Website Orders (Pending Confirmation only per firestore.rules)
+  if (rawCollections.websiteOrders.length > 0) {
+    const woSummary = getOrCreateSummary('websiteOrders', rawCollections.websiteOrders.length);
+    for (const item of rawCollections.websiteOrders) {
+      const id = item.id as string;
+      const res = sanitizeAndValidateWebsiteOrder(item, id, shopId, `websiteOrders/${id}`);
+      if (res.status === 'MissingItems') {
+        const reason = 'Skipped website order with empty items list.';
+        woSummary.skippedCount += 1;
+        addReason(woSummary, reason);
+        skippedItems.push({ collection: 'websiteOrders', id, reason, blockedByRules: false });
+        continue;
+      }
+      if (res.status !== 'Pending Confirmation' || !res.data) {
+        const reason = `Blocked by firestore.rules create policy (status "${res.status}" cannot be created; only "Pending Confirmation" is permitted).`;
+        woSummary.skippedCount += 1;
+        woSummary.blockedByRulesCount += 1;
+        addReason(woSummary, reason);
+        skippedItems.push({ collection: 'websiteOrders', id, reason, blockedByRules: true });
+        continue;
+      }
+      woSummary.toRestore += 1;
+      operations.push({
+        collection: 'websiteOrders',
+        id,
+        data: res.data,
+        childItems: res.childItems,
+      });
+    }
+  }
+
+  // Referential relationship checks (verify parent IDs exist either in backup or Firestore)
+  const productIdSet = docIdsByCollection.get('products') || new Set<string>();
+  const supplierIdSet = docIdsByCollection.get('suppliers') || new Set<string>();
+  const saleIdSet = docIdsByCollection.get('sales') || new Set<string>();
+  const purchaseIdSet = docIdsByCollection.get('purchases') || new Set<string>();
+  const expCatIdSet = docIdsByCollection.get('expenseCategories') || new Set<string>();
+
+  const missingProductRefs = new Set<string>();
+  const missingSupplierRefs = new Set<string>();
+  const missingSaleRefs = new Set<string>();
+  const missingPurchaseRefs = new Set<string>();
+  const missingExpCatRefs = new Set<string>();
+  const missingBatchRefs = new Set<string>();
+
+  for (const op of operations) {
+    if (op.collection === 'purchaseItems') {
+      const pId = String(op.data.purchaseId || '');
+      const prodId = String(op.data.productId || '');
+      const supId = String(op.data.supplierId || '');
+      if (pId && !activePurchaseIds.has(pId) && !purchaseIdSet.has(pId)) missingPurchaseRefs.add(pId);
+      if (prodId && !productIdSet.has(prodId)) missingProductRefs.add(prodId);
+      if (supId && !supplierIdSet.has(supId)) missingSupplierRefs.add(supId);
+    } else if (op.collection === 'inventoryBatches') {
+      const prodId = String(op.data.productId || '');
+      const purId = String(op.data.purchaseId || '');
+      if (prodId && !productIdSet.has(prodId)) missingProductRefs.add(prodId);
+      if (
+        purId &&
+        purId !== 'opening' &&
+        purId !== 'adj_add' &&
+        !activePurchaseIds.has(purId) &&
+        !purchaseIdSet.has(purId)
+      ) {
+        missingPurchaseRefs.add(purId);
+      }
+    } else if (op.collection === 'saleItems') {
+      const sId = String(op.data.saleId || '');
+      const prodId = String(op.data.productId || '');
+      if (sId && !activeSaleIds.has(sId) && !saleIdSet.has(sId)) missingSaleRefs.add(sId);
+      if (prodId && !productIdSet.has(prodId)) missingProductRefs.add(prodId);
+    } else if (op.collection === 'expenses') {
+      const ecId = String(op.data.categoryId || '');
+      if (ecId && !expCatIdSet.has(ecId)) missingExpCatRefs.add(ecId);
+    } else if (op.collection === 'stockMovements' || op.collection === 'stockAdjustments') {
+      const prodId = String(op.data.productId || '');
+      if (prodId && !productIdSet.has(prodId)) missingProductRefs.add(prodId);
+    } else if (op.collection === 'websiteOrders' && op.childItems) {
+      for (const child of op.childItems) {
+        const prodId = String(child.data.productId || '');
+        if (prodId && !productIdSet.has(prodId)) missingProductRefs.add(prodId);
+      }
+    }
+  }
+
+  for (const bId of referencedBatchIdsInSales) {
+    if (!restorableBatchIds.has(bId)) {
+      missingBatchRefs.add(bId);
+    }
+  }
+
+  const filterMissingAgainstFirestore = async (
+    col: RecoverableArrayCollection,
+    missingSet: Set<string>
+  ): Promise<string[]> => {
+    if (missingSet.size === 0) return [];
+    const candidates = Array.from(missingSet);
+    const presentInFirestore = new Set(await fetchExistingDocIdsInCollection(shopId, col, candidates));
+    return candidates.filter((id) => !presentInFirestore.has(id));
+  };
+
+  const [
+    unresolvedProducts,
+    unresolvedSuppliers,
+    unresolvedSales,
+    unresolvedPurchases,
+    unresolvedExpCats,
+    unresolvedBatches,
+  ] = await Promise.all([
+    filterMissingAgainstFirestore('products', missingProductRefs),
+    filterMissingAgainstFirestore('suppliers', missingSupplierRefs),
+    filterMissingAgainstFirestore('sales', missingSaleRefs),
+    filterMissingAgainstFirestore('purchases', missingPurchaseRefs),
+    filterMissingAgainstFirestore('expenseCategories', missingExpCatRefs),
+    schemaVersion === 2
+      ? filterMissingAgainstFirestore('inventoryBatches', missingBatchRefs)
+      : Promise.resolve([]),
+  ]);
+
+  if (unresolvedProducts.length > 0) {
+    throw new Error(
+      `Broken product references: ${unresolvedProducts.slice(0, 5).join(', ')} not found in backup or shop.`
+    );
+  }
+  if (unresolvedSuppliers.length > 0) {
+    throw new Error(
+      `Broken supplier references: ${unresolvedSuppliers.slice(0, 5).join(', ')} not found in backup or shop.`
+    );
+  }
+  if (unresolvedSales.length > 0) {
+    throw new Error(
+      `Broken sale references on saleItems: ${unresolvedSales.slice(0, 5).join(', ')} not found in backup or shop.`
+    );
+  }
+  if (unresolvedPurchases.length > 0) {
+    throw new Error(
+      `Broken purchase references: ${unresolvedPurchases.slice(0, 5).join(', ')} not found in backup or shop.`
+    );
+  }
+  if (unresolvedExpCats.length > 0) {
+    throw new Error(
+      `Broken expense category references: ${unresolvedExpCats.slice(0, 5).join(', ')} not found in backup or shop.`
+    );
+  }
+  if (unresolvedBatches.length > 0) {
+    throw new Error(
+      `Broken FIFO batchAllocations references: ${unresolvedBatches.slice(0, 5).join(', ')} not found in backup or shop.`
+    );
+  }
+
+  if (schemaVersion === 1 && fifoStats.saleItemsWithBatchAllocations > 0) {
+    warnings.push(
+      'Legacy v1 backup contains saleItems with FIFO batchAllocations without an inventoryBatches collection.'
+    );
+  }
+
+  // Non-destructive conflict check: inspect Firestore for any existing document IDs across all target writes
+  const opsByArrayCol = new Map<RecoverableArrayCollection, string[]>();
+  for (const op of operations) {
+    if (op.collection === 'settings' || op.collection === 'storefrontMeta') continue;
+    const arr = opsByArrayCol.get(op.collection) || [];
+    arr.push(op.id);
+    opsByArrayCol.set(op.collection, arr);
+  }
+
+  const conflicts: BackupConflictDetail[] = [];
+  for (const [col, ids] of opsByArrayCol.entries()) {
+    const existingIds = await fetchExistingDocIdsInCollection(shopId, col, ids);
+    for (const id of existingIds) {
+      conflicts.push({ collection: col, id });
+    }
+  }
+
+  const collections = Array.from(summaryMap.values());
+  const totalInFile = collections.reduce((s, c) => s + c.totalInFile, 0);
+  const totalToRestore = operations.length;
+  const totalSkipped = skippedItems.length;
+  const totalBlockedByRules = skippedItems.filter((s) => s.blockedByRules).length;
+
+  let blockingReason: string | null = null;
+  if (conflicts.length > 0) {
+    const grouped = new Map<string, string[]>();
+    for (const c of conflicts) {
+      const list = grouped.get(c.collection) || [];
+      list.push(c.id);
+      grouped.set(c.collection, list);
+    }
+    const sampleSummary = Array.from(grouped.entries())
+      .map(([col, ids]) => `${col}: ${ids.slice(0, 3).join(', ')}${ids.length > 3 ? ` (+${ids.length - 3} more)` : ''}`)
+      .join('; ');
+    blockingReason = `Non-destructive restore stopped: ${conflicts.length} conflicting document ID(s) already exist in Firestore (${sampleSummary}). Existing shop data was not overwritten or deleted.`;
+  } else if (totalToRestore === 0) {
+    blockingReason = 'No new restorable records found in this backup file.';
+  }
+
+  return {
+    schemaVersion,
+    sourceShopId: typeof parsedUnknown.shopId === 'string' ? parsedUnknown.shopId : shopId,
+    targetShopId: shopId,
+    exportedAt: typeof parsedUnknown.exportedAt === 'string' ? parsedUnknown.exportedAt : '',
+    canProceed: conflicts.length === 0 && totalToRestore > 0,
+    blockingReason,
+    collections,
+    conflicts,
+    skippedItems,
+    warnings,
+    totalInFile,
+    totalToRestore,
+    totalSkipped,
+    totalBlockedByRules,
+    fifoStats,
+    operations,
+    restoredProductIds,
+  };
+}
+
+interface BuiltBatchChunk {
+  collection: string;
+  docIds: string[];
+  opCount: number;
+  apply: (batch: WriteBatch, shopId: string) => void;
+}
+
+function buildWriteChunks(operations: PreparedWriteOperation[]): {
+  createChunks: BuiltBatchChunk[];
+  exhaustBatchChunks: BuiltBatchChunk[];
+} {
+  const createChunks: BuiltBatchChunk[] = [];
+
+  let currentCol = '';
+  let currentOps: PreparedWriteOperation[] = [];
+  let currentOpCount = 0;
+
+  const flushCurrent = () => {
+    if (currentOps.length === 0) return;
+    const opsSnapshot = [...currentOps];
+    const docIds = opsSnapshot.map((o) => o.id);
+    const colLabel = currentCol;
+    const opCount = currentOpCount;
+    createChunks.push({
+      collection: colLabel,
+      docIds,
+      opCount,
+      apply: (batch, shopId) => {
+        for (const op of opsSnapshot) {
+          if (op.collection === 'settings') {
+            batch.set(doc(db, 'shops', shopId, 'settings', 'general'), {
+              ...op.data,
+              createdAt: serverTimestamp(),
+              updatedAt: serverTimestamp(),
+            });
+          } else if (op.collection === 'storefrontMeta') {
+            batch.set(doc(db, 'shops', shopId, 'storefront', 'meta'), {
+              ...op.data,
+              updatedAt: serverTimestamp(),
+            });
+          } else if (op.collection === 'stockMovements' || op.collection === 'stockAdjustments') {
+            batch.set(doc(db, 'shops', shopId, op.collection, op.id), {
+              ...op.data,
+              createdAt: serverTimestamp(),
+            });
+          } else if (op.collection === 'websiteOrders') {
+            batch.set(doc(db, 'shops', shopId, 'websiteOrders', op.id), {
+              ...op.data,
+              createdAt: serverTimestamp(),
+              updatedAt: serverTimestamp(),
+            });
+            for (const child of op.childItems || []) {
+              batch.set(doc(db, 'shops', shopId, 'websiteOrders', op.id, 'items', child.id), {
+                ...child.data,
+                createdAt: serverTimestamp(),
+              });
+            }
+          } else {
+            batch.set(doc(db, 'shops', shopId, op.collection, op.id), {
+              ...op.data,
+              createdAt: serverTimestamp(),
+              updatedAt: serverTimestamp(),
+            });
+          }
+        }
+      },
+    });
+    currentOps = [];
+    currentOpCount = 0;
+  };
+
+  for (const op of operations) {
+    const neededOps = 1 + (op.childItems ? op.childItems.length : 0);
+    if (
+      currentOps.length > 0 &&
+      (currentCol !== op.collection || currentOpCount + neededOps > RESTORE_BATCH_LIMIT)
+    ) {
+      flushCurrent();
+    }
+    currentCol = op.collection;
+    currentOps.push(op);
+    currentOpCount += neededOps;
+  }
+  flushCurrent();
+
+  // Finalize exhausted FIFO batches (remainingBaseQty: 0, status: 'exhausted')
+  const exhaustedOps = operations.filter(
+    (o) => o.collection === 'inventoryBatches' && o.finalizeExhaustedBatch
+  );
+  const exhaustBatchChunks: BuiltBatchChunk[] = [];
+  for (let i = 0; i < exhaustedOps.length; i += RESTORE_BATCH_LIMIT) {
+    const slice = exhaustedOps.slice(i, i + RESTORE_BATCH_LIMIT);
+    exhaustBatchChunks.push({
+      collection: 'inventoryBatches (exhausted status)',
+      docIds: slice.map((o) => o.id),
+      opCount: slice.length,
+      apply: (batch, shopId) => {
+        for (const op of slice) {
+          batch.update(doc(db, 'shops', shopId, 'inventoryBatches', op.id), {
+            remainingBaseQty: 0,
+            status: 'exhausted',
+            updatedAt: serverTimestamp(),
+          });
+        }
+      },
+    });
+  }
+
+  return { createChunks, exhaustBatchChunks };
+}
+
+export async function executeBackupRestorePlan(
+  plan: BackupRestorePlan,
+  options: {
+    shopId: string;
+    actorUid: string;
+    sessionRole: SessionRole | null | undefined;
+    onProgress?: (progress: RestoreProgressEvent) => void;
+  }
+): Promise<BackupRestoreExecutionResult> {
+  const { shopId, actorUid, sessionRole, onProgress } = options;
+
+  if (!actorUid || !shopId || sessionRole !== 'owner') {
+    throw new Error('Unauthorized: Only the authenticated shop owner can restore backups.');
+  }
+  if (plan.targetShopId !== shopId) {
+    throw new Error('Restore target shop mismatch. Please re-validate the backup file.');
+  }
+  if (!plan.canProceed || plan.conflicts.length > 0) {
+    throw new Error(
+      plan.blockingReason || 'Cannot proceed with restore due to conflicts or empty plan.'
+    );
+  }
+
+  // Re-verify conflicts immediately prior to first write
+  onProgress?.({
+    phase: 'preparing',
+    chunkIndex: 0,
+    totalChunks: 0,
+    collection: 'pre-flight check',
+    writtenCount: 0,
+    totalToWrite: plan.totalToRestore,
+  });
+
+  const idsByCol = new Map<RecoverableArrayCollection, string[]>();
+  for (const op of plan.operations) {
+    if (op.collection === 'settings' || op.collection === 'storefrontMeta') continue;
+    const arr = idsByCol.get(op.collection) || [];
+    arr.push(op.id);
+    idsByCol.set(op.collection, arr);
+  }
+  for (const [col, ids] of idsByCol.entries()) {
+    const liveConflicts = await fetchExistingDocIdsInCollection(shopId, col, ids);
+    if (liveConflicts.length > 0) {
+      throw new Error(
+        `Non-destructive restore aborted: document ID(s) in "${col}" (${liveConflicts.slice(0, 3).join(', ')}) now exist in Firestore. No documents were overwritten.`
+      );
+    }
+  }
+
+  const { createChunks, exhaustBatchChunks } = buildWriteChunks(plan.operations);
+  const allChunks = [...createChunks, ...exhaustBatchChunks];
+  const totalChunks = allChunks.length;
+
+  const succeededCollections: Record<string, number> = {};
+  const failedCollections: Record<string, number> = {};
+  const chunkOutcomes: RestoreChunkOutcome[] = [];
+  const warnings = [...plan.warnings];
+  let totalWritten = 0;
+
+  for (let idx = 0; idx < createChunks.length; idx += 1) {
+    const chunk = createChunks[idx];
+    onProgress?.({
+      phase: 'writing',
+      chunkIndex: idx + 1,
+      totalChunks,
+      collection: chunk.collection,
+      writtenCount: totalWritten,
+      totalToWrite: plan.totalToRestore,
+    });
+    try {
+      const batch = writeBatch(db);
+      chunk.apply(batch, shopId);
+      await batch.commit();
+
+      totalWritten += chunk.docIds.length;
+      succeededCollections[chunk.collection] =
+        (succeededCollections[chunk.collection] || 0) + chunk.docIds.length;
+      chunkOutcomes.push({
+        chunkIndex: idx + 1,
+        collection: chunk.collection,
+        opCount: chunk.opCount,
+        docIds: chunk.docIds,
+        status: 'succeeded',
+      });
+    } catch (err) {
+      const errorMessage = err instanceof Error ? err.message : 'Batch write failed.';
+      failedCollections[chunk.collection] =
+        (failedCollections[chunk.collection] || 0) + chunk.docIds.length;
+      chunkOutcomes.push({
+        chunkIndex: idx + 1,
+        collection: chunk.collection,
+        opCount: chunk.opCount,
+        docIds: chunk.docIds,
+        status: 'failed',
+        error: errorMessage,
+      });
+
+      return {
+        success: false,
+        verified: false,
+        totalPlanned: plan.totalToRestore,
+        totalWritten,
+        succeededCollections,
+        failedCollections,
+        chunks: chunkOutcomes,
+        failedError: `Restore stopped at chunk ${idx + 1}/${totalChunks} (${chunk.collection}): ${errorMessage}`,
+        warnings,
+      };
+    }
+  }
+
+  for (let idx = 0; idx < exhaustBatchChunks.length; idx += 1) {
+    const chunk = exhaustBatchChunks[idx];
+    const overallIdx = createChunks.length + idx + 1;
+    onProgress?.({
+      phase: 'finalizing',
+      chunkIndex: overallIdx,
+      totalChunks,
+      collection: chunk.collection,
+      writtenCount: totalWritten,
+      totalToWrite: plan.totalToRestore,
+    });
+    try {
+      const batch = writeBatch(db);
+      chunk.apply(batch, shopId);
+      await batch.commit();
+      chunkOutcomes.push({
+        chunkIndex: overallIdx,
+        collection: chunk.collection,
+        opCount: chunk.opCount,
+        docIds: chunk.docIds,
+        status: 'succeeded',
+      });
+    } catch (err) {
+      const errorMessage =
+        err instanceof Error ? err.message : 'Failed to finalize exhausted FIFO batches.';
+      failedCollections[chunk.collection] =
+        (failedCollections[chunk.collection] || 0) + chunk.docIds.length;
+      chunkOutcomes.push({
+        chunkIndex: overallIdx,
+        collection: chunk.collection,
+        opCount: chunk.opCount,
+        docIds: chunk.docIds,
+        status: 'failed',
+        error: errorMessage,
+      });
+      return {
+        success: false,
+        verified: false,
+        totalPlanned: plan.totalToRestore,
+        totalWritten,
+        succeededCollections,
+        failedCollections,
+        chunks: chunkOutcomes,
+        failedError: `Restore wrote records, but failed to finalize exhausted FIFO batch status at chunk ${overallIdx}/${totalChunks}: ${errorMessage}`,
+        warnings,
+      };
+    }
+  }
+
+  // Verify restored documents exist in Firestore before reporting completion
+  onProgress?.({
+    phase: 'verifying',
+    chunkIndex: totalChunks,
+    totalChunks,
+    collection: 'post-restore verification',
+    writtenCount: totalWritten,
+    totalToWrite: plan.totalToRestore,
+  });
+
+  let verified = true;
+  const verificationMissing: string[] = [];
+  for (const op of plan.operations) {
+    if (op.collection === 'settings') {
+      const ok = await singletonDocExists(shopId, 'settings', 'general');
+      if (!ok) {
+        verified = false;
+        verificationMissing.push('settings/general (missing)');
+      }
+    } else if (op.collection === 'storefrontMeta') {
+      const ok = await singletonDocExists(shopId, 'storefront', 'meta');
+      if (!ok) {
+        verified = false;
+        verificationMissing.push('storefront/meta (missing)');
+      }
+    }
+  }
+  for (const [col, ids] of idsByCol.entries()) {
+    const found = new Set(await fetchExistingDocIdsInCollection(shopId, col, ids));
+    const missing = ids.filter((id) => !found.has(id));
+    if (missing.length > 0) {
+      verified = false;
+      verificationMissing.push(`${col} (${missing.length} missing)`);
+    }
+  }
+
+  if (!verified) {
+    return {
+      success: false,
+      verified: false,
+      totalPlanned: plan.totalToRestore,
+      totalWritten,
+      succeededCollections,
+      failedCollections,
+      chunks: chunkOutcomes,
+      failedError: `Post-restore verification failed: missing restored documents in ${verificationMissing.join(', ')}.`,
+      warnings,
+    };
+  }
+
+  // Rebuild staff/storefront catalog projections non-blockingly for restored products
+  if (plan.restoredProductIds.length > 0) {
+    void syncCatalogProjectionsForProducts(shopId, plan.restoredProductIds).catch((err) => {
+      console.warn('Background catalog projection sync after restore failed:', err);
+      enqueueCatalogProjectionRetry(shopId, plan.restoredProductIds);
+    });
+  }
+
+  // Record audit trail non-blockingly (non-fatal if offline/mocked)
+  try {
+    await setDoc(doc(collection(db, 'shops', shopId, 'auditLogs')), {
+      ownerUid: shopId,
+      action: 'RESTORE_BACKUP',
+      entityType: 'backup',
+      entityId: plan.sourceShopId,
+      summary: `Restored ${totalWritten} backup records cleanly (schema v${plan.schemaVersion})`.slice(
+        0,
+        400
+      ),
+      createdAt: serverTimestamp(),
+    });
+  } catch (err) {
+    warnings.push(
+      `Restore succeeded, but audit log entry could not be recorded: ${
+        err instanceof Error ? err.message : String(err)
+      }`
+    );
+  }
+
+  return {
+    success: true,
+    verified: true,
+    totalPlanned: plan.totalToRestore,
+    totalWritten,
+    succeededCollections,
+    failedCollections,
+    chunks: chunkOutcomes,
+    failedError: null,
+    warnings,
+  };
+}

@@ -1,8 +1,11 @@
 import { SHEET_TABS, type SheetSyncPayload } from '../../shared/googleSheetsSchema';
+import {
+  fetchCompleteShopBackupSnapshot,
+  type BackupProgressEvent,
+} from '../services/backupService';
 import { buildSheetSyncPayload, type ShopSnapshotData } from '../services/googleSheetsMapper';
 import {
   EXPORT_PAGINATION_SIZE,
-  fetchFullShopSnapshotPaginated,
   type FullLedgerSnapshotCollections,
   type FullSnapshotCountVerification,
 } from '../services/ledgerQueryService';
@@ -10,9 +13,13 @@ import type {
   Brand,
   Category,
   ExpenseCategory,
+  InventoryBatch,
   Product,
+  ProductTemplate,
   ShopSettings,
+  StorefrontMeta,
   Supplier,
+  WebsiteOrder,
 } from '../types/shop';
 import { getKarachiDateIso } from './formatters';
 
@@ -24,11 +31,15 @@ function formatKarachiFilenameDate(): string {
 
 export interface ManualBackupSnapshotInput {
   settings: ShopSettings | null;
+  storefrontMeta?: StorefrontMeta | null;
   categories: Category[];
   brands: Brand[];
+  productTemplates?: ProductTemplate[];
   suppliers: Supplier[];
   products: Product[];
   expenseCategories: ExpenseCategory[];
+  inventoryBatches?: InventoryBatch[];
+  websiteOrders?: WebsiteOrder[];
   baseLedger: Partial<FullLedgerSnapshotCollections>;
 }
 
@@ -37,64 +48,97 @@ export async function buildPaginatedManualBackupPayload(
   input: ManualBackupSnapshotInput,
   options?: {
     pageSize?: number;
-    onProgress?: (progress: {
-      step: number;
-      totalSteps: number;
-      collection: string;
-      loaded: number;
-      total: number | null;
-    }) => void;
+    onProgress?: (progress: BackupProgressEvent) => void;
   }
 ): Promise<{
   payload: Record<string, unknown>;
   recordCount: number;
-  verification: Record<keyof FullLedgerSnapshotCollections, FullSnapshotCountVerification>;
+  totalDocuments: number;
+  verification: Record<string, FullSnapshotCountVerification>;
 }> {
-  const fullLedger = await fetchFullShopSnapshotPaginated(shopId, input.baseLedger, {
-    pageSize: options?.pageSize ?? EXPORT_PAGINATION_SIZE,
-    onProgress: options?.onProgress,
-  });
+  const snapshot = await fetchCompleteShopBackupSnapshot(
+    shopId,
+    {
+      settings: input.settings,
+      storefrontMeta: input.storefrontMeta,
+      categories: input.categories,
+      brands: input.brands,
+      productTemplates: input.productTemplates,
+      suppliers: input.suppliers,
+      products: input.products,
+      expenseCategories: input.expenseCategories,
+      inventoryBatches: input.inventoryBatches,
+      websiteOrders: input.websiteOrders,
+      baseLedger: input.baseLedger,
+    },
+    {
+      pageSize: options?.pageSize ?? EXPORT_PAGINATION_SIZE,
+      onProgress: options?.onProgress,
+    }
+  );
 
-  if (!fullLedger.allMatched) {
-    throw new Error(
-      'Backup verification failed because some historical records changed or were unreachable during pagination. Please try again.'
-    );
-  }
+  const collectionCounts = {
+    settings: snapshot.settings ? 1 : 0,
+    storefrontMeta: snapshot.storefrontMeta ? 1 : 0,
+    categories: snapshot.categories.length,
+    brands: snapshot.brands.length,
+    productTemplates: snapshot.productTemplates.length,
+    suppliers: snapshot.suppliers.length,
+    products: snapshot.products.length,
+    expenseCategories: snapshot.expenseCategories.length,
+    inventoryBatches: snapshot.inventoryBatches.length,
+    purchases: snapshot.purchases.length,
+    purchaseItems: snapshot.purchaseItems.length,
+    sales: snapshot.sales.length,
+    saleItems: snapshot.saleItems.length,
+    expenses: snapshot.expenses.length,
+    stockMovements: snapshot.stockMovements.length,
+    stockAdjustments: snapshot.stockAdjustments.length,
+    websiteOrders: snapshot.websiteOrders.length,
+  };
 
-  const { sales, saleItems, purchases, purchaseItems, expenses, stockMovements, stockAdjustments } =
-    fullLedger.collections;
+  const totalDocuments = Object.values(collectionCounts).reduce((sum, n) => sum + n, 0);
 
-  const payload = {
+  const payload: Record<string, unknown> = {
+    schemaVersion: 2,
+    app: 'CareMart',
+    shopId,
     exportedAt: new Date().toISOString(),
     timezone: 'Asia/Karachi',
     currency: 'PKR',
     dateFormat: 'DD-MM-YYYY',
-    settings: input.settings,
-    categories: input.categories,
-    brands: input.brands,
-    suppliers: input.suppliers,
-    products: input.products,
-    sales,
-    saleItems,
-    purchases,
-    purchaseItems,
-    expenseCategories: input.expenseCategories,
-    expenses,
-    stockMovements,
-    stockAdjustments,
+    settings: snapshot.settings,
+    storefrontMeta: snapshot.storefrontMeta,
+    categories: snapshot.categories,
+    brands: snapshot.brands,
+    productTemplates: snapshot.productTemplates,
+    suppliers: snapshot.suppliers,
+    products: snapshot.products,
+    sales: snapshot.sales,
+    saleItems: snapshot.saleItems,
+    purchases: snapshot.purchases,
+    purchaseItems: snapshot.purchaseItems,
+    expenseCategories: snapshot.expenseCategories,
+    expenses: snapshot.expenses,
+    stockMovements: snapshot.stockMovements,
+    stockAdjustments: snapshot.stockAdjustments,
+    inventoryBatches: snapshot.inventoryBatches,
+    websiteOrders: snapshot.websiteOrders,
+    collectionCounts,
   };
 
   const recordCount =
-    input.products.length +
-    sales.length +
-    purchases.length +
-    expenses.length +
-    stockAdjustments.length;
+    snapshot.products.length +
+    snapshot.sales.length +
+    snapshot.purchases.length +
+    snapshot.expenses.length +
+    snapshot.stockAdjustments.length;
 
   return {
     payload,
     recordCount,
-    verification: fullLedger.verification,
+    totalDocuments,
+    verification: snapshot.verification,
   };
 }
 

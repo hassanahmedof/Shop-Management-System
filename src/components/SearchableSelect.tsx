@@ -136,9 +136,9 @@ export function SearchableSelect({
     }
   }, [isOpen, selectedOption, emptyOptionLabel, value]);
 
-  // Fast search debounce for smooth responsiveness on 500–5,000+ records
+  // Fast search debounce for smooth responsiveness on 500–5,000+ records (active only when open)
   useEffect(() => {
-    if (!queryText) {
+    if (!isOpen || !queryText) {
       setDebouncedQuery('');
       setVisibleCount(pageSize);
       setActiveIndex(0);
@@ -150,7 +150,7 @@ export function SearchableSelect({
       setActiveIndex(0);
     }, debounceMs);
     return () => window.clearTimeout(timer);
-  }, [queryText, pageSize, debounceMs]);
+  }, [isOpen, queryText, pageSize, debounceMs]);
 
   // Optional direct database fetch when options list is empty on open
   useEffect(() => {
@@ -198,6 +198,11 @@ export function SearchableSelect({
     };
   }, [emptyOptionLabel]);
 
+  const searchableOptions = useMemo(
+    () => (emptyResetOption ? [emptyResetOption, ...options] : options),
+    [emptyResetOption, options]
+  );
+
   const { frequentOptions, remainingOptions } = useMemo(() => {
     if (!showFrequentSection) {
       return { frequentOptions: [] as SearchableSelectOption[], remainingOptions: options };
@@ -214,20 +219,20 @@ export function SearchableSelect({
 
   const showFrequentGroup = !hasQuery && frequentOptions.length > 0;
 
-  const combinedOptions = useMemo(() => {
-    if (hasQuery) {
-      return emptyResetOption ? [emptyResetOption, ...options] : options;
+  const unfilteredOptions = useMemo(() => {
+    if (!showFrequentGroup) {
+      return searchableOptions;
     }
-    const ordered = showFrequentGroup ? [...frequentOptions, ...remainingOptions] : options;
+    const ordered = [...frequentOptions, ...remainingOptions];
     return emptyResetOption ? [emptyResetOption, ...ordered] : ordered;
-  }, [hasQuery, emptyResetOption, options, showFrequentGroup, frequentOptions, remainingOptions]);
+  }, [showFrequentGroup, searchableOptions, frequentOptions, remainingOptions, emptyResetOption]);
 
   const matchedOptions = useMemo(
     () =>
-      hasQuery
-        ? filterAndRankSelectOptions(combinedOptions, debouncedQuery)
-        : combinedOptions,
-    [combinedOptions, debouncedQuery, hasQuery]
+      isOpen && hasQuery
+        ? filterAndRankSelectOptions(searchableOptions, debouncedQuery)
+        : unfilteredOptions,
+    [isOpen, hasQuery, searchableOptions, debouncedQuery, unfilteredOptions]
   );
 
   const paginatedOptions = useMemo(
@@ -348,9 +353,11 @@ export function SearchableSelect({
       );
     }
 
+    const trimmedQueryLower = trimmedQuery.toLowerCase();
     const hasExactLabelMatch =
       hasQuery &&
-      options.some((o) => o.label.trim().toLowerCase() === trimmedQuery.toLowerCase());
+      Boolean(onCreateFromQuery) &&
+      options.some((o) => (o.label || '').trim().toLowerCase() === trimmedQueryLower);
 
     if (matchedOptions.length === 0) {
       return (

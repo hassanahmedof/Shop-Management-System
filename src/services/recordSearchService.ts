@@ -45,6 +45,7 @@ interface NormalizedSelectEntry {
 
 interface CachedSelectQueryEntry {
   normalizedQuery: string;
+  tokens: string[];
   candidateIndices: number[];
   results: SearchableSelectOption[];
 }
@@ -56,6 +57,24 @@ interface CompiledSelectOptions {
 
 const compiledSelectCache = new WeakMap<SearchableSelectOption[], CompiledSelectOptions>();
 
+function isCachedTokenSuperset(nextTokens: string[], cachedTokens: string[]): boolean {
+  if (cachedTokens.length === 0 || nextTokens.length < cachedTokens.length) {
+    return false;
+  }
+  for (let i = 0; i < cachedTokens.length; i += 1) {
+    const prevTok = cachedTokens[i];
+    let covered = false;
+    for (let j = 0; j < nextTokens.length; j += 1) {
+      if (nextTokens[j].includes(prevTok)) {
+        covered = true;
+        break;
+      }
+    }
+    if (!covered) return false;
+  }
+  return true;
+}
+
 function getCompiledSelectOptions(options: SearchableSelectOption[]): CompiledSelectOptions {
   const existing = compiledSelectCache.get(options);
   if (existing) return existing;
@@ -63,17 +82,23 @@ function getCompiledSelectOptions(options: SearchableSelectOption[]): CompiledSe
   const entries: NormalizedSelectEntry[] = new Array(options.length);
   for (let i = 0; i < options.length; i += 1) {
     const opt = options[i];
-    const labelLower = opt.label.toLowerCase();
-    const subtitleLower = (opt.subtitle || '').toLowerCase();
-    const metaLower = (opt.meta || '').toLowerCase();
-    const keywordsLower = opt.keywords?.length ? opt.keywords.join(' ').toLowerCase() : '';
+    const labelLower = typeof opt.label === 'string' ? opt.label.toLowerCase() : '';
+    const subtitleLower = typeof opt.subtitle === 'string' ? opt.subtitle.toLowerCase() : '';
+    const metaLower = typeof opt.meta === 'string' ? opt.meta.toLowerCase() : '';
+    const keywordsLower =
+      Array.isArray(opt.keywords) && opt.keywords.length > 0
+        ? opt.keywords
+            .filter((k): k is string => typeof k === 'string' && k.length > 0)
+            .join(' ')
+            .toLowerCase()
+        : '';
     entries[i] = {
       option: opt,
       labelLower,
       subtitleLower,
       keywordsLower,
       combined: `${labelLower} ${subtitleLower} ${metaLower} ${keywordsLower}`,
-      labelWords: labelLower.split(SELECT_WORD_SPLIT_REGEX).filter(Boolean),
+      labelWords: labelLower ? labelLower.split(SELECT_WORD_SPLIT_REGEX).filter(Boolean) : [],
     };
   }
 
@@ -90,18 +115,22 @@ export function filterAndRankSelectOptions(
   options: SearchableSelectOption[],
   rawQuery: string
 ): SearchableSelectOption[] {
+  if (options.length === 0) {
+    return options;
+  }
+
   const tokens = normalizeSearchTokens(rawQuery);
   if (tokens.length === 0) {
     return options;
   }
 
   const stopTimer = startPerfTimer();
-  const normalizedQuery = tokens.join(' ');
+  const normalizedQuery = tokens.length === 1 ? tokens[0] : tokens.join(' ');
   const compiled = getCompiledSelectOptions(options);
   const { entries, recentQueries } = compiled;
 
   let narrowSource: number[] | null = null;
-  let bestPrefixLen = 0;
+  let bestCandidateLen = entries.length + 1;
   for (let q = 0; q < recentQueries.length; q += 1) {
     const cached = recentQueries[q];
     if (cached.normalizedQuery === normalizedQuery) {
@@ -114,10 +143,10 @@ export function filterAndRankSelectOptions(
       return cached.results;
     }
     if (
-      normalizedQuery.startsWith(cached.normalizedQuery) &&
-      cached.normalizedQuery.length > bestPrefixLen
+      cached.candidateIndices.length < bestCandidateLen &&
+      isCachedTokenSuperset(tokens, cached.tokens)
     ) {
-      bestPrefixLen = cached.normalizedQuery.length;
+      bestCandidateLen = cached.candidateIndices.length;
       narrowSource = cached.candidateIndices;
     }
   }
@@ -127,25 +156,16 @@ export function filterAndRankSelectOptions(
   const tokenCount = tokens.length;
   const loopLen = narrowSource ? narrowSource.length : entries.length;
 
-  for (let pos = 0; pos < loopLen; pos += 1) {
-    const idxPos = narrowSource ? narrowSource[pos] : pos;
-    const entry = entries[idxPos];
-    const combined = entry.combined;
+  if (tokenCount === 1) {
+    const token = tokens[0];
+    for (let pos = 0; pos < loopLen; pos += 1) {
+      const idxPos = narrowSource ? narrowSource[pos] : pos;
+      const entry = entries[idxPos];
+      if (!entry.combined.includes(token)) continue;
 
-    let allMatched = true;
-    for (let t = 0; t < tokenCount; t += 1) {
-      if (!combined.includes(tokens[t])) {
-        allMatched = false;
-        break;
-      }
-    }
-    if (!allMatched) continue;
+      const { option: opt, labelLower, subtitleLower, keywordsLower, labelWords } = entry;
+      let score = 0;
 
-    const { option: opt, labelLower, subtitleLower, keywordsLower, labelWords } = entry;
-    let score = 0;
-
-    for (let t = 0; t < tokenCount; t += 1) {
-      const token = tokens[t];
       if (labelLower === token) {
         score += 90;
       } else if (labelLower.startsWith(token)) {
@@ -168,22 +188,77 @@ export function filterAndRankSelectOptions(
       } else {
         score += 8;
       }
+
+      if (labelLower === normalizedQuery) score += 120;
+      else if (labelLower.startsWith(normalizedQuery)) score += 70;
+      else if (labelLower.includes(normalizedQuery)) score += 35;
+
+      if (!opt.disabled) score += 3;
+
+      matchedIndices.push(idxPos);
+      scored.push({ option: opt, score });
     }
+  } else {
+    for (let pos = 0; pos < loopLen; pos += 1) {
+      const idxPos = narrowSource ? narrowSource[pos] : pos;
+      const entry = entries[idxPos];
+      const combined = entry.combined;
 
-    if (labelLower === normalizedQuery) score += 120;
-    else if (labelLower.startsWith(normalizedQuery)) score += 70;
-    else if (labelLower.includes(normalizedQuery)) score += 35;
+      let allMatched = true;
+      for (let t = 0; t < tokenCount; t += 1) {
+        if (!combined.includes(tokens[t])) {
+          allMatched = false;
+          break;
+        }
+      }
+      if (!allMatched) continue;
 
-    if (!opt.disabled) score += 3;
+      const { option: opt, labelLower, subtitleLower, keywordsLower, labelWords } = entry;
+      let score = 0;
 
-    matchedIndices.push(idxPos);
-    scored.push({ option: opt, score });
+      for (let t = 0; t < tokenCount; t += 1) {
+        const token = tokens[t];
+        if (labelLower === token) {
+          score += 90;
+        } else if (labelLower.startsWith(token)) {
+          score += 60;
+        } else if (labelLower.includes(token)) {
+          let wordMatch = false;
+          for (let w = 0; w < labelWords.length; w += 1) {
+            if (labelWords[w].startsWith(token)) {
+              wordMatch = true;
+              break;
+            }
+          }
+          score += wordMatch ? 45 : 30;
+        } else if (subtitleLower.startsWith(token)) {
+          score += 22;
+        } else if (subtitleLower.includes(token)) {
+          score += 15;
+        } else if (keywordsLower.includes(token)) {
+          score += 14;
+        } else {
+          score += 8;
+        }
+      }
+
+      if (labelLower === normalizedQuery) score += 120;
+      else if (labelLower.startsWith(normalizedQuery)) score += 70;
+      else if (labelLower.includes(normalizedQuery)) score += 35;
+
+      if (!opt.disabled) score += 3;
+
+      matchedIndices.push(idxPos);
+      scored.push({ option: opt, score });
+    }
   }
 
   scored.sort((a, b) => {
     if (b.score !== a.score) return b.score - a.score;
-    if (a.option.label === b.option.label) return 0;
-    return SELECT_LABEL_COLLATOR.compare(a.option.label, b.option.label);
+    const aLabel = a.option.label || '';
+    const bLabel = b.option.label || '';
+    if (aLabel === bLabel) return 0;
+    return SELECT_LABEL_COLLATOR.compare(aLabel, bLabel);
   });
 
   const resultOptions = scored.map((s) => s.option);
@@ -192,6 +267,7 @@ export function filterAndRankSelectOptions(
   }
   recentQueries.push({
     normalizedQuery,
+    tokens,
     candidateIndices: matchedIndices,
     results: resultOptions,
   });
@@ -278,15 +354,33 @@ interface SelectUsageRecord {
 
 type SelectUsageStore = Record<string, Record<string, SelectUsageRecord>>;
 
+let lastRawSelectStoreJson: string | null = null;
+let lastParsedSelectStore: SelectUsageStore = {};
+
 function readSelectUsageStore(): SelectUsageStore {
   if (typeof window === 'undefined') return {};
   try {
     const raw = window.localStorage.getItem(SELECT_ACTIVITY_STORAGE_KEY);
-    if (!raw) return {};
+    if (!raw) {
+      lastRawSelectStoreJson = null;
+      lastParsedSelectStore = {};
+      return {};
+    }
+    if (raw === lastRawSelectStoreJson) {
+      return lastParsedSelectStore;
+    }
     const parsed = JSON.parse(raw) as unknown;
-    if (!parsed || typeof parsed !== 'object') return {};
-    return parsed as SelectUsageStore;
+    if (!parsed || typeof parsed !== 'object') {
+      lastRawSelectStoreJson = null;
+      lastParsedSelectStore = {};
+      return {};
+    }
+    lastRawSelectStoreJson = raw;
+    lastParsedSelectStore = parsed as SelectUsageStore;
+    return lastParsedSelectStore;
   } catch {
+    lastRawSelectStoreJson = null;
+    lastParsedSelectStore = {};
     return {};
   }
 }
@@ -294,8 +388,13 @@ function readSelectUsageStore(): SelectUsageStore {
 function writeSelectUsageStore(store: SelectUsageStore): void {
   if (typeof window === 'undefined') return;
   try {
-    window.localStorage.setItem(SELECT_ACTIVITY_STORAGE_KEY, JSON.stringify(store));
+    const serialized = JSON.stringify(store);
+    window.localStorage.setItem(SELECT_ACTIVITY_STORAGE_KEY, serialized);
+    lastRawSelectStoreJson = serialized;
+    lastParsedSelectStore = store;
   } catch {
+    lastRawSelectStoreJson = null;
+    lastParsedSelectStore = {};
     // Ignore storage quota or private browsing errors
   }
 }
@@ -335,7 +434,7 @@ export function inferSelectScope(ariaLabel?: string, placeholder?: string): stri
  */
 export function recordSelectActivity(scope: string, value: string): void {
   if (!scope || !value) return;
-  const store = readSelectUsageStore();
+  const store = { ...readSelectUsageStore() };
   const now = Date.now();
   const bucket = { ...(store[scope] || {}) };
   const existing = bucket[value];
@@ -433,7 +532,7 @@ export function partitionFrequentSelectOptions(
 
   candidates.sort((a, b) => {
     if (b.score !== a.score) return b.score - a.score;
-    return a.option.label.localeCompare(b.option.label);
+    return SELECT_LABEL_COLLATOR.compare(a.option.label || '', b.option.label || '');
   });
 
   const frequentOptions = candidates.slice(0, maxItems).map((c) => c.option);

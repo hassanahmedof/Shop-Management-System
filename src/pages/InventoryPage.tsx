@@ -1,6 +1,6 @@
 import type { QueryDocumentSnapshot } from 'firebase/firestore';
 import { AlertTriangle, ArrowDown, ArrowUp, Filter, Layers, Plus, Search, X } from 'lucide-react';
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useDeferredValue, useEffect, useMemo, useRef, useState } from 'react';
 import { CompactExpandableRow } from '../components/CompactSection';
 import { SearchableSelect, type SearchableSelectOption } from '../components/SearchableSelect';
 import { useAuth } from '../contexts/AuthContext';
@@ -74,6 +74,7 @@ export function InventoryPage() {
     'stock' | 'batches' | 'alerts' | 'movements' | 'damaged'
   >('stock');
   const [search, setSearch] = useState('');
+  const deferredSearch = useDeferredValue(search);
   const [filterProductId, setFilterProductId] = useState('');
   const [filterCat, setFilterCat] = useState('');
   const [filterBrand, setFilterBrand] = useState('');
@@ -103,7 +104,8 @@ export function InventoryPage() {
   useEffect(() => {
     setStockRenderLimit(50);
     setAlertRenderLimit(50);
-  }, [search, filterProductId, filterCat, filterBrand, filterSupplierId]);
+    setBatchRenderLimit(50);
+  }, [deferredSearch, filterProductId, filterCat, filterBrand, filterSupplierId]);
 
   const productOptions = useMemo<SearchableSelectOption[]>(
     () =>
@@ -212,7 +214,7 @@ export function InventoryPage() {
   }, [products]);
 
   const filteredProducts = useMemo(() => {
-    const q = search.trim().toLowerCase();
+    const q = deferredSearch.trim().toLowerCase();
     return products.filter((p) => {
       if (filterProductId && p.id !== filterProductId) return false;
       if (filterCat && p.categoryId !== filterCat) return false;
@@ -223,7 +225,7 @@ export function InventoryPage() {
       }
       return true;
     });
-  }, [products, productSearchHaystackMap, search, filterProductId, filterCat, filterBrand, filterSupplierId]);
+  }, [products, productSearchHaystackMap, deferredSearch, filterProductId, filterCat, filterBrand, filterSupplierId]);
 
   const visibleStockProducts = useMemo(
     () => filteredProducts.slice(0, stockRenderLimit),
@@ -237,20 +239,28 @@ export function InventoryPage() {
     return mergeInventoryBatches(inventoryBatches, historicalBatches);
   }, [inventoryBatches, historicalBatches, showHistoricalBatches]);
 
+  const batchSearchHaystackMap = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const b of displayedBatchSource) {
+      map.set(
+        b.id,
+        `${b.productName} ${b.purchaseNumber} ${b.supplierName} ${b.status}`.toLowerCase()
+      );
+    }
+    return map;
+  }, [displayedBatchSource]);
+
   const filteredBatches = useMemo(() => {
-    const q = search.trim().toLowerCase();
+    const q = deferredSearch.trim().toLowerCase();
     return displayedBatchSource.filter((b) => {
       if (filterProductId && b.productId !== filterProductId) return false;
       if (filterSupplierId && b.supplierId !== filterSupplierId) return false;
-      if (
-        q &&
-        !`${b.productName} ${b.purchaseNumber} ${b.supplierName} ${b.status}`.toLowerCase().includes(q)
-      ) {
+      if (q && !(batchSearchHaystackMap.get(b.id) || '').includes(q)) {
         return false;
       }
       return true;
     });
-  }, [displayedBatchSource, search, filterProductId, filterSupplierId]);
+  }, [displayedBatchSource, batchSearchHaystackMap, deferredSearch, filterProductId, filterSupplierId]);
 
   const visibleBatches = useMemo(
     () => filteredBatches.slice(0, batchRenderLimit),

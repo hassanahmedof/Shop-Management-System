@@ -1,5 +1,5 @@
 import { Ban, CheckCircle2, ChevronDown, ChevronRight, Edit3, Filter, Plus, Search, Trash2, Wallet, X } from 'lucide-react';
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from 'react';
 import { CompactExpandableRow, CompactSection } from '../components/CompactSection';
 import { SearchableSelect, type SearchableSelectOption } from '../components/SearchableSelect';
 import { SupplierEditModal } from '../components/SupplierEditModal';
@@ -97,6 +97,7 @@ export function PurchasesPage() {
 
   // Filters & Mobile Expandable State
   const [search, setSearch] = useState('');
+  const deferredSearch = useDeferredValue(search);
   const [filterSupplierId, setFilterSupplierId] = useState('');
   const [filterFrom, setFilterFrom] = useState('');
   const [filterTo, setFilterTo] = useState('');
@@ -589,21 +590,30 @@ export function PurchasesPage() {
     }
   };
 
+  const purchaseSearchHaystackMap = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const p of purchases) {
+      const items = purchaseItemsByPo.get(p.id) || [];
+      const liveSupName = supplierMap.get(p.supplierId)?.name || p.supplierName;
+      const productNames = items.map((i) => i.productName).join(' ');
+      map.set(
+        p.id,
+        `${p.purchaseNumber} ${liveSupName} ${p.supplierName} ${productNames}`.toLowerCase()
+      );
+    }
+    return map;
+  }, [purchases, purchaseItemsByPo, supplierMap]);
+
   const filteredPurchases = useMemo(() => {
-    const q = search.trim().toLowerCase();
+    const q = deferredSearch.trim().toLowerCase();
     return purchases.filter((p) => {
       if (filterSupplierId && p.supplierId !== filterSupplierId) return false;
       if (filterFrom && p.purchaseDate < filterFrom) return false;
       if (filterTo && p.purchaseDate > filterTo) return false;
-      if (q) {
-        const items = purchaseItemsByPo.get(p.id) || [];
-        const liveSupName = supplierMap.get(p.supplierId)?.name || p.supplierName;
-        const hay = `${p.purchaseNumber} ${liveSupName} ${p.supplierName} ${items.map((i) => i.productName).join(' ')}`.toLowerCase();
-        if (!hay.includes(q)) return false;
-      }
+      if (q && !(purchaseSearchHaystackMap.get(p.id) || '').includes(q)) return false;
       return true;
     });
-  }, [purchases, purchaseItemsByPo, supplierMap, search, filterSupplierId, filterFrom, filterTo]);
+  }, [purchases, purchaseSearchHaystackMap, deferredSearch, filterSupplierId, filterFrom, filterTo]);
 
   const supplierStats = useMemo(() => {
     const totalPurchased = suppliers.reduce((acc, s) => roundMoney(acc + (s.totalPurchased || 0)), 0);
@@ -643,7 +653,7 @@ export function PurchasesPage() {
 
   useEffect(() => {
     setPurchaseRenderLimit(50);
-  }, [search, filterSupplierId, filterFrom, filterTo, showUnpaidOnly]);
+  }, [deferredSearch, filterSupplierId, filterFrom, filterTo, showUnpaidOnly]);
 
   const visiblePurchases = useMemo(
     () =>

@@ -69,11 +69,13 @@ export interface HighlightSegment {
 }
 
 const WORD_SPLIT_REGEX = /[\s\-_/]+/;
+const MULTI_SPACE_REGEX = /\s+/g;
 const PRODUCT_NAME_COLLATOR = new Intl.Collator();
 const MAX_RECENT_COMPILED_CATALOGS = 4;
 
 interface CachedProductQueryEntry {
   normalizedQuery: string;
+  tokens: string[];
   candidateIndices: number[];
   results: ProductSearchResult[] | null;
 }
@@ -113,6 +115,29 @@ const compiledCatalogCache = new WeakMap<SearchableProductItem[], CompiledCatalo
 const itemSearchIndexCache = new WeakMap<SearchableProductItem, ProductSearchIndex>();
 const recentCompiledCatalogs: CompiledCatalogIndex[] = [];
 
+function normalizeSearchValue(value: unknown): string {
+  if (typeof value !== 'string') return '';
+  const trimmed = value.trim();
+  if (!trimmed) return '';
+  const lower = trimmed.toLowerCase();
+  return lower.indexOf('  ') === -1 && lower.indexOf('\t') === -1 && lower.indexOf('\n') === -1
+    ? lower
+    : lower.replace(MULTI_SPACE_REGEX, ' ');
+}
+
+function normalizeSearchKeywords(keywords: unknown): string[] {
+  if (!Array.isArray(keywords) || keywords.length === 0) return [];
+  const seen = new Set<string>();
+  const normalized: string[] = [];
+  for (let i = 0; i < keywords.length; i += 1) {
+    const kw = normalizeSearchValue(keywords[i]);
+    if (!kw || seen.has(kw)) continue;
+    seen.add(kw);
+    normalized.push(kw);
+  }
+  return normalized;
+}
+
 function recordRecentCompiledCatalog(compiled: CompiledCatalogIndex): void {
   const existingPos = recentCompiledCatalogs.indexOf(compiled);
   if (existingPos !== -1) {
@@ -134,6 +159,9 @@ function getOrCreateItemIndex(item: SearchableProductItem): ProductSearchIndex {
     originType: item.originType,
     bottleSize: item.bottleSize,
     storageLocation: item.storageLocation,
+    variant: item.variant,
+    searchKeywords: item.searchKeywords,
+    categoryDescription: item.categoryDescription,
   });
   itemSearchIndexCache.set(item, built);
   return built;
@@ -175,6 +203,7 @@ function tryReuseCompiledCatalog(activeItems: SearchableProductItem[]): Compiled
       activeIndices: prev.activeIndices,
       recentQueries: prev.recentQueries.map((entry) => ({
         normalizedQuery: entry.normalizedQuery,
+        tokens: entry.tokens,
         candidateIndices: entry.candidateIndices,
         results: null,
       })),
@@ -225,20 +254,40 @@ function buildProductSearchIndex(fields: {
   originType?: string;
   bottleSize?: string;
   storageLocation?: string;
+  variant?: string;
+  searchKeywords?: string[];
+  categoryDescription?: string;
 }): ProductSearchIndex {
   searchPerfStats.indexBuilds += 1;
-  const nameLower = fields.name.toLowerCase();
-  const brandLower = fields.brandName.toLowerCase();
-  const categoryLower = fields.categoryName.toLowerCase();
-  const sizeLower = (fields.bottleSize || '').toLowerCase();
-  const locLower = (fields.storageLocation || '').toLowerCase();
-  const originLower = (fields.originType || '').toLowerCase();
+  const nameLower = normalizeSearchValue(fields.name);
+  const brandLower = normalizeSearchValue(fields.brandName);
+  const categoryLower = normalizeSearchValue(fields.categoryName);
+  const originLower = normalizeSearchValue(fields.originType);
+  const sizeLower = normalizeSearchValue(fields.bottleSize);
+  const locLower = normalizeSearchValue(fields.storageLocation);
+  const variantLower = normalizeSearchValue(fields.variant);
+  const keywordsNormalized = normalizeSearchKeywords(fields.searchKeywords);
+  const categoryDescLower = normalizeSearchValue(fields.categoryDescription);
+
+  let combined = nameLower;
+  if (brandLower) combined = combined ? `${combined} ${brandLower}` : brandLower;
+  if (categoryLower) combined = combined ? `${combined} ${categoryLower}` : categoryLower;
+  if (originLower) combined = combined ? `${combined} ${originLower}` : originLower;
+  if (sizeLower) combined = combined ? `${combined} ${sizeLower}` : sizeLower;
+  if (locLower) combined = combined ? `${combined} ${locLower}` : locLower;
+  if (variantLower) combined = combined ? `${combined} ${variantLower}` : variantLower;
+  for (let i = 0; i < keywordsNormalized.length; i += 1) {
+    const kw = keywordsNormalized[i];
+    combined = combined ? `${combined} ${kw}` : kw;
+  }
+  if (categoryDescLower) combined = combined ? `${combined} ${categoryDescLower}` : categoryDescLower;
+
   return {
     nameLower,
     brandLower,
     categoryLower,
-    combined: `${nameLower} ${brandLower} ${categoryLower} ${originLower} ${sizeLower} ${locLower}`,
-    nameWords: nameLower.split(WORD_SPLIT_REGEX).filter(Boolean),
+    combined,
+    nameWords: nameLower ? nameLower.split(WORD_SPLIT_REGEX).filter(Boolean) : [],
   };
 }
 
@@ -253,10 +302,13 @@ export function mapProductsToSearchable(
   const categoryDescByName = new Map<string, string>();
   if (enrichment?.categories) {
     for (const cat of enrichment.categories) {
-      const desc = (cat.description || '').trim();
+      const desc = typeof cat?.description === 'string' ? cat.description.trim() : '';
       if (!desc) continue;
-      if (cat.id) categoryDescById.set(cat.id, desc);
-      if (cat.name) categoryDescByName.set(cat.name.trim().toLowerCase(), desc);
+      if (typeof cat.id === 'string' && cat.id) categoryDescById.set(cat.id, desc);
+      if (typeof cat.name === 'string') {
+        const catNameLower = cat.name.trim().toLowerCase();
+        if (catNameLower) categoryDescByName.set(catNameLower, desc);
+      }
     }
   }
 
@@ -264,9 +316,11 @@ export function mapProductsToSearchable(
   const templateByName = new Map<string, ProductTemplate>();
   if (enrichment?.productTemplates) {
     for (const tpl of enrichment.productTemplates) {
-      const cleanName = (tpl.name || '').trim().toLowerCase();
+      const cleanName = typeof tpl?.name === 'string' ? tpl.name.trim().toLowerCase() : '';
       if (!cleanName) continue;
-      const key = `${(tpl.categoryId || '').trim()}::${(tpl.brandId || '').trim()}::${cleanName}`;
+      const tplCatId = typeof tpl.categoryId === 'string' ? tpl.categoryId.trim() : '';
+      const tplBrandId = typeof tpl.brandId === 'string' ? tpl.brandId.trim() : '';
+      const key = `${tplCatId}::${tplBrandId}::${cleanName}`;
       templateByKey.set(key, tpl);
       if (!templateByName.has(cleanName)) {
         templateByName.set(cleanName, tpl);
@@ -274,35 +328,61 @@ export function mapProductsToSearchable(
     }
   }
 
+  const hasCategoryDescs = categoryDescById.size > 0 || categoryDescByName.size > 0;
+  const hasTemplates = templateByKey.size > 0 || templateByName.size > 0;
+
   return products.map((p) => {
     const baseUnit = getEffectiveBaseUnit(p);
-    const brandName = p.brandName || '';
-    const categoryName = p.categoryName || '';
-    const originType = p.originType || '';
-    const bottleSize = p.bottleSize || '';
-    const storageLocation = p.storageLocation || '';
-    const categoryDescription =
-      categoryDescById.get(p.categoryId || '') ||
-      categoryDescByName.get(categoryName.trim().toLowerCase()) ||
-      undefined;
-    const cleanName = (p.name || '').trim().toLowerCase();
-    const matchedTemplate =
-      templateByKey.get(`${(p.categoryId || '').trim()}::${(p.brandId || '').trim()}::${cleanName}`) ||
-      templateByName.get(cleanName);
+    const name = typeof p.name === 'string' ? p.name : '';
+    const brandId = typeof p.brandId === 'string' ? p.brandId : '';
+    const brandName = typeof p.brandName === 'string' ? p.brandName : '';
+    const categoryId = typeof p.categoryId === 'string' ? p.categoryId : '';
+    const categoryName = typeof p.categoryName === 'string' ? p.categoryName : '';
+    const originType = typeof p.originType === 'string' ? (p.originType as OriginType) : '';
+    const bottleSize = typeof p.bottleSize === 'string' ? p.bottleSize : '';
+    const storageLocation = typeof p.storageLocation === 'string' ? p.storageLocation : '';
+
+    let categoryDescription: string | undefined;
+    if (hasCategoryDescs) {
+      categoryDescription =
+        categoryDescById.get(categoryId) ||
+        categoryDescByName.get(categoryName.trim().toLowerCase()) ||
+        undefined;
+    }
+
+    let matchedTemplate: ProductTemplate | undefined;
+    if (hasTemplates) {
+      const cleanName = name.trim().toLowerCase();
+      if (cleanName) {
+        matchedTemplate =
+          templateByKey.get(`${categoryId.trim()}::${brandId.trim()}::${cleanName}`) ||
+          templateByName.get(cleanName);
+      }
+    }
+
+    const variant =
+      typeof matchedTemplate?.variant === 'string'
+        ? matchedTemplate.variant.trim() || undefined
+        : undefined;
+    const rawKeywords = Array.isArray(matchedTemplate?.searchKeywords)
+      ? matchedTemplate.searchKeywords
+          .filter((k): k is string => typeof k === 'string')
+          .map((k) => k.trim())
+          .filter(Boolean)
+      : undefined;
+    const searchKeywords = rawKeywords && rawKeywords.length > 0 ? rawKeywords : undefined;
 
     return {
       id: p.id,
-      name: p.name,
-      brandId: p.brandId || '',
+      name,
+      brandId,
       brandName,
-      categoryId: p.categoryId || '',
+      categoryId,
       categoryName,
       categoryDescription,
-      variant: matchedTemplate?.variant || undefined,
-      searchKeywords: Array.isArray(matchedTemplate?.searchKeywords)
-        ? matchedTemplate.searchKeywords
-        : undefined,
-      salePrice: Math.max(0, roundMoneyUp(p.salePrice)),
+      variant,
+      searchKeywords,
+      salePrice: Math.max(0, roundMoneyUp(p.salePrice ?? 0)),
       wholesalePrice: Math.max(0, roundMoneyUp(p.wholesalePrice ?? 0)),
       purchasePrice: p.purchasePrice,
       currentStock: p.currentStock,
@@ -313,16 +393,19 @@ export function mapProductsToSearchable(
       bottleSize,
       storageLocation,
       isReturnable: Boolean(p.isReturnable),
-      returnableUnitName: p.returnableUnitName || '',
+      returnableUnitName: typeof p.returnableUnitName === 'string' ? p.returnableUnitName : '',
       depositPerReturnable: Math.max(0, roundMoneyUp(p.depositPerReturnable ?? 0)),
       isActive: p.isActive !== false,
       _searchIdx: buildProductSearchIndex({
-        name: p.name,
+        name,
         brandName,
         categoryName,
         originType,
         bottleSize,
         storageLocation,
+        variant,
+        searchKeywords,
+        categoryDescription,
       }),
     };
   });
@@ -331,17 +414,40 @@ export function mapProductsToSearchable(
 export function mapStaffCatalogToSearchable(catalog: StaffCatalogItem[]): SearchableProductItem[] {
   return catalog.map((c) => {
     const baseUnit = getEffectiveBaseUnit(c);
-    const brandName = c.brandName || '';
-    const categoryName = c.categoryName || '';
-    const originType = c.originType || '';
-    const bottleSize = c.bottleSize || '';
-    const storageLocation = c.storageLocation || '';
+    const name = typeof c.name === 'string' ? c.name : '';
+    const brandName = typeof c.brandName === 'string' ? c.brandName : '';
+    const categoryName = typeof c.categoryName === 'string' ? c.categoryName : '';
+    const originType = typeof c.originType === 'string' ? (c.originType as OriginType) : '';
+    const bottleSize = typeof c.bottleSize === 'string' ? c.bottleSize : '';
+    const storageLocation = typeof c.storageLocation === 'string' ? c.storageLocation : '';
+    const ext = c as StaffCatalogItem & {
+      variant?: unknown;
+      searchKeywords?: unknown;
+      categoryDescription?: unknown;
+    };
+    const variant =
+      typeof ext.variant === 'string' ? ext.variant.trim() || undefined : undefined;
+    const categoryDescription =
+      typeof ext.categoryDescription === 'string'
+        ? ext.categoryDescription.trim() || undefined
+        : undefined;
+    const rawKeywords = Array.isArray(ext.searchKeywords)
+      ? ext.searchKeywords
+          .filter((k): k is string => typeof k === 'string')
+          .map((k) => k.trim())
+          .filter(Boolean)
+      : undefined;
+    const searchKeywords = rawKeywords && rawKeywords.length > 0 ? rawKeywords : undefined;
+
     return {
       id: c.productId,
-      name: c.name,
+      name,
       brandName,
       categoryName,
-      salePrice: Math.max(0, roundMoneyUp(c.salePrice)),
+      categoryDescription,
+      variant,
+      searchKeywords,
+      salePrice: Math.max(0, roundMoneyUp(c.salePrice ?? 0)),
       wholesalePrice: Math.max(0, roundMoneyUp(c.wholesalePrice ?? 0)),
       currentStock: c.currentStock,
       unit: baseUnit,
@@ -351,16 +457,19 @@ export function mapStaffCatalogToSearchable(catalog: StaffCatalogItem[]): Search
       bottleSize,
       storageLocation,
       isReturnable: Boolean(c.isReturnable),
-      returnableUnitName: c.returnableUnitName || '',
+      returnableUnitName: typeof c.returnableUnitName === 'string' ? c.returnableUnitName : '',
       depositPerReturnable: Math.max(0, roundMoneyUp(c.depositPerReturnable ?? 0)),
       isActive: c.isActive !== false,
       _searchIdx: buildProductSearchIndex({
-        name: c.name,
+        name,
         brandName,
         categoryName,
         originType,
         bottleSize,
         storageLocation,
+        variant,
+        searchKeywords,
+        categoryDescription,
       }),
     };
   });
@@ -773,6 +882,21 @@ export async function queryProductsFromDatabase(params: {
   return params.includeInactive ? mapped : mapped.filter((item) => item.isActive !== false);
 }
 
+function isCachedTokenSuperset(cachedTokens: string[], queryTokens: string[]): boolean {
+  for (let i = 0; i < cachedTokens.length; i += 1) {
+    const ct = cachedTokens[i];
+    let covered = false;
+    for (let j = 0; j < queryTokens.length; j += 1) {
+      if (queryTokens[j].includes(ct)) {
+        covered = true;
+        break;
+      }
+    }
+    if (!covered) return false;
+  }
+  return true;
+}
+
 export function searchProductsCatalog(
   items: SearchableProductItem[],
   rawQuery: string
@@ -787,10 +911,10 @@ export function searchProductsCatalog(
   const compiled = getCompiledCatalog(items);
   const { activeItems, activeIndices, recentQueries } = compiled;
 
-  // Reuse cached exact result or narrow scan set when extending a recent query prefix
+  // Reuse cached exact result or narrow scan set when extending a recent query prefix / token superset
   let narrowSource: number[] | null = null;
   let exactCandidateEntry: CachedProductQueryEntry | null = null;
-  let bestPrefixLen = 0;
+  let bestCandidateCount = Infinity;
   for (let q = 0; q < recentQueries.length; q += 1) {
     const cached = recentQueries[q];
     if (cached.normalizedQuery === normalizedQuery) {
@@ -810,10 +934,11 @@ export function searchProductsCatalog(
       break;
     }
     if (
-      normalizedQuery.startsWith(cached.normalizedQuery) &&
-      cached.normalizedQuery.length > bestPrefixLen
+      cached.candidateIndices.length < bestCandidateCount &&
+      (normalizedQuery.startsWith(cached.normalizedQuery) ||
+        isCachedTokenSuperset(cached.tokens, tokens))
     ) {
-      bestPrefixLen = cached.normalizedQuery.length;
+      bestCandidateCount = cached.candidateIndices.length;
       narrowSource = cached.candidateIndices;
     }
   }
@@ -823,33 +948,23 @@ export function searchProductsCatalog(
   const tokenCount = tokens.length;
   const loopLen = narrowSource ? narrowSource.length : activeItems.length;
 
-  for (let pos = 0; pos < loopLen; pos += 1) {
-    const idxPos = narrowSource ? narrowSource[pos] : pos;
-    if (exactCandidateEntry === null) {
+  if (tokenCount === 1) {
+    const token = tokens[0];
+    for (let pos = 0; pos < loopLen; pos += 1) {
+      const idxPos = narrowSource ? narrowSource[pos] : pos;
       const idx = activeIndices[idxPos];
-      const combined = idx.combined;
-
-      let allMatched = true;
-      for (let t = 0; t < tokenCount; t += 1) {
-        if (!combined.includes(tokens[t])) {
-          allMatched = false;
-          break;
-        }
+      if (exactCandidateEntry === null && !idx.combined.includes(token)) {
+        continue;
       }
-      if (!allMatched) continue;
-    }
 
-    const idx = activeIndices[idxPos];
-    const item = activeItems[idxPos];
-    const { nameLower, brandLower, categoryLower, nameWords } = idx;
-    let score = 0;
+      const item = activeItems[idxPos];
+      const { nameLower, brandLower, categoryLower, nameWords } = idx;
+      let score: number;
 
-    for (let t = 0; t < tokenCount; t += 1) {
-      const token = tokens[t];
       if (nameLower === token) {
-        score += 80;
+        score = 200;
       } else if (nameLower.startsWith(token)) {
-        score += 55;
+        score = 125;
       } else if (nameLower.includes(token)) {
         let wordStarts = false;
         for (let w = 0; w < nameWords.length; w += 1) {
@@ -858,39 +973,98 @@ export function searchProductsCatalog(
             break;
           }
         }
-        score += wordStarts ? 42 : 28;
+        score = wordStarts ? 77 : 63;
       } else if (brandLower.startsWith(token)) {
-        score += 20;
+        score = 20;
       } else if (brandLower.includes(token)) {
-        score += 14;
+        score = 14;
       } else if (categoryLower.startsWith(token)) {
-        score += 12;
+        score = 12;
       } else {
-        score += 8;
+        score = 8;
       }
+
+      if (item.currentStock > 0) score += 5;
+
+      if (exactCandidateEntry === null) {
+        matchedIndices.push(idxPos);
+      }
+      results.push({ item, score });
     }
+  } else {
+    for (let pos = 0; pos < loopLen; pos += 1) {
+      const idxPos = narrowSource ? narrowSource[pos] : pos;
+      const idx = activeIndices[idxPos];
+      if (exactCandidateEntry === null) {
+        const combined = idx.combined;
+        let allMatched = true;
+        for (let t = 0; t < tokenCount; t += 1) {
+          if (!combined.includes(tokens[t])) {
+            allMatched = false;
+            break;
+          }
+        }
+        if (!allMatched) continue;
+      }
 
-    if (nameLower === normalizedQuery) score += 120;
-    else if (nameLower.startsWith(normalizedQuery)) score += 70;
-    else if (nameLower.includes(normalizedQuery)) score += 35;
+      const item = activeItems[idxPos];
+      const { nameLower, brandLower, categoryLower, nameWords } = idx;
+      let score = 0;
 
-    // Slightly favor in-stock products at equal relevance so sellable items rank first
-    if (item.currentStock > 0) score += 5;
+      for (let t = 0; t < tokenCount; t += 1) {
+        const token = tokens[t];
+        if (nameLower === token) {
+          score += 80;
+        } else if (nameLower.startsWith(token)) {
+          score += 55;
+        } else if (nameLower.includes(token)) {
+          let wordStarts = false;
+          for (let w = 0; w < nameWords.length; w += 1) {
+            if (nameWords[w].startsWith(token)) {
+              wordStarts = true;
+              break;
+            }
+          }
+          score += wordStarts ? 42 : 28;
+        } else if (brandLower.startsWith(token)) {
+          score += 20;
+        } else if (brandLower.includes(token)) {
+          score += 14;
+        } else if (categoryLower.startsWith(token)) {
+          score += 12;
+        } else {
+          score += 8;
+        }
+      }
 
-    if (exactCandidateEntry === null) {
-      matchedIndices.push(idxPos);
+      if (nameLower === normalizedQuery) score += 120;
+      else if (nameLower.startsWith(normalizedQuery)) score += 70;
+      else if (nameLower.includes(normalizedQuery)) score += 35;
+
+      // Slightly favor in-stock products at equal relevance so sellable items rank first
+      if (item.currentStock > 0) score += 5;
+
+      if (exactCandidateEntry === null) {
+        matchedIndices.push(idxPos);
+      }
+      results.push({ item, score });
     }
-    results.push({ item, score });
   }
 
-  results.sort((a, b) => {
-    if (b.score !== a.score) return b.score - a.score;
-    if ((b.item.currentStock > 0) !== (a.item.currentStock > 0)) {
-      return b.item.currentStock > 0 ? 1 : -1;
-    }
-    if (a.item.name === b.item.name) return 0;
-    return PRODUCT_NAME_COLLATOR.compare(a.item.name, b.item.name);
-  });
+  if (results.length > 1) {
+    results.sort((a, b) => {
+      if (b.score !== a.score) return b.score - a.score;
+      const aInStock = a.item.currentStock > 0;
+      const bInStock = b.item.currentStock > 0;
+      if (bInStock !== aInStock) {
+        return bInStock ? 1 : -1;
+      }
+      const aName = typeof a.item.name === 'string' ? a.item.name : '';
+      const bName = typeof b.item.name === 'string' ? b.item.name : '';
+      if (aName === bName) return 0;
+      return PRODUCT_NAME_COLLATOR.compare(aName, bName);
+    });
+  }
 
   if (exactCandidateEntry !== null) {
     exactCandidateEntry.results = results;
@@ -900,6 +1074,7 @@ export function searchProductsCatalog(
     }
     recentQueries.push({
       normalizedQuery,
+      tokens,
       candidateIndices: matchedIndices,
       results,
     });

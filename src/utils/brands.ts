@@ -527,10 +527,6 @@ export function isBrandActive(brand: Brand): boolean {
   return brand.isActive !== false;
 }
 
-export function sortBrandsForDisplay<T extends { name: string; isActive?: boolean }>(brands: T[]): T[] {
-  return [...brands].sort((a, b) => a.name.localeCompare(b.name));
-}
-
 export function formatBrandCategoryNames(
   brand: Brand,
   categoryMap: Map<string, string>,

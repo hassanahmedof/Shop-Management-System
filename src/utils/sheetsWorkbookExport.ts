@@ -14,11 +14,14 @@ import type {
   Category,
   ExpenseCategory,
   InventoryBatch,
+  OwnerWithdrawal,
   Product,
   ProductTemplate,
+  PurchaseReturn,
   ShopSettings,
   StorefrontMeta,
   Supplier,
+  SupplierCredit,
   WebsiteOrder,
 } from '../types/shop';
 import { getKarachiDateIso } from './formatters';
@@ -39,6 +42,9 @@ export interface ManualBackupSnapshotInput {
   products: Product[];
   expenseCategories: ExpenseCategory[];
   inventoryBatches?: InventoryBatch[];
+  purchaseReturns?: PurchaseReturn[];
+  supplierCredits?: SupplierCredit[];
+  ownerWithdrawals?: OwnerWithdrawal[];
   websiteOrders?: WebsiteOrder[];
   baseLedger: Partial<FullLedgerSnapshotCollections>;
 }
@@ -68,6 +74,9 @@ export async function buildPaginatedManualBackupPayload(
       products: input.products,
       expenseCategories: input.expenseCategories,
       inventoryBatches: input.inventoryBatches,
+      purchaseReturns: input.purchaseReturns,
+      supplierCredits: input.supplierCredits,
+      ownerWithdrawals: input.ownerWithdrawals,
       websiteOrders: input.websiteOrders,
       baseLedger: input.baseLedger,
     },
@@ -89,6 +98,9 @@ export async function buildPaginatedManualBackupPayload(
     inventoryBatches: snapshot.inventoryBatches.length,
     purchases: snapshot.purchases.length,
     purchaseItems: snapshot.purchaseItems.length,
+    purchaseReturns: snapshot.purchaseReturns.length,
+    supplierCredits: snapshot.supplierCredits.length,
+    ownerWithdrawals: snapshot.ownerWithdrawals.length,
     sales: snapshot.sales.length,
     saleItems: snapshot.saleItems.length,
     expenses: snapshot.expenses.length,
@@ -118,6 +130,9 @@ export async function buildPaginatedManualBackupPayload(
     saleItems: snapshot.saleItems,
     purchases: snapshot.purchases,
     purchaseItems: snapshot.purchaseItems,
+    purchaseReturns: snapshot.purchaseReturns,
+    supplierCredits: snapshot.supplierCredits,
+    ownerWithdrawals: snapshot.ownerWithdrawals,
     expenseCategories: snapshot.expenseCategories,
     expenses: snapshot.expenses,
     stockMovements: snapshot.stockMovements,
@@ -132,7 +147,9 @@ export async function buildPaginatedManualBackupPayload(
     snapshot.sales.length +
     snapshot.purchases.length +
     snapshot.expenses.length +
-    snapshot.stockAdjustments.length;
+    snapshot.stockAdjustments.length +
+    snapshot.purchaseReturns.length +
+    snapshot.ownerWithdrawals.length;
 
   return {
     payload,

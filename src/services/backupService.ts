@@ -12,10 +12,12 @@ import type {
   Expense,
   ExpenseCategory,
   InventoryBatch,
+  OwnerWithdrawal,
   Product,
   ProductTemplate,
   Purchase,
   PurchaseItem,
+  PurchaseReturn,
   Sale,
   SaleItem,
   ShopSettings,
@@ -23,6 +25,7 @@ import type {
   StockMovement,
   StorefrontMeta,
   Supplier,
+  SupplierCredit,
   WebsiteOrder,
   WebsiteOrderItem,
 } from '../types/shop';
@@ -72,6 +75,9 @@ export interface BackupSnapshotInput {
   products?: Product[];
   expenseCategories?: ExpenseCategory[];
   inventoryBatches?: InventoryBatch[];
+  purchaseReturns?: PurchaseReturn[];
+  supplierCredits?: SupplierCredit[];
+  ownerWithdrawals?: OwnerWithdrawal[];
   websiteOrders?: WebsiteOrder[];
   baseLedger?: {
     sales?: Sale[];
@@ -98,6 +104,9 @@ export interface CompleteShopBackupData {
   saleItems: SaleItem[];
   purchases: Purchase[];
   purchaseItems: PurchaseItem[];
+  purchaseReturns: PurchaseReturn[];
+  supplierCredits: SupplierCredit[];
+  ownerWithdrawals: OwnerWithdrawal[];
   expenses: Expense[];
   stockMovements: StockMovement[];
   stockAdjustments: StockAdjustment[];
@@ -245,6 +254,9 @@ export async function fetchCompleteShopBackupSnapshot(
     { key: 'inventoryBatches', fallback: input.inventoryBatches || [] },
     { key: 'purchases', fallback: input.baseLedger?.purchases || [] },
     { key: 'purchaseItems', fallback: input.baseLedger?.purchaseItems || [] },
+    { key: 'purchaseReturns', fallback: input.purchaseReturns || [] },
+    { key: 'supplierCredits', fallback: input.supplierCredits || [] },
+    { key: 'ownerWithdrawals', fallback: input.ownerWithdrawals || [] },
     { key: 'sales', fallback: input.baseLedger?.sales || [] },
     { key: 'saleItems', fallback: input.baseLedger?.saleItems || [] },
     { key: 'expenses', fallback: input.baseLedger?.expenses || [] },
@@ -371,6 +383,9 @@ export async function fetchCompleteShopBackupSnapshot(
     inventoryBatches: sanitizeBackupValue(loadedMap.inventoryBatches as InventoryBatch[]),
     purchases: sanitizeBackupValue(loadedMap.purchases as Purchase[]),
     purchaseItems: sanitizeBackupValue(loadedMap.purchaseItems as PurchaseItem[]),
+    purchaseReturns: sanitizeBackupValue(loadedMap.purchaseReturns as PurchaseReturn[]),
+    supplierCredits: sanitizeBackupValue(loadedMap.supplierCredits as SupplierCredit[]),
+    ownerWithdrawals: sanitizeBackupValue(loadedMap.ownerWithdrawals as OwnerWithdrawal[]),
     sales: sanitizeBackupValue(loadedMap.sales as Sale[]),
     saleItems: sanitizeBackupValue(loadedMap.saleItems as SaleItem[]),
     expenses: sanitizeBackupValue(loadedMap.expenses as Expense[]),

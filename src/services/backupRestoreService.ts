@@ -34,14 +34,23 @@ const VALID_MOVEMENT_TYPES = new Set([
   'sale_cancel',
   'purchase',
   'purchase_cancel',
+  'purchase_return',
   'adjustment_add',
   'adjustment_reduce',
   'adjustment_damaged',
   'adjustment_expired',
   'adjustment_missing',
+  'owner_withdrawal',
   'initial_stock',
 ]);
 const VALID_ADJUSTMENT_TYPES = new Set(['add', 'reduce', 'damaged', 'expired', 'missing']);
+const VALID_RETURN_REFUND_METHODS = new Set([
+  'payable_reduction',
+  'cash_refund',
+  'supplier_credit',
+  'mixed',
+]);
+const VALID_SUPPLIER_CREDIT_STATUSES = new Set(['available', 'partial', 'exhausted']);
 const VALID_WEBSITE_ORDER_STATUSES = new Set([
   'Pending Confirmation',
   'Confirmed',
@@ -82,7 +91,12 @@ const REQUIRED_V2_ARRAY_COLLECTIONS = [
   'inventoryBatches',
 ] as const;
 
-const OPTIONAL_V2_ARRAY_COLLECTIONS = ['websiteOrders'] as const;
+const OPTIONAL_V2_ARRAY_COLLECTIONS = [
+  'purchaseReturns',
+  'supplierCredits',
+  'ownerWithdrawals',
+  'websiteOrders',
+] as const;
 
 const ALL_RECOVERABLE_ARRAY_COLLECTIONS = [
   'categories',
@@ -94,6 +108,9 @@ const ALL_RECOVERABLE_ARRAY_COLLECTIONS = [
   'purchases',
   'purchaseItems',
   'inventoryBatches',
+  'purchaseReturns',
+  'supplierCredits',
+  'ownerWithdrawals',
   'sales',
   'saleItems',
   'expenses',
@@ -167,6 +184,12 @@ export interface PreparedWriteOperation {
   data: Record<string, unknown>;
   childItems?: Array<{ id: string; data: Record<string, unknown> }>;
   finalizeExhaustedBatch?: boolean;
+  finalizeSupplierCredit?: {
+    remainingAmount: number;
+    usedAmount: number;
+    status: 'partial' | 'exhausted';
+    appliedPurchaseIds: string[];
+  };
 }
 
 export type SingletonPlanStatus = 'exists_preserve' | 'missing_create' | 'not_in_backup';
@@ -249,6 +272,9 @@ const COLLECTION_LABELS: Record<string, string> = {
   purchases: 'Purchases',
   purchaseItems: 'Purchase Items',
   inventoryBatches: 'FIFO Inventory Batches',
+  purchaseReturns: 'Purchase Returns',
+  supplierCredits: 'Supplier Credits',
+  ownerWithdrawals: 'Owner Personal Withdrawals',
   sales: 'Sales',
   saleItems: 'Sale Line Items',
   expenses: 'Expenses',
@@ -533,6 +559,26 @@ function sanitizeAndValidateSupplier(
   if (raw.email !== undefined) {
     out.email = assertBoundedString(raw.email, 'email', 0, 200, ctx);
   }
+  if (raw.creditBalance !== undefined) {
+    if (!isWholeMoney(raw.creditBalance)) throw new Error(`${ctx}: "creditBalance" must be a non-negative whole integer.`);
+    out.creditBalance = raw.creditBalance;
+  }
+  if (raw.totalReturned !== undefined) {
+    if (!isWholeMoney(raw.totalReturned)) throw new Error(`${ctx}: "totalReturned" must be a non-negative whole integer.`);
+    out.totalReturned = raw.totalReturned;
+  }
+  if (raw.totalRefundedCash !== undefined) {
+    if (!isWholeMoney(raw.totalRefundedCash)) throw new Error(`${ctx}: "totalRefundedCash" must be a non-negative whole integer.`);
+    out.totalRefundedCash = raw.totalRefundedCash;
+  }
+  if (raw.totalCreditIssued !== undefined) {
+    if (!isWholeMoney(raw.totalCreditIssued)) throw new Error(`${ctx}: "totalCreditIssued" must be a non-negative whole integer.`);
+    out.totalCreditIssued = raw.totalCreditIssued;
+  }
+  if (raw.totalCreditApplied !== undefined) {
+    if (!isWholeMoney(raw.totalCreditApplied)) throw new Error(`${ctx}: "totalCreditApplied" must be a non-negative whole integer.`);
+    out.totalCreditApplied = raw.totalCreditApplied;
+  }
   return out;
 }
 
@@ -692,23 +738,50 @@ function sanitizeAndValidatePurchase(
   if (raw.status === 'cancelled') {
     return { status: 'cancelled' };
   }
+  const out: Record<string, unknown> = {
+    ownerUid: shopId,
+    purchaseNumber: assertBoundedString(raw.purchaseNumber, 'purchaseNumber', 1, 40, ctx),
+    purchaseDate: raw.purchaseDate,
+    supplierId: raw.supplierId,
+    supplierName: assertBoundedString(raw.supplierName, 'supplierName', 1, 150, ctx),
+    totalAmount: raw.totalAmount,
+    amountPaid: raw.amountPaid,
+    balanceDue: raw.balanceDue,
+    paymentMethod: raw.paymentMethod,
+    totalQuantity: raw.totalQuantity,
+    itemCount: raw.itemCount,
+    notes: assertBoundedString(raw.notes ?? '', 'notes', 0, 500, ctx),
+    status: 'completed',
+  };
+  if (raw.creditApplied !== undefined) {
+    if (!isWholeMoney(raw.creditApplied)) throw new Error(`${ctx}: "creditApplied" must be a non-negative whole integer.`);
+    out.creditApplied = raw.creditApplied;
+  }
+  if (raw.appliedCreditIds !== undefined) {
+    if (
+      !Array.isArray(raw.appliedCreditIds) ||
+      raw.appliedCreditIds.length > 50 ||
+      raw.appliedCreditIds.some((id) => typeof id !== 'string')
+    ) {
+      throw new Error(`${ctx}: "appliedCreditIds" must be an array of at most 50 credit IDs.`);
+    }
+    out.appliedCreditIds = raw.appliedCreditIds;
+  }
+  if (raw.returnedAmount !== undefined) {
+    if (!isWholeMoney(raw.returnedAmount)) throw new Error(`${ctx}: "returnedAmount" must be a non-negative whole integer.`);
+    out.returnedAmount = raw.returnedAmount;
+  }
+  if (raw.cashRefunded !== undefined) {
+    if (!isWholeMoney(raw.cashRefunded)) throw new Error(`${ctx}: "cashRefunded" must be a non-negative whole integer.`);
+    out.cashRefunded = raw.cashRefunded;
+  }
+  if (raw.creditIssued !== undefined) {
+    if (!isWholeMoney(raw.creditIssued)) throw new Error(`${ctx}: "creditIssued" must be a non-negative whole integer.`);
+    out.creditIssued = raw.creditIssued;
+  }
   return {
     status: 'completed',
-    data: {
-      ownerUid: shopId,
-      purchaseNumber: assertBoundedString(raw.purchaseNumber, 'purchaseNumber', 1, 40, ctx),
-      purchaseDate: raw.purchaseDate,
-      supplierId: raw.supplierId,
-      supplierName: assertBoundedString(raw.supplierName, 'supplierName', 1, 150, ctx),
-      totalAmount: raw.totalAmount,
-      amountPaid: raw.amountPaid,
-      balanceDue: raw.balanceDue,
-      paymentMethod: raw.paymentMethod,
-      totalQuantity: raw.totalQuantity,
-      itemCount: raw.itemCount,
-      notes: assertBoundedString(raw.notes ?? '', 'notes', 0, 500, ctx),
-      status: 'completed',
-    },
+    data: out,
   };
 }
 
@@ -768,6 +841,14 @@ function sanitizeAndValidatePurchaseItem(
       throw new Error(`${ctx}: "expiryDate" must be empty or YYYY-MM-DD.`);
     }
     out.expiryDate = raw.expiryDate;
+  }
+  if (raw.returnedBaseQty !== undefined) {
+    if (!isFiniteNonNeg(raw.returnedBaseQty)) throw new Error(`${ctx}: "returnedBaseQty" must be non-negative.`);
+    out.returnedBaseQty = raw.returnedBaseQty;
+  }
+  if (raw.returnedAmount !== undefined) {
+    if (!isWholeMoney(raw.returnedAmount)) throw new Error(`${ctx}: "returnedAmount" must be a non-negative whole integer.`);
+    out.returnedAmount = raw.returnedAmount;
   }
   return { status: 'completed', data: out };
 }
@@ -1078,6 +1159,14 @@ function sanitizeAndValidateStockMovement(
     if (!isFinitePos(raw.baseQuantity)) throw new Error(`${ctx}: "baseQuantity" must be > 0.`);
     out.baseQuantity = raw.baseQuantity;
   }
+  if (raw.unitCost !== undefined) {
+    if (!isFiniteNonNeg(raw.unitCost)) throw new Error(`${ctx}: "unitCost" must be non-negative.`);
+    out.unitCost = raw.unitCost;
+  }
+  if (raw.totalCost !== undefined) {
+    if (!isFiniteNonNeg(raw.totalCost)) throw new Error(`${ctx}: "totalCost" must be non-negative.`);
+    out.totalCost = raw.totalCost;
+  }
   return out;
 }
 
@@ -1130,7 +1219,263 @@ function sanitizeAndValidateStockAdjustment(
     if (!isFinitePos(raw.baseQuantity)) throw new Error(`${ctx}: "baseQuantity" must be > 0.`);
     out.baseQuantity = raw.baseQuantity;
   }
+  if (raw.unitCost !== undefined) {
+    if (!isFiniteNonNeg(raw.unitCost)) throw new Error(`${ctx}: "unitCost" must be non-negative.`);
+    out.unitCost = raw.unitCost;
+  }
+  if (raw.totalCost !== undefined) {
+    if (!isFiniteNonNeg(raw.totalCost)) throw new Error(`${ctx}: "totalCost" must be non-negative.`);
+    out.totalCost = raw.totalCost;
+  }
+  if (raw.batchAllocations !== undefined) {
+    if (!Array.isArray(raw.batchAllocations) || raw.batchAllocations.length > 50) {
+      throw new Error(`${ctx}: "batchAllocations" must be an array of at most 50 entries.`);
+    }
+    out.batchAllocations = (raw.batchAllocations as Array<Record<string, unknown>>).map((a, i) => {
+      if (
+        !isPlainObject(a) ||
+        !isValidId(a.batchId) ||
+        !isFinitePos(a.consumedBaseQty) ||
+        !isFiniteNonNeg(a.unitCostInBase)
+      ) {
+        throw new Error(`${ctx}: invalid "batchAllocations[${i}]" entry.`);
+      }
+      return {
+        batchId: a.batchId,
+        consumedBaseQty: a.consumedBaseQty,
+        unitCostInBase: a.unitCostInBase,
+      };
+    });
+  }
   return out;
+}
+
+function sanitizeAndValidatePurchaseReturn(
+  raw: Record<string, unknown>,
+  shopId: string,
+  ctx: string
+): {
+  data: Record<string, unknown>;
+  referencedProductIds: string[];
+  referencedBatchIds: string[];
+} {
+  assertRecordShopOwnership(raw, shopId, ctx);
+  if (!isValidDateStr(raw.returnDate)) {
+    throw new Error(`${ctx}: "returnDate" must be YYYY-MM-DD.`);
+  }
+  if (!isValidId(raw.purchaseId) || !isValidId(raw.supplierId)) {
+    throw new Error(`${ctx}: invalid "purchaseId" or "supplierId".`);
+  }
+  if (typeof raw.refundMethod !== 'string' || !VALID_RETURN_REFUND_METHODS.has(raw.refundMethod)) {
+    throw new Error(`${ctx}: invalid "refundMethod".`);
+  }
+  if (typeof raw.paymentMethod !== 'string' || !VALID_PAYMENT_METHODS.has(raw.paymentMethod)) {
+    throw new Error(`${ctx}: "paymentMethod" must be "Cash" or "Online".`);
+  }
+  if (
+    !isWholeMoney(raw.totalReturnAmount) ||
+    raw.totalReturnAmount <= 0 ||
+    !isWholeMoney(raw.payableReductionAmount) ||
+    !isWholeMoney(raw.cashRefundAmount) ||
+    !isWholeMoney(raw.supplierCreditAmount) ||
+    raw.payableReductionAmount + raw.cashRefundAmount + raw.supplierCreditAmount !== raw.totalReturnAmount
+  ) {
+    throw new Error(`${ctx}: invalid purchase return refund breakdown amounts.`);
+  }
+  if (!isFinitePos(raw.totalBaseQuantity) || typeof raw.itemCount !== 'number' || raw.itemCount < 1) {
+    throw new Error(`${ctx}: invalid "totalBaseQuantity" or "itemCount".`);
+  }
+  if (!Array.isArray(raw.items) || raw.items.length < 1 || raw.items.length > 100) {
+    throw new Error(`${ctx}: "items" must be an array of 1 to 100 entries.`);
+  }
+  const referencedProductIds: string[] = [];
+  const referencedBatchIds: string[] = [];
+  const cleanItems = raw.items.map((item, idx) => {
+    if (!isPlainObject(item) || !isValidId(item.productId)) {
+      throw new Error(`${ctx}.items[${idx}]: invalid item.`);
+    }
+    referencedProductIds.push(item.productId);
+    if (typeof item.batchId === 'string' && item.batchId) {
+      referencedBatchIds.push(item.batchId);
+    }
+    return { ...item };
+  });
+
+  const out: Record<string, unknown> = {
+    ownerUid: shopId,
+    returnNumber: assertBoundedString(raw.returnNumber, 'returnNumber', 1, 40, ctx),
+    returnDate: raw.returnDate,
+    purchaseId: raw.purchaseId,
+    purchaseNumber: assertBoundedString(raw.purchaseNumber, 'purchaseNumber', 1, 40, ctx),
+    supplierId: raw.supplierId,
+    supplierName: assertBoundedString(raw.supplierName, 'supplierName', 1, 150, ctx),
+    refundMethod: raw.refundMethod,
+    paymentMethod: raw.paymentMethod,
+    totalReturnAmount: raw.totalReturnAmount,
+    payableReductionAmount: raw.payableReductionAmount,
+    cashRefundAmount: raw.cashRefundAmount,
+    supplierCreditAmount: raw.supplierCreditAmount,
+    totalBaseQuantity: raw.totalBaseQuantity,
+    itemCount: raw.itemCount,
+    items: cleanItems,
+    notes: assertBoundedString(raw.notes ?? '', 'notes', 0, 500, ctx),
+    status: 'completed',
+  };
+  if (raw.supplierCreditId !== undefined && raw.supplierCreditId !== '') {
+    if (!isValidId(raw.supplierCreditId)) {
+      throw new Error(`${ctx}: invalid "supplierCreditId".`);
+    }
+    out.supplierCreditId = raw.supplierCreditId;
+  }
+  return { data: out, referencedProductIds, referencedBatchIds };
+}
+
+function sanitizeAndValidateSupplierCredit(
+  raw: Record<string, unknown>,
+  shopId: string,
+  ctx: string
+): {
+  status: 'available' | 'partial' | 'exhausted';
+  data: Record<string, unknown>;
+  finalState?: {
+    remainingAmount: number;
+    usedAmount: number;
+    status: 'partial' | 'exhausted';
+    appliedPurchaseIds: string[];
+  };
+} {
+  assertRecordShopOwnership(raw, shopId, ctx);
+  if (!isValidDateStr(raw.creditDate)) {
+    throw new Error(`${ctx}: "creditDate" must be YYYY-MM-DD.`);
+  }
+  if (!isValidId(raw.supplierId) || !isValidId(raw.sourceReturnId) || !isValidId(raw.sourcePurchaseId)) {
+    throw new Error(`${ctx}: invalid "supplierId", "sourceReturnId", or "sourcePurchaseId".`);
+  }
+  if (typeof raw.status !== 'string' || !VALID_SUPPLIER_CREDIT_STATUSES.has(raw.status)) {
+    throw new Error(`${ctx}: invalid supplier credit status.`);
+  }
+  if (
+    !isWholeMoney(raw.originalAmount) ||
+    raw.originalAmount <= 0 ||
+    !isWholeMoney(raw.remainingAmount) ||
+    !isWholeMoney(raw.usedAmount) ||
+    raw.remainingAmount + raw.usedAmount !== raw.originalAmount
+  ) {
+    throw new Error(`${ctx}: invalid supplier credit amounts.`);
+  }
+  const appliedPurchaseIds = Array.isArray(raw.appliedPurchaseIds)
+    ? raw.appliedPurchaseIds.map((id) => {
+        if (typeof id !== 'string') throw new Error(`${ctx}: invalid "appliedPurchaseIds" entry.`);
+        return id;
+      })
+    : [];
+
+  const status = raw.status as 'available' | 'partial' | 'exhausted';
+  const baseData: Record<string, unknown> = {
+    ownerUid: shopId,
+    creditNumber: assertBoundedString(raw.creditNumber, 'creditNumber', 1, 40, ctx),
+    creditDate: raw.creditDate,
+    supplierId: raw.supplierId,
+    supplierName: assertBoundedString(raw.supplierName, 'supplierName', 1, 150, ctx),
+    sourceReturnId: raw.sourceReturnId,
+    sourceReturnNumber: assertBoundedString(raw.sourceReturnNumber, 'sourceReturnNumber', 1, 40, ctx),
+    sourcePurchaseId: raw.sourcePurchaseId,
+    sourcePurchaseNumber: assertBoundedString(raw.sourcePurchaseNumber, 'sourcePurchaseNumber', 1, 40, ctx),
+    originalAmount: raw.originalAmount,
+    remainingAmount: raw.originalAmount,
+    usedAmount: 0,
+    status: 'available',
+    appliedPurchaseIds: [],
+    notes: assertBoundedString(raw.notes ?? '', 'notes', 0, 500, ctx),
+  };
+
+  if (status === 'partial' || status === 'exhausted') {
+    return {
+      status,
+      data: baseData,
+      finalState: {
+        remainingAmount: raw.remainingAmount,
+        usedAmount: raw.usedAmount,
+        status,
+        appliedPurchaseIds,
+      },
+    };
+  }
+  return { status, data: baseData };
+}
+
+function sanitizeAndValidateOwnerWithdrawal(
+  raw: Record<string, unknown>,
+  shopId: string,
+  ctx: string
+): {
+  data: Record<string, unknown>;
+  allocationBatchIds: string[];
+} {
+  assertRecordShopOwnership(raw, shopId, ctx);
+  if (!isValidId(raw.productId)) {
+    throw new Error(`${ctx}: invalid "productId".`);
+  }
+  if (!isValidDateStr(raw.withdrawalDate)) {
+    throw new Error(`${ctx}: "withdrawalDate" must be YYYY-MM-DD.`);
+  }
+  if (
+    !isFinitePos(raw.quantity) ||
+    !isFinitePos(raw.unitQuantity) ||
+    !isFinitePos(raw.conversionFactor) ||
+    !isFinitePos(raw.baseQuantity) ||
+    !isFiniteNonNeg(raw.unitCost) ||
+    !isFiniteNonNeg(raw.totalCost) ||
+    !isFiniteNonNeg(raw.previousStock) ||
+    !isFiniteNonNeg(raw.newStock) ||
+    raw.newStock > raw.previousStock
+  ) {
+    throw new Error(`${ctx}: invalid owner withdrawal quantities or cost.`);
+  }
+  if (!Array.isArray(raw.batchAllocations) || raw.batchAllocations.length > 50) {
+    throw new Error(`${ctx}: "batchAllocations" must be an array of at most 50 entries.`);
+  }
+  const allocationBatchIds: string[] = [];
+  const batchAllocations = raw.batchAllocations.map((a, i) => {
+    if (
+      !isPlainObject(a) ||
+      !isValidId(a.batchId) ||
+      !isFinitePos(a.consumedBaseQty) ||
+      !isFiniteNonNeg(a.unitCostInBase)
+    ) {
+      throw new Error(`${ctx}: invalid "batchAllocations[${i}]" entry.`);
+    }
+    allocationBatchIds.push(a.batchId);
+    return {
+      batchId: a.batchId,
+      consumedBaseQty: a.consumedBaseQty,
+      unitCostInBase: a.unitCostInBase,
+    };
+  });
+
+  return {
+    data: {
+      ownerUid: shopId,
+      withdrawalNumber: assertBoundedString(raw.withdrawalNumber, 'withdrawalNumber', 1, 40, ctx),
+      withdrawalDate: raw.withdrawalDate,
+      productId: raw.productId,
+      productName: assertBoundedString(raw.productName, 'productName', 1, 180, ctx),
+      quantity: raw.quantity,
+      unitName: assertBoundedString(raw.unitName, 'unitName', 1, 40, ctx),
+      unitQuantity: raw.unitQuantity,
+      conversionFactor: raw.conversionFactor,
+      baseQuantity: raw.baseQuantity,
+      unitCost: raw.unitCost,
+      totalCost: raw.totalCost,
+      batchAllocations,
+      withdrawnBy: assertBoundedString(raw.withdrawnBy ?? '', 'withdrawnBy', 0, 120, ctx),
+      reason: assertBoundedString(raw.reason, 'reason', 1, 200, ctx),
+      notes: assertBoundedString(raw.notes ?? '', 'notes', 0, 500, ctx),
+      previousStock: raw.previousStock,
+      newStock: raw.newStock,
+    },
+    allocationBatchIds,
+  };
 }
 
 function sanitizeAndValidateWebsiteOrder(
@@ -1425,7 +1770,14 @@ export async function prepareBackupRestorePlan(
     }
   }
   if (schemaVersion === 1) {
-    for (const col of ['productTemplates', 'inventoryBatches', 'websiteOrders'] as const) {
+    for (const col of [
+      'productTemplates',
+      'inventoryBatches',
+      'purchaseReturns',
+      'supplierCredits',
+      'ownerWithdrawals',
+      'websiteOrders',
+    ] as const) {
       if (parsedUnknown[col] !== undefined && !Array.isArray(parsedUnknown[col])) {
         throw new Error(`Invalid collection "${col}": expected an array.`);
       }
@@ -1446,6 +1798,9 @@ export async function prepareBackupRestorePlan(
     purchases: [],
     purchaseItems: [],
     inventoryBatches: [],
+    purchaseReturns: [],
+    supplierCredits: [],
+    ownerWithdrawals: [],
     sales: [],
     saleItems: [],
     expenses: [],
@@ -1757,6 +2112,57 @@ export async function prepareBackupRestorePlan(
     }
   }
 
+  // Purchase Returns (immutable)
+  const referencedBatchIdsInReturnsAndWithdrawals = new Set<string>();
+  const referencedProductIdsInReturns = new Set<string>();
+  if (rawCollections.purchaseReturns.length > 0) {
+    const retSummary = getOrCreateSummary('purchaseReturns', rawCollections.purchaseReturns.length);
+    for (const item of rawCollections.purchaseReturns) {
+      const id = item.id as string;
+      const res = sanitizeAndValidatePurchaseReturn(item, shopId, `purchaseReturns/${id}`);
+      res.referencedProductIds.forEach((pId) => referencedProductIdsInReturns.add(pId));
+      res.referencedBatchIds.forEach((bId) => referencedBatchIdsInReturnsAndWithdrawals.add(bId));
+      retSummary.toRestore += 1;
+      operations.push({ collection: 'purchaseReturns', id, data: res.data });
+    }
+  }
+
+  // Supplier Credits (available created directly; partial/exhausted created available then updated monotonically)
+  if (rawCollections.supplierCredits.length > 0) {
+    const scSummary = getOrCreateSummary('supplierCredits', rawCollections.supplierCredits.length);
+    for (const item of rawCollections.supplierCredits) {
+      const id = item.id as string;
+      const res = sanitizeAndValidateSupplierCredit(item, shopId, `supplierCredits/${id}`);
+      scSummary.toRestore += 1;
+      if (res.finalState) {
+        addReason(
+          scSummary,
+          'Used/partial supplier credits are created available and then updated monotonically to preserve remainingAmount.'
+        );
+        operations.push({
+          collection: 'supplierCredits',
+          id,
+          data: res.data,
+          finalizeSupplierCredit: res.finalState,
+        });
+      } else {
+        operations.push({ collection: 'supplierCredits', id, data: res.data });
+      }
+    }
+  }
+
+  // Owner Withdrawals (immutable)
+  if (rawCollections.ownerWithdrawals.length > 0) {
+    const owSummary = getOrCreateSummary('ownerWithdrawals', rawCollections.ownerWithdrawals.length);
+    for (const item of rawCollections.ownerWithdrawals) {
+      const id = item.id as string;
+      const res = sanitizeAndValidateOwnerWithdrawal(item, shopId, `ownerWithdrawals/${id}`);
+      res.allocationBatchIds.forEach((bId) => referencedBatchIdsInReturnsAndWithdrawals.add(bId));
+      owSummary.toRestore += 1;
+      operations.push({ collection: 'ownerWithdrawals', id, data: res.data });
+    }
+  }
+
   // Website Orders (Pending Confirmation only per firestore.rules)
   if (rawCollections.websiteOrders.length > 0) {
     const woSummary = getOrCreateSummary('websiteOrders', rawCollections.websiteOrders.length);
@@ -1834,6 +2240,23 @@ export async function prepareBackupRestorePlan(
     } else if (op.collection === 'stockMovements' || op.collection === 'stockAdjustments') {
       const prodId = String(op.data.productId || '');
       if (prodId && !productIdSet.has(prodId)) missingProductRefs.add(prodId);
+    } else if (op.collection === 'purchaseReturns') {
+      const purId = String(op.data.purchaseId || '');
+      const supId = String(op.data.supplierId || '');
+      if (purId && !activePurchaseIds.has(purId) && !purchaseIdSet.has(purId)) {
+        missingPurchaseRefs.add(purId);
+      }
+      if (supId && !supplierIdSet.has(supId)) missingSupplierRefs.add(supId);
+    } else if (op.collection === 'supplierCredits') {
+      const purId = String(op.data.sourcePurchaseId || '');
+      const supId = String(op.data.supplierId || '');
+      if (purId && !activePurchaseIds.has(purId) && !purchaseIdSet.has(purId)) {
+        missingPurchaseRefs.add(purId);
+      }
+      if (supId && !supplierIdSet.has(supId)) missingSupplierRefs.add(supId);
+    } else if (op.collection === 'ownerWithdrawals') {
+      const prodId = String(op.data.productId || '');
+      if (prodId && !productIdSet.has(prodId)) missingProductRefs.add(prodId);
     } else if (op.collection === 'websiteOrders' && op.childItems) {
       for (const child of op.childItems) {
         const prodId = String(child.data.productId || '');
@@ -1842,7 +2265,16 @@ export async function prepareBackupRestorePlan(
     }
   }
 
+  for (const prodId of referencedProductIdsInReturns) {
+    if (!productIdSet.has(prodId)) missingProductRefs.add(prodId);
+  }
+
   for (const bId of referencedBatchIdsInSales) {
+    if (!restorableBatchIds.has(bId)) {
+      missingBatchRefs.add(bId);
+    }
+  }
+  for (const bId of referencedBatchIdsInReturnsAndWithdrawals) {
     if (!restorableBatchIds.has(bId)) {
       missingBatchRefs.add(bId);
     }
@@ -2006,7 +2438,12 @@ function buildWriteChunks(operations: PreparedWriteOperation[]): {
           if (op.collection === 'settings' || op.collection === 'storefrontMeta') {
             // Handled atomically via create-only runTransaction; never batch.set unconditionally
             continue;
-          } else if (op.collection === 'stockMovements' || op.collection === 'stockAdjustments') {
+          } else if (
+            op.collection === 'stockMovements' ||
+            op.collection === 'stockAdjustments' ||
+            op.collection === 'purchaseReturns' ||
+            op.collection === 'ownerWithdrawals'
+          ) {
             batch.set(doc(db, 'shops', shopId, op.collection, op.id), {
               ...op.data,
               createdAt: serverTimestamp(),
@@ -2070,6 +2507,31 @@ function buildWriteChunks(operations: PreparedWriteOperation[]): {
           batch.update(doc(db, 'shops', shopId, 'inventoryBatches', op.id), {
             remainingBaseQty: 0,
             status: 'exhausted',
+            updatedAt: serverTimestamp(),
+          });
+        }
+      },
+    });
+  }
+
+  // Finalize partial/exhausted supplier credits monotonically
+  const finalizeCreditOps = operations.filter(
+    (o) => o.collection === 'supplierCredits' && o.finalizeSupplierCredit
+  );
+  for (let i = 0; i < finalizeCreditOps.length; i += RESTORE_BATCH_LIMIT) {
+    const slice = finalizeCreditOps.slice(i, i + RESTORE_BATCH_LIMIT);
+    exhaustBatchChunks.push({
+      collection: 'supplierCredits (used/exhausted status)',
+      docIds: slice.map((o) => o.id),
+      opCount: slice.length,
+      apply: (batch, shopId) => {
+        for (const op of slice) {
+          if (!op.finalizeSupplierCredit) continue;
+          batch.update(doc(db, 'shops', shopId, 'supplierCredits', op.id), {
+            remainingAmount: op.finalizeSupplierCredit.remainingAmount,
+            usedAmount: op.finalizeSupplierCredit.usedAmount,
+            status: op.finalizeSupplierCredit.status,
+            appliedPurchaseIds: op.finalizeSupplierCredit.appliedPurchaseIds,
             updatedAt: serverTimestamp(),
           });
         }

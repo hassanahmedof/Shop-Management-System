@@ -9,11 +9,13 @@ export type MovementType =
   | 'sale_cancel'
   | 'purchase'
   | 'purchase_cancel'
+  | 'purchase_return'
   | 'adjustment_add'
   | 'adjustment_reduce'
   | 'adjustment_damaged'
   | 'adjustment_expired'
   | 'adjustment_missing'
+  | 'owner_withdrawal'
   | 'initial_stock';
 
 export interface UserProfile {
@@ -73,6 +75,11 @@ export interface Supplier {
   totalPurchased: number;
   totalPaid: number;
   outstandingBalance: number;
+  creditBalance?: number;
+  totalReturned?: number;
+  totalRefundedCash?: number;
+  totalCreditIssued?: number;
+  totalCreditApplied?: number;
   notes: string;
   createdAt?: Timestamp;
   updatedAt?: Timestamp;
@@ -279,6 +286,11 @@ export interface Purchase {
   totalAmount: number;
   amountPaid: number;
   balanceDue: number;
+  creditApplied?: number;
+  appliedCreditIds?: string[];
+  returnedAmount?: number;
+  cashRefunded?: number;
+  creditIssued?: number;
   paymentMethod: PaymentMethod;
   totalQuantity: number;
   itemCount: number;
@@ -304,9 +316,102 @@ export interface PurchaseItem {
   expiryDate?: string;
   purchasePricePerUnit: number;
   lineTotal: number;
+  returnedBaseQty?: number;
+  returnedAmount?: number;
   status: TransactionStatus;
   createdAt?: Timestamp;
   updatedAt?: Timestamp;
+}
+
+export type PurchaseReturnRefundMethod =
+  | 'payable_reduction'
+  | 'cash_refund'
+  | 'supplier_credit'
+  | 'mixed';
+
+export interface PurchaseReturnItem {
+  productId: string;
+  productName: string;
+  purchaseItemId: string;
+  batchId: string;
+  unitName: string;
+  unitQuantity: number;
+  conversionFactor: number;
+  baseQuantity: number;
+  unitCostInBase: number;
+  unitCostPerSelectedUnit: number;
+  lineTotal: number;
+  reason: string;
+}
+
+export interface PurchaseReturn {
+  id: string;
+  ownerUid: string;
+  returnNumber: string;
+  returnDate: string; // YYYY-MM-DD
+  purchaseId: string;
+  purchaseNumber: string;
+  supplierId: string;
+  supplierName: string;
+  refundMethod: PurchaseReturnRefundMethod;
+  paymentMethod: PaymentMethod;
+  totalReturnAmount: number;
+  payableReductionAmount: number;
+  cashRefundAmount: number;
+  supplierCreditAmount: number;
+  supplierCreditId?: string;
+  totalBaseQuantity: number;
+  itemCount: number;
+  items: PurchaseReturnItem[];
+  notes: string;
+  status: 'completed';
+  createdAt?: Timestamp;
+}
+
+export type SupplierCreditStatus = 'available' | 'partial' | 'exhausted';
+
+export interface SupplierCredit {
+  id: string;
+  ownerUid: string;
+  creditNumber: string;
+  creditDate: string; // YYYY-MM-DD
+  supplierId: string;
+  supplierName: string;
+  sourceReturnId: string;
+  sourceReturnNumber: string;
+  sourcePurchaseId: string;
+  sourcePurchaseNumber: string;
+  originalAmount: number;
+  remainingAmount: number;
+  usedAmount: number;
+  status: SupplierCreditStatus;
+  appliedPurchaseIds: string[];
+  notes: string;
+  createdAt?: Timestamp;
+  updatedAt?: Timestamp;
+}
+
+export interface OwnerWithdrawal {
+  id: string;
+  ownerUid: string;
+  withdrawalNumber: string;
+  withdrawalDate: string; // YYYY-MM-DD
+  productId: string;
+  productName: string;
+  quantity: number;
+  unitName: string;
+  unitQuantity: number;
+  conversionFactor: number;
+  baseQuantity: number;
+  unitCost: number;
+  totalCost: number;
+  batchAllocations: BatchAllocation[];
+  withdrawnBy: string;
+  reason: string;
+  notes: string;
+  previousStock: number;
+  newStock: number;
+  createdAt?: Timestamp;
 }
 
 export interface ExpenseCategory {
@@ -346,6 +451,8 @@ export interface StockMovement {
   unitQuantity?: number;
   conversionFactor?: number;
   baseQuantity?: number;
+  unitCost?: number;
+  totalCost?: number;
   referenceId: string;
   notes: string;
   createdAt?: Timestamp;
@@ -363,6 +470,9 @@ export interface StockAdjustment {
   unitQuantity?: number;
   conversionFactor?: number;
   baseQuantity?: number;
+  unitCost?: number;
+  totalCost?: number;
+  batchAllocations?: BatchAllocation[];
   reason: string;
   notes: string;
   previousStock: number;

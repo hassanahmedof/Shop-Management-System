@@ -51,7 +51,7 @@ function extractBlock(source: string, headerPattern: RegExp): string {
 
 describe('firestore.rules security invariants & lookup optimizations', () => {
   it('retains the full Dirty Dozen + storefront/staff adversarial matrix', () => {
-    expect(dirtyDozenCases.length).toBeGreaterThanOrEqual(23);
+    expect(dirtyDozenCases.length).toBeGreaterThanOrEqual(27);
     expect(dirtyDozenCases.every((c) => c.expected === 'PERMISSION_DENIED')).toBe(true);
   });
 
@@ -112,7 +112,7 @@ describe('firestore.rules security invariants & lookup optimizations', () => {
     const subMatches = Array.from(
       shopsBlock.matchAll(/match \/([a-zA-Z]+)\/\{([a-zA-Z]+)\}/g)
     ).filter((m) => m[1] !== 'shops' && m[1] !== 'items');
-    expect(subMatches.length).toBeGreaterThanOrEqual(22);
+    expect(subMatches.length).toBeGreaterThanOrEqual(25);
 
     for (const m of subMatches) {
       const subName = m[1];
@@ -160,12 +160,20 @@ describe('firestore.rules security invariants & lookup optimizations', () => {
     expect(staffSalesList).not.toContain('get(');
     expect(staffSalesList).not.toContain('exists(');
 
-    // Audit logs & stock movements remain non-updatable & non-deletable
+    // Audit logs, stock movements, purchase returns & owner withdrawals remain non-updatable & non-deletable
     const auditBlock = extractBlock(rulesText, /match \/auditLogs\/\{logId\}/);
     expect(auditBlock).toMatch(/allow update, delete:\s*if false;/);
     expect(auditBlock).toContain("incoming().action == 'STAFF_LOGIN'");
     const movementsBlock = extractBlock(rulesText, /match \/stockMovements\/\{movementId\}/);
     expect(movementsBlock).toMatch(/allow update, delete:\s*if false;/);
+    const returnsBlock = extractBlock(rulesText, /match \/purchaseReturns\/\{returnId\}/);
+    expect(returnsBlock).toMatch(/allow update, delete:\s*if false;/);
+    const withdrawalsBlock = extractBlock(rulesText, /match \/ownerWithdrawals\/\{withdrawalId\}/);
+    expect(withdrawalsBlock).toMatch(/allow update, delete:\s*if false;/);
+    const creditsBlock = extractBlock(rulesText, /match \/supplierCredits\/\{creditId\}/);
+    expect(creditsBlock).toContain("incoming().status == 'available'");
+    expect(creditsBlock).toContain('incoming().remainingAmount < existing().remainingAmount');
+    expect(creditsBlock).toMatch(/allow delete:\s*if false;/);
 
     // Public websiteOrders listing/deletion stays forbidden; confirmation still enforces atomic existsAfter(sales/...)
     const ordersBlock = extractBlock(rulesText, /match \/websiteOrders\/\{orderId\}/);

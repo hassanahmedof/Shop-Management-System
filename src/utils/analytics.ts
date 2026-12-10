@@ -1,10 +1,16 @@
 import type {
   Expense,
+  InventoryBatch,
+  OwnerWithdrawal,
   Product,
   Purchase,
+  PurchaseReturn,
   Sale,
   SaleItem,
   ShopSettings,
+  StockAdjustment,
+  Supplier,
+  SupplierCredit,
 } from '../types/shop';
 import {
   addDaysToIso,
@@ -16,7 +22,11 @@ import {
   getProductStockStatus,
   roundMoney,
 } from '../utils/formatters';
-import { getEffectiveBaseUnit, roundStockQty } from './packaging';
+import {
+  computeInventoryValuationSummary,
+  getEffectiveBaseUnit,
+  roundStockQty,
+} from './packaging';
 
 export interface DashboardSummary {
   todaySales: number;
@@ -36,10 +46,29 @@ export interface DashboardSummary {
   expiredProducts: Product[];
   monthlyPurchases: number;
   totalPurchases: number;
+  monthlyPurchaseReturns: number;
+  totalPurchaseReturns: number;
+  monthlyNetPurchases: number;
+  netPurchases: number;
+  totalCashRefundsFromSuppliers: number;
+  availableSupplierCredits: number;
+  totalSupplierPayables: number;
+  monthlyOwnerWithdrawalsCost: number;
+  totalOwnerWithdrawalsCost: number;
+  totalDamagedExpiredMissingCost: number;
   overallRevenue: number;
   overallCogs: number;
   overallGrossProfit: number;
   overallNetProfit: number;
+}
+
+export interface DashboardSummaryOptions {
+  inventoryBatches?: InventoryBatch[];
+  purchaseReturns?: PurchaseReturn[];
+  supplierCredits?: SupplierCredit[];
+  ownerWithdrawals?: OwnerWithdrawal[];
+  stockAdjustments?: StockAdjustment[];
+  suppliers?: Supplier[];
 }
 
 export function computeDashboardSummary(
@@ -48,11 +77,19 @@ export function computeDashboardSummary(
   saleItems: SaleItem[],
   purchases: Purchase[],
   expenses: Expense[],
-  settings: ShopSettings | null
+  settings: ShopSettings | null,
+  options?: DashboardSummaryOptions
 ): DashboardSummary {
   const todayIso = getKarachiDateIso();
   const currentMonth = getMonthKey(todayIso);
   const expiryAlertDays = settings?.expiryAlertDays ?? 30;
+
+  const inventoryBatches = options?.inventoryBatches || [];
+  const purchaseReturns = options?.purchaseReturns || [];
+  const supplierCredits = options?.supplierCredits || [];
+  const ownerWithdrawals = options?.ownerWithdrawals || [];
+  const stockAdjustments = options?.stockAdjustments || [];
+  const suppliers = options?.suppliers || [];
 
   const activeSales = sales.filter((s) => s.status !== 'cancelled');
   const activeItems = saleItems.filter((i) => i.status !== 'cancelled');
@@ -94,10 +131,76 @@ export function computeDashboardSummary(
 
   let monthlyPurchases = 0;
   let totalPurchases = 0;
+  let totalPurchaseBalanceDue = 0;
   for (const p of activePurchases) {
     totalPurchases = roundMoney(totalPurchases + p.totalAmount);
+    totalPurchaseBalanceDue = roundMoney(totalPurchaseBalanceDue + (Number(p.balanceDue) || 0));
     if (getMonthKey(p.purchaseDate) === currentMonth) {
       monthlyPurchases = roundMoney(monthlyPurchases + p.totalAmount);
+    }
+  }
+
+  let monthlyPurchaseReturns = 0;
+  let totalPurchaseReturns = 0;
+  let totalCashRefundsFromSuppliers = 0;
+  for (const ret of purchaseReturns) {
+    totalPurchaseReturns = roundMoney(totalPurchaseReturns + (Number(ret.totalReturnAmount) || 0));
+    totalCashRefundsFromSuppliers = roundMoney(
+      totalCashRefundsFromSuppliers + (Number(ret.cashRefundAmount) || 0)
+    );
+    if (getMonthKey(ret.returnDate) === currentMonth) {
+      monthlyPurchaseReturns = roundMoney(
+        monthlyPurchaseReturns + (Number(ret.totalReturnAmount) || 0)
+      );
+    }
+  }
+
+  const netPurchases = roundMoney(Math.max(0, totalPurchases - totalPurchaseReturns));
+  const monthlyNetPurchases = roundMoney(Math.max(0, monthlyPurchases - monthlyPurchaseReturns));
+
+  const availableSupplierCredits = supplierCredits.reduce(
+    (acc, c) =>
+      c.status !== 'exhausted' ? roundMoney(acc + Math.max(0, Number(c.remainingAmount) || 0)) : acc,
+    0
+  );
+
+  const totalSupplierPayables =
+    suppliers.length > 0
+      ? suppliers.reduce(
+          (acc, s) => roundMoney(acc + Math.max(0, Number(s.outstandingBalance) || 0)),
+          0
+        )
+      : totalPurchaseBalanceDue;
+
+  let monthlyOwnerWithdrawalsCost = 0;
+  let totalOwnerWithdrawalsCost = 0;
+  for (const w of ownerWithdrawals) {
+    totalOwnerWithdrawalsCost = roundMoney(totalOwnerWithdrawalsCost + (Number(w.totalCost) || 0));
+    if (getMonthKey(w.withdrawalDate) === currentMonth) {
+      monthlyOwnerWithdrawalsCost = roundMoney(
+        monthlyOwnerWithdrawalsCost + (Number(w.totalCost) || 0)
+      );
+    }
+  }
+
+  const productById = new Map(products.map((p) => [p.id, p]));
+  let totalDamagedExpiredMissingCost = 0;
+  for (const adj of stockAdjustments) {
+    if (
+      adj.adjustmentType === 'damaged' ||
+      adj.adjustmentType === 'expired' ||
+      adj.adjustmentType === 'missing'
+    ) {
+      const explicit = Number(adj.totalCost);
+      if (Number.isFinite(explicit) && explicit >= 0) {
+        totalDamagedExpiredMissingCost = roundMoney(totalDamagedExpiredMissingCost + explicit);
+      } else {
+        const fallbackUnit = productById.get(adj.productId)?.purchasePrice ?? 0;
+        const qty = Number(adj.baseQuantity ?? adj.quantity) || 0;
+        totalDamagedExpiredMissingCost = roundMoney(
+          totalDamagedExpiredMissingCost + qty * fallbackUnit
+        );
+      }
     }
   }
 
@@ -106,16 +209,15 @@ export function computeDashboardSummary(
   const overallGrossProfit = roundMoney(overallRevenue - overallCogs);
   const overallNetProfit = roundMoney(overallGrossProfit - totalExpenses);
 
-  let totalStockQuantity = 0;
-  let totalInventoryValue = 0;
+  const valuation = computeInventoryValuationSummary(products, inventoryBatches);
+  const totalStockQuantity = valuation.totalBaseUnits;
+  const totalInventoryValue = valuation.totalFifoCostValue;
   const lowStockProducts: Product[] = [];
   const outOfStockProducts: Product[] = [];
   const nearingExpiryProducts: Product[] = [];
   const expiredProducts: Product[] = [];
 
   for (const p of products) {
-    totalStockQuantity += p.currentStock;
-    totalInventoryValue = roundMoney(totalInventoryValue + p.currentStock * p.purchasePrice);
     const status = getProductStockStatus(p, todayIso, expiryAlertDays);
     if (status.isOutOfStock) outOfStockProducts.push(p);
     else if (status.isLowStock) lowStockProducts.push(p);
@@ -142,6 +244,16 @@ export function computeDashboardSummary(
     expiredProducts,
     monthlyPurchases,
     totalPurchases,
+    monthlyPurchaseReturns,
+    totalPurchaseReturns,
+    monthlyNetPurchases,
+    netPurchases,
+    totalCashRefundsFromSuppliers,
+    availableSupplierCredits,
+    totalSupplierPayables,
+    monthlyOwnerWithdrawalsCost,
+    totalOwnerWithdrawalsCost,
+    totalDamagedExpiredMissingCost,
     overallRevenue,
     overallCogs,
     overallGrossProfit,

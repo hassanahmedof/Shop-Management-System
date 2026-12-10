@@ -14,6 +14,7 @@ import type {
   Purchase,
   PurchaseItem,
   Supplier,
+  SupplierCredit,
 } from '../types/shop';
 import {
   calcProfitMarginPct,
@@ -57,6 +58,7 @@ export async function createPurchase(
     supplierId: string;
     paymentMethod: PaymentMethod;
     amountPaid: number;
+    applyCreditIds?: string[];
     notes: string;
     items: PurchaseLineDraft[];
   }
@@ -136,6 +138,10 @@ export async function createPurchase(
   const purchaseRef = doc(shopCol(uid, 'purchases'));
   const purchaseNumber = generateTxnNumber('PO');
 
+  const requestedCreditIds = Array.from(
+    new Set((input.applyCreditIds || []).map((id) => id.trim()).filter(Boolean))
+  );
+
   try {
     let discordPayload: Parameters<typeof notifyDiscordTransaction>[1] | null = null;
     let missingActiveProductIds: string[] = [];
@@ -148,9 +154,10 @@ export async function createPurchase(
           missingActiveProductIds = [];
           const supRef = shopDoc(uid, 'suppliers', input.supplierId);
           const involvedPids = Array.from(involvedProductIds);
-          const [supSnap, prodSnaps] = await Promise.all([
+          const [supSnap, prodSnaps, creditSnaps] = await Promise.all([
             tx.get(supRef),
             Promise.all(involvedPids.map((pid) => tx.get(shopDoc(uid, 'products', pid)))),
+            Promise.all(requestedCreditIds.map((cid) => tx.get(shopDoc(uid, 'supplierCredits', cid)))),
           ]);
           if (!supSnap.exists()) throw new Error('Selected supplier not found.');
           const supplier = { id: supSnap.id, ...(supSnap.data() as Omit<Supplier, 'id'>) };
@@ -164,6 +171,25 @@ export async function createPurchase(
               missingActiveProductIds.push(involvedPids[i]);
             }
             productMap.set(involvedPids[i], { id: pSnap.id, ...rawProd });
+          }
+
+          const candidateCredits: SupplierCredit[] = [];
+          for (let i = 0; i < requestedCreditIds.length; i += 1) {
+            const cSnap = creditSnaps[i];
+            if (!cSnap.exists()) {
+              throw new Error('Selected supplier credit was not found.');
+            }
+            const credit = { id: cSnap.id, ...(cSnap.data() as Omit<SupplierCredit, 'id'>) };
+            if (credit.ownerUid !== uid || credit.supplierId !== supplier.id) {
+              throw new Error('Selected supplier credit does not belong to this supplier.');
+            }
+            if (credit.status === 'exhausted' || Math.round(credit.remainingAmount || 0) <= 0) {
+              throw new Error(`Supplier credit ${credit.creditNumber} has no remaining balance.`);
+            }
+            if (Array.isArray(credit.appliedPurchaseIds) && credit.appliedPurchaseIds.includes(purchaseRef.id)) {
+              throw new Error(`Supplier credit ${credit.creditNumber} is already applied to this purchase.`);
+            }
+            candidateCredits.push(credit);
           }
 
       let totalAmount = 0;
@@ -338,11 +364,52 @@ export async function createPurchase(
         tx.update(shopDoc(uid, 'products', pid), prodUpdate);
       }
 
+      let creditApplied = 0;
+      const usedCreditIds: string[] = [];
+      let remainingNeededForCredits = totalAmount;
+
+      for (const credit of candidateCredits) {
+        if (remainingNeededForCredits <= 0) break;
+        const avail = Math.max(0, Math.round(credit.remainingAmount || 0));
+        if (avail <= 0) continue;
+        const applyAmt = Math.min(avail, remainingNeededForCredits);
+        if (applyAmt <= 0) continue;
+
+        const nextRemaining = Math.max(0, avail - applyAmt);
+        const nextUsed = Math.round((credit.usedAmount || 0) + applyAmt);
+        const nextStatus: SupplierCredit['status'] = nextRemaining <= 0 ? 'exhausted' : 'partial';
+        const prevApplied = Array.isArray(credit.appliedPurchaseIds) ? credit.appliedPurchaseIds : [];
+
+        tx.update(shopDoc(uid, 'supplierCredits', credit.id), {
+          remainingAmount: nextRemaining,
+          usedAmount: nextUsed,
+          status: nextStatus,
+          appliedPurchaseIds: [...prevApplied, purchaseRef.id],
+          updatedAt: serverTimestamp(),
+        });
+
+        creditApplied += applyAmt;
+        remainingNeededForCredits -= applyAmt;
+        usedCreditIds.push(credit.id);
+      }
+
+      const remainingAfterCredit = Math.max(0, roundMoneyUp(totalAmount - creditApplied));
       const safeAmountPaidInput = Number.isFinite(Number(input.amountPaid))
         ? Number(input.amountPaid)
         : 0;
-      const amountPaid = Math.min(totalAmount, Math.max(0, roundMoneyUp(safeAmountPaidInput)));
-      const balanceDue = Math.max(0, roundMoneyUp(totalAmount - amountPaid));
+      const amountPaid = Math.min(remainingAfterCredit, Math.max(0, roundMoneyUp(safeAmountPaidInput)));
+      const balanceDue = Math.max(0, roundMoneyUp(totalAmount - creditApplied - amountPaid));
+
+      const purchaseNotesBase = clip(input.notes, 420);
+      const purchaseNotes =
+        creditApplied > 0
+          ? clip(
+              purchaseNotesBase
+                ? `${purchaseNotesBase} | Credit applied: PKR ${creditApplied}`
+                : `Credit applied: PKR ${creditApplied}`,
+              500
+            )
+          : clip(input.notes, 500);
 
       tx.set(purchaseRef, {
         ownerUid: uid,
@@ -353,21 +420,27 @@ export async function createPurchase(
         totalAmount,
         amountPaid,
         balanceDue,
+        ...(creditApplied > 0 ? { creditApplied, appliedCreditIds: usedCreditIds } : {}),
         paymentMethod: input.paymentMethod,
         totalQuantity,
         itemCount: merged.size,
-        notes: clip(input.notes, 500),
+        notes: purchaseNotes,
         status: 'completed',
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
       });
 
-      tx.update(supRef, {
+      const supUpdate: Record<string, unknown> = {
         totalPurchased: roundMoney((supplier.totalPurchased || 0) + totalAmount),
         totalPaid: roundMoney((supplier.totalPaid || 0) + amountPaid),
         outstandingBalance: roundMoney((supplier.outstandingBalance || 0) + balanceDue),
         updatedAt: serverTimestamp(),
-      });
+      };
+      if (creditApplied > 0) {
+        supUpdate.creditBalance = Math.max(0, roundMoney((supplier.creditBalance || 0) - creditApplied));
+        supUpdate.totalCreditApplied = roundMoney((supplier.totalCreditApplied || 0) + creditApplied);
+      }
+      tx.update(supRef, supUpdate);
 
       const logRef = doc(shopCol(uid, 'auditLogs'));
       tx.set(logRef, {
@@ -376,7 +449,9 @@ export async function createPurchase(
         entityType: 'purchase',
         entityId: purchaseRef.id,
         summary: clip(
-          `Recorded purchase ${purchaseNumber} from ${supplier.name}: PKR ${totalAmount} (Paid: PKR ${amountPaid}, Due: PKR ${balanceDue})`,
+          creditApplied > 0
+            ? `Recorded purchase ${purchaseNumber} from ${supplier.name}: PKR ${totalAmount} (Credit: PKR ${creditApplied}, Paid: PKR ${amountPaid}, Due: PKR ${balanceDue})`
+            : `Recorded purchase ${purchaseNumber} from ${supplier.name}: PKR ${totalAmount} (Paid: PKR ${amountPaid}, Due: PKR ${balanceDue})`,
           400
         ),
         createdAt: serverTimestamp(),
@@ -393,7 +468,7 @@ export async function createPurchase(
             totalAmount,
             amountPaid,
             balanceDue,
-            notes: clip(input.notes, 500),
+            notes: purchaseNotes,
           };
         })
     );
@@ -426,7 +501,12 @@ export async function createPurchase(
 
     return purchaseRef.id;
   } catch (err) {
-    if (err instanceof Error && (err.message.includes('Selected') || err.message.includes('Please'))) {
+    if (
+      err instanceof Error &&
+      (err.message.includes('Selected') ||
+        err.message.includes('Please') ||
+        err.message.includes('Supplier credit'))
+    ) {
       throw err;
     }
     handleFirestoreError(err, OperationType.WRITE, `shops/${uid}/purchases/${purchaseRef.id}`);
@@ -437,14 +517,21 @@ export async function settlePurchaseBalance(
   uid: string,
   purchase: Purchase,
   paymentAmount: number,
-  paymentMethod: PaymentMethod
+  paymentMethod: PaymentMethod,
+  options?: { applyCreditIds?: string[] }
 ): Promise<void> {
   if (purchase.status === 'cancelled') throw new Error('Cannot pay a cancelled purchase.');
   const rawPay = Number(paymentAmount);
-  if (!Number.isFinite(rawPay) || rawPay <= 0) {
-    throw new Error('Payment amount must be greater than zero.');
+  const requestedCreditIds = Array.from(
+    new Set((options?.applyCreditIds || []).map((id) => id.trim()).filter(Boolean))
+  );
+  if (!Number.isFinite(rawPay) || rawPay < 0) {
+    throw new Error('Payment amount cannot be negative.');
   }
-  const pay = roundMoneyUp(rawPay);
+  const cashPay = roundMoneyUp(rawPay);
+  if (cashPay <= 0 && requestedCreditIds.length === 0) {
+    throw new Error('Payment amount or supplier credit must be greater than zero.');
+  }
 
   let settledSummary = `Settled balance for ${purchase.purchaseNumber}`;
   let settledPurchaseDate = purchase.purchaseDate;
@@ -453,7 +540,11 @@ export async function settlePurchaseBalance(
     await runTransaction(db, async (tx) => {
       const pRef = shopDoc(uid, 'purchases', purchase.id);
       const sRef = shopDoc(uid, 'suppliers', purchase.supplierId);
-      const [pSnap, sSnap] = await Promise.all([tx.get(pRef), tx.get(sRef)]);
+      const [pSnap, sSnap, creditSnaps] = await Promise.all([
+        tx.get(pRef),
+        tx.get(sRef),
+        Promise.all(requestedCreditIds.map((cid) => tx.get(shopDoc(uid, 'supplierCredits', cid)))),
+      ]);
       if (!pSnap.exists()) throw new Error('Purchase not found.');
 
       const curP = pSnap.data() as Purchase;
@@ -468,41 +559,115 @@ export async function settlePurchaseBalance(
       if (currentDue <= 0) {
         throw new Error('Purchase balance is already fully paid.');
       }
-      if (pay > currentDue) {
+
+      const candidateCredits: SupplierCredit[] = [];
+      for (let i = 0; i < requestedCreditIds.length; i += 1) {
+        const cSnap = creditSnaps[i];
+        if (!cSnap.exists()) {
+          throw new Error('Selected supplier credit was not found.');
+        }
+        const credit = { id: cSnap.id, ...(cSnap.data() as Omit<SupplierCredit, 'id'>) };
+        if (credit.ownerUid !== uid || credit.supplierId !== curP.supplierId) {
+          throw new Error('Selected supplier credit does not belong to this supplier.');
+        }
+        if (credit.status === 'exhausted' || Math.round(credit.remainingAmount || 0) <= 0) {
+          throw new Error(`Supplier credit ${credit.creditNumber} has no remaining balance.`);
+        }
+        if (Array.isArray(credit.appliedPurchaseIds) && credit.appliedPurchaseIds.includes(purchase.id)) {
+          throw new Error(`Supplier credit ${credit.creditNumber} is already applied to this purchase.`);
+        }
+        candidateCredits.push(credit);
+      }
+
+      if (cashPay > currentDue) {
         throw new Error(
-          `Payment amount must be between 1 and the remaining balance due (PKR ${currentDue}).`
+          `Payment amount (PKR ${cashPay}) cannot exceed remaining balance due (PKR ${currentDue}).`
         );
       }
 
-      const newPaid =
-        pay >= rawCurrentDue
-          ? roundMoneyUp(curP.totalAmount || (curP.amountPaid || 0) + pay)
-          : roundMoneyUp((curP.amountPaid || 0) + pay);
-      const newDue =
-        pay >= rawCurrentDue ? 0 : Math.max(0, roundMoneyUp(rawCurrentDue - pay));
+      // Apply credits up to remaining balance after cashPay
+      let creditAppliedNow = 0;
+      const usedCreditIdsNow: string[] = [];
+      const maxCreditsToApply = Math.max(0, currentDue - cashPay);
+      let remainingForCredits = maxCreditsToApply;
+
+      for (const credit of candidateCredits) {
+        if (remainingForCredits <= 0) break;
+        const avail = Math.max(0, Math.round(credit.remainingAmount || 0));
+        if (avail <= 0) continue;
+        const applyAmt = Math.min(avail, remainingForCredits);
+        if (applyAmt <= 0) continue;
+
+        const nextRemaining = Math.max(0, avail - applyAmt);
+        const nextUsed = Math.round((credit.usedAmount || 0) + applyAmt);
+        const nextStatus: SupplierCredit['status'] = nextRemaining <= 0 ? 'exhausted' : 'partial';
+        const prevApplied = Array.isArray(credit.appliedPurchaseIds) ? credit.appliedPurchaseIds : [];
+
+        tx.update(shopDoc(uid, 'supplierCredits', credit.id), {
+          remainingAmount: nextRemaining,
+          usedAmount: nextUsed,
+          status: nextStatus,
+          appliedPurchaseIds: [...prevApplied, purchase.id],
+          updatedAt: serverTimestamp(),
+        });
+
+        creditAppliedNow += applyAmt;
+        remainingForCredits -= applyAmt;
+        usedCreditIdsNow.push(credit.id);
+      }
+
+      const totalSettled = roundMoneyUp(cashPay + creditAppliedNow);
+      if (totalSettled <= 0) {
+        throw new Error('Payment amount or supplier credit must be greater than zero.');
+      }
+      if (totalSettled > currentDue) {
+        throw new Error(
+          `Payment + credit applied (PKR ${totalSettled}) cannot exceed remaining balance due (PKR ${currentDue}).`
+        );
+      }
+
+      const newPaid = roundMoneyUp((curP.amountPaid || 0) + cashPay);
+      const newDue = Math.max(0, roundMoneyUp(currentDue - totalSettled));
+      const newCreditAppliedTotal = Math.round((curP.creditApplied || 0) + creditAppliedNow);
+      const mergedAppliedCreditIds = Array.from(
+        new Set([...(curP.appliedCreditIds || []), ...usedCreditIdsNow])
+      );
       const purchaseNum = curP.purchaseNumber || purchase.purchaseNumber;
       const supplierName = curP.supplierName || purchase.supplierName;
       settledPurchaseDate = curP.purchaseDate || purchase.purchaseDate;
       settledSummary = `Settled balance for ${purchaseNum}`;
 
-      tx.update(pRef, {
+      const noteSegments: string[] = [];
+      if (creditAppliedNow > 0) noteSegments.push(`Credit PKR ${creditAppliedNow}`);
+      if (cashPay > 0) noteSegments.push(`Paid PKR ${cashPay} (${paymentMethod})`);
+      const noteText = noteSegments.join(' + ');
+
+      const purchaseUpdate: Record<string, unknown> = {
         amountPaid: newPaid,
         balanceDue: newDue,
         paymentMethod,
-        notes: clip(
-          curP.notes ? `${curP.notes} | Paid PKR ${pay} (${paymentMethod})` : `Paid PKR ${pay} (${paymentMethod})`,
-          500
-        ),
+        notes: clip(curP.notes ? `${curP.notes} | ${noteText}` : noteText, 500),
         updatedAt: serverTimestamp(),
-      });
+      };
+      if (newCreditAppliedTotal > 0) {
+        purchaseUpdate.creditApplied = newCreditAppliedTotal;
+        purchaseUpdate.appliedCreditIds = mergedAppliedCreditIds;
+      }
+
+      tx.update(pRef, purchaseUpdate);
 
       if (sSnap.exists()) {
         const sup = sSnap.data() as Supplier;
-        tx.update(sRef, {
-          totalPaid: roundMoney((sup.totalPaid || 0) + pay),
-          outstandingBalance: Math.max(0, roundMoney((sup.outstandingBalance || 0) - pay)),
+        const supUpdate: Record<string, unknown> = {
+          totalPaid: roundMoney((sup.totalPaid || 0) + cashPay),
+          outstandingBalance: Math.max(0, roundMoney((sup.outstandingBalance || 0) - totalSettled)),
           updatedAt: serverTimestamp(),
-        });
+        };
+        if (creditAppliedNow > 0) {
+          supUpdate.creditBalance = Math.max(0, roundMoney((sup.creditBalance || 0) - creditAppliedNow));
+          supUpdate.totalCreditApplied = roundMoney((sup.totalCreditApplied || 0) + creditAppliedNow);
+        }
+        tx.update(sRef, supUpdate);
       }
 
       const logRef = doc(shopCol(uid, 'auditLogs'));
@@ -511,7 +676,7 @@ export async function settlePurchaseBalance(
         action: 'SETTLE_SUPPLIER_BALANCE',
         entityType: 'purchase',
         entityId: purchase.id,
-        summary: clip(`Paid PKR ${pay} toward ${purchaseNum} (${supplierName})`, 400),
+        summary: clip(`${noteText} toward ${purchaseNum} (${supplierName})`, 400),
         createdAt: serverTimestamp(),
       });
     });
@@ -532,6 +697,8 @@ export async function settlePurchaseBalance(
       (err.message.includes('Payment') ||
         err.message.includes('cancelled') ||
         err.message.includes('already fully paid') ||
+        err.message.includes('Supplier credit') ||
+        err.message.includes('Selected supplier') ||
         err.message.includes('Purchase not found'))
     ) {
       throw err;
@@ -689,6 +856,11 @@ export async function cancelPurchase(
           const curP = pSnap.data() as Purchase;
           if (curP.status === 'cancelled') {
             throw new Error('Purchase is already cancelled.');
+          }
+          if ((curP.creditApplied || 0) > 0 || (curP.returnedAmount || 0) > 0) {
+            throw new Error(
+              'Cannot cancel purchase: this purchase already has supplier returns or supplier credits applied.'
+            );
           }
           const purchaseNumber = curP.purchaseNumber || purchase.purchaseNumber;
           cancelledPurchaseNumber = purchaseNumber;

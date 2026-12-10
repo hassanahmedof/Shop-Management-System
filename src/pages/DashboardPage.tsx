@@ -72,6 +72,12 @@ export function DashboardPage({ onNavigate }: DashboardPageProps) {
     saleItems,
     purchases,
     expenses,
+    inventoryBatches = [],
+    purchaseReturns = [],
+    supplierCredits = [],
+    ownerWithdrawals = [],
+    stockAdjustments = [],
+    suppliers = [],
     auditLogs,
     settings,
     loading,
@@ -119,7 +125,14 @@ export function DashboardPage({ onNavigate }: DashboardPageProps) {
   }, [fromDate, toDate, hotWindowCutoffIso, ensureDateRangeLoaded]);
 
   const summary = useMemo(() => {
-    const base = computeDashboardSummary(products, sales, saleItems, purchases, expenses, settings);
+    const base = computeDashboardSummary(products, sales, saleItems, purchases, expenses, settings, {
+      inventoryBatches,
+      purchaseReturns,
+      supplierCredits,
+      ownerWithdrawals,
+      stockAdjustments,
+      suppliers,
+    });
     if (!lifetimeKPIs) return base;
     return {
       ...base,
@@ -130,7 +143,21 @@ export function DashboardPage({ onNavigate }: DashboardPageProps) {
       totalPurchases: lifetimeKPIs.totalPurchases,
       overallNetProfit: lifetimeKPIs.overallNetProfit,
     };
-  }, [products, sales, saleItems, purchases, expenses, settings, lifetimeKPIs]);
+  }, [
+    products,
+    sales,
+    saleItems,
+    purchases,
+    expenses,
+    settings,
+    inventoryBatches,
+    purchaseReturns,
+    supplierCredits,
+    ownerWithdrawals,
+    stockAdjustments,
+    suppliers,
+    lifetimeKPIs,
+  ]);
 
   const timeSeries = useMemo(
     () => buildSalesAndPnLSeries(sales, expenses, salesGranularity, fromDate, toDate),
@@ -310,8 +337,21 @@ export function DashboardPage({ onNavigate }: DashboardPageProps) {
       tone: summary.monthlyNetProfit >= 0 ? 'positive' : 'negative',
     },
     { label: 'Total Expenses', value: formatPKR(summary.totalExpenses), tone: 'neutral' },
-    { label: 'Total Purchases', value: formatPKR(summary.totalPurchases), tone: 'neutral' },
-    { label: 'Inventory Value', value: formatPKR(summary.totalInventoryValue), tone: 'neutral' },
+    {
+      label: summary.totalPurchaseReturns > 0 ? 'Net Purchases' : 'Total Purchases',
+      value: formatPKR(summary.totalPurchaseReturns > 0 ? summary.netPurchases : summary.totalPurchases),
+      tone: 'neutral',
+    },
+    { label: 'Inventory Value (FIFO)', value: formatPKR(summary.totalInventoryValue), tone: 'neutral' },
+    ...(summary.availableSupplierCredits > 0
+      ? [{ label: 'Supplier Credits', value: formatPKR(summary.availableSupplierCredits), tone: 'positive' }]
+      : []),
+    ...(summary.totalOwnerWithdrawalsCost > 0
+      ? [{ label: 'Owner Drawings', value: formatPKR(summary.totalOwnerWithdrawalsCost), tone: 'neutral' }]
+      : []),
+    ...(summary.totalDamagedExpiredMissingCost > 0
+      ? [{ label: 'Damaged / Exp. Loss', value: formatPKR(summary.totalDamagedExpiredMissingCost), tone: 'negative' }]
+      : []),
   ];
 
   const formatPct = (pct: number | null) => {

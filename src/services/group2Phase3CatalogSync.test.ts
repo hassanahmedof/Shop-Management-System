@@ -435,7 +435,7 @@ describe('Group 2 Phase 3 — Write-Through Catalog Projections & Listener Remov
     expect(ctxSource).not.toContain("listenList<StorefrontCatalogItem>('storefrontCatalog'");
     expect(ctxSource).not.toContain('syncStaffCatalogDocuments(');
     expect(ctxSource).not.toContain('syncStorefrontCatalogDocuments(');
-    expect(ctxSource).toContain('const totalListeners = ENABLE_GROUP2_WINDOWING ? 22 : 21;');
+    expect(ctxSource).toContain('const totalListeners = ENABLE_GROUP2_WINDOWING ? 25 : 24;');
 
     const staffBranchStart = ctxSource.indexOf("const catPath = `shops/${shopId}/staffCatalog`;");
     const staffBranch = ctxSource.slice(staffBranchStart, staffBranchStart + 320);

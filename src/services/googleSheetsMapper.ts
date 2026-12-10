@@ -87,6 +87,10 @@ function formatMovementTypeLabel(type: StockMovement['movementType']): string {
       return 'Purchase';
     case 'purchase_cancel':
       return 'Purchase Cancelled';
+    case 'purchase_return':
+      return 'Purchase Return';
+    case 'owner_withdrawal':
+      return 'Owner Personal Use';
     case 'adjustment_add':
       return 'Adjustment (Add)';
     case 'adjustment_reduce':

@@ -1,13 +1,19 @@
 import type {
   AdminMember,
   Expense,
+  InventoryBatch,
+  OwnerWithdrawal,
   Product,
   Purchase,
+  PurchaseReturn,
   Sale,
   SaleItem,
   ShopSettings,
   StaffMember,
+  StockAdjustment,
   StockMovement,
+  Supplier,
+  SupplierCredit,
 } from '../types/shop';
 import { computeProductPerformance } from './analytics';
 import {
@@ -18,7 +24,12 @@ import {
   getMonthKey,
   roundMoney,
 } from './formatters';
-import { formatStockBreakdown, getEffectiveBaseUnit, roundStockQty } from './packaging';
+import {
+  computeInventoryValuationSummary,
+  formatStockBreakdown,
+  getEffectiveBaseUnit,
+  roundStockQty,
+} from './packaging';
 import {
   type AuthUserSummary,
   computeSellerPerformanceBreakdown,
@@ -29,6 +40,8 @@ export type ReportType =
   | 'sales'
   | 'seller_performance'
   | 'purchases'
+  | 'purchase_returns'
+  | 'owner_withdrawals'
   | 'expenses'
   | 'inventory'
   | 'stock_movements'
@@ -57,6 +70,12 @@ export function buildReportData(
     purchases: Purchase[];
     expenses: Expense[];
     stockMovements: StockMovement[];
+    inventoryBatches?: InventoryBatch[];
+    purchaseReturns?: PurchaseReturn[];
+    supplierCredits?: SupplierCredit[];
+    ownerWithdrawals?: OwnerWithdrawal[];
+    stockAdjustments?: StockAdjustment[];
+    suppliers?: Supplier[];
     staffMembers?: StaffMember[];
     adminMembers?: AdminMember[];
     user?: AuthUserSummary | null;
@@ -73,6 +92,11 @@ export function buildReportData(
     purchases,
     expenses,
     stockMovements,
+    inventoryBatches = [],
+    purchaseReturns = [],
+    supplierCredits = [],
+    ownerWithdrawals = [],
+    stockAdjustments = [],
     staffMembers = [],
     adminMembers = [],
     user = null,
@@ -179,11 +203,26 @@ export function buildReportData(
       const active = filtered.filter((p) => p.status !== 'cancelled');
       const totalAmt = active.reduce((acc, p) => roundMoney(acc + p.totalAmount), 0);
       const totalPaid = active.reduce((acc, p) => roundMoney(acc + p.amountPaid), 0);
+      const totalCreditApplied = active.reduce((acc, p) => roundMoney(acc + (Number(p.creditApplied) || 0)), 0);
+      const totalReturned = active.reduce((acc, p) => roundMoney(acc + (Number(p.returnedAmount) || 0)), 0);
+      const netPurchased = roundMoney(Math.max(0, totalAmt - totalReturned));
       const totalDue = active.reduce((acc, p) => roundMoney(acc + p.balanceDue), 0);
       return {
         title: 'Purchase Report',
         subtitle: `Period: ${rangeLabel}`,
-        columns: ['Date', 'PO #', 'Supplier', 'Payment', 'Qty', 'Total (PKR)', 'Paid (PKR)', 'Balance Due (PKR)', 'Status'],
+        columns: [
+          'Date',
+          'PO #',
+          'Supplier',
+          'Payment',
+          'Qty',
+          'Total (PKR)',
+          'Paid (PKR)',
+          'Credit Applied (PKR)',
+          'Returned (PKR)',
+          'Balance Due (PKR)',
+          'Status',
+        ],
         rows: filtered.map((p) => [
           formatDateDDMMYYYY(p.purchaseDate),
           p.purchaseNumber,
@@ -192,14 +231,132 @@ export function buildReportData(
           p.totalQuantity,
           roundMoney(p.totalAmount),
           roundMoney(p.amountPaid),
+          roundMoney(Number(p.creditApplied) || 0),
+          roundMoney(Number(p.returnedAmount) || 0),
           roundMoney(p.balanceDue),
           p.status === 'cancelled' ? 'Cancelled' : 'Completed',
         ]),
         summaryLines: [
           { label: 'Active Purchases', value: String(active.length) },
-          { label: 'Total Purchased', value: formatPKR(totalAmt) },
-          { label: 'Total Paid', value: formatPKR(totalPaid) },
+          { label: 'Gross Purchased', value: formatPKR(totalAmt) },
+          { label: 'Returned to Suppliers', value: formatPKR(totalReturned) },
+          { label: 'Net Purchases', value: formatPKR(netPurchased) },
+          { label: 'Cash/Online Paid', value: formatPKR(totalPaid) },
+          { label: 'Credits Applied', value: formatPKR(totalCreditApplied) },
           { label: 'Total Balance Due', value: formatPKR(totalDue) },
+        ],
+      };
+    }
+
+    case 'purchase_returns': {
+      const filteredReturns = purchaseReturns
+        .filter((r) => inRange(r.returnDate))
+        .sort((a, b) => b.returnDate.localeCompare(a.returnDate));
+      const totalReturned = filteredReturns.reduce(
+        (acc, r) => roundMoney(acc + (Number(r.totalReturnAmount) || 0)),
+        0
+      );
+      const totalPayableReduction = filteredReturns.reduce(
+        (acc, r) => roundMoney(acc + (Number(r.payableReductionAmount) || 0)),
+        0
+      );
+      const totalCashRefund = filteredReturns.reduce(
+        (acc, r) => roundMoney(acc + (Number(r.cashRefundAmount) || 0)),
+        0
+      );
+      const totalCreditIssued = filteredReturns.reduce(
+        (acc, r) => roundMoney(acc + (Number(r.supplierCreditAmount) || 0)),
+        0
+      );
+      const openCredits = supplierCredits.reduce(
+        (acc, c) =>
+          c.status !== 'exhausted' ? roundMoney(acc + (Number(c.remainingAmount) || 0)) : acc,
+        0
+      );
+
+      return {
+        title: 'Purchase Returns & Supplier Credits Report',
+        subtitle: `Period: ${rangeLabel}`,
+        columns: [
+          'Return Date',
+          'Return #',
+          'PO #',
+          'Supplier',
+          'Items',
+          'Base Units',
+          'Refund Mode',
+          'Payable Reduced (PKR)',
+          'Cash Refund (PKR)',
+          'Credit Issued (PKR)',
+          'Total Return (PKR)',
+        ],
+        rows: filteredReturns.map((r) => [
+          formatDateDDMMYYYY(r.returnDate),
+          r.returnNumber,
+          r.purchaseNumber,
+          r.supplierName,
+          r.itemCount,
+          r.totalBaseQuantity,
+          r.refundMethod.replace(/_/g, ' '),
+          roundMoney(r.payableReductionAmount),
+          roundMoney(r.cashRefundAmount),
+          roundMoney(r.supplierCreditAmount),
+          roundMoney(r.totalReturnAmount),
+        ]),
+        summaryLines: [
+          { label: 'Returns Recorded', value: String(filteredReturns.length) },
+          { label: 'Total Returned Value', value: formatPKR(totalReturned) },
+          { label: 'Payable Reductions', value: formatPKR(totalPayableReduction) },
+          { label: 'Cash Refunds Received', value: formatPKR(totalCashRefund) },
+          { label: 'Credits Issued (Period)', value: formatPKR(totalCreditIssued) },
+          { label: 'Open Supplier Credits (All)', value: formatPKR(openCredits) },
+        ],
+      };
+    }
+
+    case 'owner_withdrawals': {
+      const filtered = ownerWithdrawals
+        .filter((w) => inRange(w.withdrawalDate))
+        .sort((a, b) => b.withdrawalDate.localeCompare(a.withdrawalDate));
+      const totalUnits = roundStockQty(
+        filtered.reduce((acc, w) => acc + (Number(w.baseQuantity) || 0), 0)
+      );
+      const totalDrawingsValue = filtered.reduce(
+        (acc, w) => roundMoney(acc + (Number(w.totalCost) || 0)),
+        0
+      );
+      return {
+        title: 'Owner Personal Use Withdrawals Report (Drawings)',
+        subtitle: `Period: ${rangeLabel} — Excluded from Sales Revenue & Business Expenses`,
+        columns: [
+          'Date',
+          'Ref #',
+          'Product',
+          'Qty & Unit',
+          'Base Units',
+          'FIFO Unit Cost (PKR)',
+          'Total Cost (PKR)',
+          'Withdrawn By',
+          'Reason',
+          'Notes',
+        ],
+        rows: filtered.map((w) => [
+          formatDateDDMMYYYY(w.withdrawalDate),
+          w.withdrawalNumber,
+          w.productName,
+          `${w.unitQuantity} ${w.unitName}`,
+          w.baseQuantity,
+          roundMoney(w.unitCost),
+          roundMoney(w.totalCost),
+          w.withdrawnBy,
+          w.reason,
+          w.notes || '—',
+        ]),
+        summaryLines: [
+          { label: 'Withdrawals Count', value: String(filtered.length) },
+          { label: 'Total Base Units Withdrawn', value: String(totalUnits) },
+          { label: 'Total Personal Use Cost (FIFO)', value: formatPKR(totalDrawingsValue) },
+          { label: 'Accounting Treatment', value: 'Owner Drawings (Excluded from Sales & P&L Expenses)' },
         ],
       };
     }
@@ -230,15 +387,27 @@ export function buildReportData(
 
     case 'inventory': {
       const sorted = [...products].sort((a, b) => a.name.localeCompare(b.name));
-      const totalUnits = roundStockQty(sorted.reduce((acc, p) => acc + p.currentStock, 0));
-      const totalVal = sorted.reduce((acc, p) => roundMoney(acc + p.currentStock * p.purchasePrice), 0);
-      const retailVal = sorted.reduce((acc, p) => roundMoney(acc + p.currentStock * p.salePrice), 0);
+      const valuation = computeInventoryValuationSummary(sorted, inventoryBatches);
       return {
-        title: 'Inventory Valuation Report',
+        title: 'Inventory Valuation Report (FIFO Cost)',
         subtitle: `As of ${formatDateDDMMYYYY(getKarachiDateIso())}`,
-        columns: ['Product', 'Category', 'Brand', 'Stock', 'Base Unit', 'Packaging Breakdown', 'Buy Price', 'Sale Price', 'Stock Value (PKR)', 'Margin %', 'Expiry'],
+        columns: [
+          'Product',
+          'Category',
+          'Brand',
+          'Stock',
+          'Base Unit',
+          'Packaging Breakdown',
+          'Active Batches',
+          'Avg FIFO Unit Cost',
+          'Sale Price',
+          'FIFO Stock Value (PKR)',
+          'Margin %',
+          'Expiry',
+        ],
         rows: sorted.map((p) => {
           const breakdown = formatStockBreakdown(p.currentStock, p);
+          const pv = valuation.byProductId.get(p.id);
           return [
             p.name,
             p.categoryName,
@@ -246,18 +415,20 @@ export function buildReportData(
             p.currentStock,
             getEffectiveBaseUnit(p),
             breakdown.packageBreakdownText || '—',
-            roundMoney(p.purchasePrice),
+            pv?.activeBatchCount ?? 0,
+            roundMoney(pv?.effectiveUnitCost ?? p.purchasePrice),
             roundMoney(p.salePrice),
-            roundMoney(p.currentStock * p.purchasePrice),
+            roundMoney(pv?.totalValue ?? p.currentStock * p.purchasePrice),
             `${p.profitMarginPct}%`,
             p.expiryDate ? formatDateDDMMYYYY(p.expiryDate) : '—',
           ];
         }),
         summaryLines: [
           { label: 'Total SKUs', value: String(sorted.length) },
-          { label: 'Total Base Units in Stock', value: String(totalUnits) },
-          { label: 'Inventory Value (Cost)', value: formatPKR(totalVal) },
-          { label: 'Potential Retail Value', value: formatPKR(retailVal) },
+          { label: 'Total Base Units in Stock', value: String(valuation.totalBaseUnits) },
+          { label: 'Active FIFO Batch Units', value: String(valuation.totalActiveBatchUnits) },
+          { label: 'Inventory Value (Exact FIFO Cost)', value: formatPKR(valuation.totalFifoCostValue) },
+          { label: 'Potential Retail Value', value: formatPKR(valuation.totalRetailValue) },
         ],
       };
     }
@@ -288,12 +459,73 @@ export function buildReportData(
       const activeSales = sales.filter((s) => s.status !== 'cancelled' && inRange(s.saleDate));
       const activeItems = saleItems.filter((i) => i.status !== 'cancelled' && inRange(i.saleDate));
       const periodExpenses = expenses.filter((e) => inRange(e.expenseDate));
+      const periodPurchases = purchases.filter(
+        (p) => p.status !== 'cancelled' && inRange(p.purchaseDate)
+      );
+      const periodReturns = purchaseReturns.filter((r) => inRange(r.returnDate));
+      const periodCredits = supplierCredits.filter((c) => inRange(c.creditDate));
+      const periodWithdrawals = ownerWithdrawals.filter((w) => inRange(w.withdrawalDate));
+      const periodAdjustments = stockAdjustments.filter((a) => inRange(a.adjustmentDate));
 
       const revenue = activeSales.reduce((acc, s) => roundMoney(acc + s.totalAmount), 0);
       const cogs = activeItems.reduce((acc, i) => roundMoney(acc + i.lineCost), 0);
       const grossProfit = roundMoney(revenue - cogs);
       const totalExp = periodExpenses.reduce((acc, e) => roundMoney(acc + e.amount), 0);
       const netProfit = roundMoney(grossProfit - totalExp);
+
+      const grossPurchases = periodPurchases.reduce(
+        (acc, p) => roundMoney(acc + p.totalAmount),
+        0
+      );
+      const totalReturns = periodReturns.reduce(
+        (acc, r) => roundMoney(acc + (Number(r.totalReturnAmount) || 0)),
+        0
+      );
+      const netPurchases = roundMoney(Math.max(0, grossPurchases - totalReturns));
+      const cashRefundsFromSuppliers = periodReturns.reduce(
+        (acc, r) => roundMoney(acc + (Number(r.cashRefundAmount) || 0)),
+        0
+      );
+      const creditsIssuedPeriod = periodCredits.reduce(
+        (acc, c) => roundMoney(acc + (Number(c.originalAmount) || 0)),
+        0
+      );
+      const creditsAppliedPeriod = periodPurchases.reduce(
+        (acc, p) => roundMoney(acc + (Number(p.creditApplied) || 0)),
+        0
+      );
+      const availableCreditsTotal = supplierCredits.reduce(
+        (acc, c) =>
+          c.status !== 'exhausted' ? roundMoney(acc + (Number(c.remainingAmount) || 0)) : acc,
+        0
+      );
+
+      const productById = new Map(products.map((p) => [p.id, p]));
+      const damagedExpiredMissingLoss = periodAdjustments.reduce((acc, a) => {
+        if (
+          a.adjustmentType !== 'damaged' &&
+          a.adjustmentType !== 'expired' &&
+          a.adjustmentType !== 'missing'
+        ) {
+          return acc;
+        }
+        const explicit = Number(a.totalCost);
+        if (Number.isFinite(explicit) && explicit >= 0) {
+          return roundMoney(acc + explicit);
+        }
+        const unitCost = productById.get(a.productId)?.purchasePrice ?? 0;
+        const qty = Number(a.baseQuantity ?? a.quantity) || 0;
+        return roundMoney(acc + qty * unitCost);
+      }, 0);
+
+      const ownerPersonalUseCost = periodWithdrawals.reduce(
+        (acc, w) => roundMoney(acc + (Number(w.totalCost) || 0)),
+        0
+      );
+      const closingFifoInventoryValue = computeInventoryValuationSummary(
+        products,
+        inventoryBatches
+      ).totalFifoCostValue;
 
       const expByCat = new Map<string, number>();
       for (const e of periodExpenses) {
@@ -310,6 +542,18 @@ export function buildReportData(
         ['Total Business Expenses', formatPKR(totalExp)],
         ['Net Profit / (Loss)', formatPKR(netProfit)],
         ['Net Profit Margin', revenue > 0 ? `${((netProfit / revenue) * 100).toFixed(2)}%` : '0.00%'],
+        ['--- Purchases, Returns & Supplier Account (Non-P&L) ---', ''],
+        ['Gross Purchases (Completed)', formatPKR(grossPurchases)],
+        ['Less: Purchase Returns', formatPKR(totalReturns)],
+        ['Net Purchases', formatPKR(netPurchases)],
+        ['Cash Refunds Received from Suppliers', formatPKR(cashRefundsFromSuppliers)],
+        ['Supplier Credits Issued (Period)', formatPKR(creditsIssuedPeriod)],
+        ['Supplier Credits Applied to Purchases', formatPKR(creditsAppliedPeriod)],
+        ['Available Supplier Credits (Open Balance)', formatPKR(availableCreditsTotal)],
+        ['--- Inventory Shrinkage & Owner Drawings (Excluded from Sales & Expenses) ---', ''],
+        ['Damaged / Expired / Missing Stock Loss (FIFO Cost)', formatPKR(damagedExpiredMissingLoss)],
+        ['Owner Personal Use Withdrawals (Drawings @ FIFO Cost)', formatPKR(ownerPersonalUseCost)],
+        ['Closing Inventory Value (Exact FIFO Cost)', formatPKR(closingFifoInventoryValue)],
       ];
 
       return {
@@ -322,6 +566,9 @@ export function buildReportData(
           { label: 'COGS', value: formatPKR(cogs) },
           { label: 'Gross Profit', value: formatPKR(grossProfit) },
           { label: 'Net Profit', value: formatPKR(netProfit) },
+          { label: 'Net Purchases', value: formatPKR(netPurchases) },
+          { label: 'Owner Drawings (FIFO)', value: formatPKR(ownerPersonalUseCost) },
+          { label: 'Closing FIFO Inventory', value: formatPKR(closingFifoInventoryValue) },
         ],
       };
     }

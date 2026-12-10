@@ -855,3 +855,105 @@ export function allocateFifoFromBatches(
     updatedBatches,
   };
 }
+
+export interface ProductInventoryValuation {
+  productId: string;
+  currentStock: number;
+  batchedQty: number;
+  unbatchedQty: number;
+  activeBatchCount: number;
+  batchedValue: number;
+  unbatchedValue: number;
+  totalValue: number;
+  effectiveUnitCost: number;
+}
+
+export interface InventoryValuationSummary {
+  totalFifoCostValue: number;
+  totalRetailValue: number;
+  totalBaseUnits: number;
+  totalActiveBatchUnits: number;
+  totalUnbatchedUnits: number;
+  byProductId: Map<string, ProductInventoryValuation>;
+}
+
+export function computeInventoryValuationSummary(
+  products: Product[],
+  inventoryBatches: InventoryBatch[] = []
+): InventoryValuationSummary {
+  const activeBatchesByProduct = new Map<string, InventoryBatch[]>();
+  for (const batch of inventoryBatches) {
+    if (batch.status !== 'active') continue;
+    const rem = roundStockQty(Number(batch.remainingBaseQty) || 0);
+    if (rem <= 0) continue;
+    const arr = activeBatchesByProduct.get(batch.productId) || [];
+    arr.push(batch);
+    activeBatchesByProduct.set(batch.productId, arr);
+  }
+
+  let totalFifoCostValue = 0;
+  let totalRetailValue = 0;
+  let totalBaseUnits = 0;
+  let totalActiveBatchUnits = 0;
+  let totalUnbatchedUnits = 0;
+  const byProductId = new Map<string, ProductInventoryValuation>();
+
+  for (const p of products) {
+    const stock = roundStockQty(Math.max(0, Number(p.currentStock) || 0));
+    const batches = activeBatchesByProduct.get(p.id) || [];
+    let batchedQty = 0;
+    let batchedValue = 0;
+    let activeBatchCount = 0;
+
+    // Sort FIFO so if batch sum ever exceeds currentStock we value the newest/remaining units cleanly,
+    // or normally batchRemainingQty <= stock.
+    const sorted = [...batches].sort((a, b) =>
+      (a.purchaseDate || '').localeCompare(b.purchaseDate || '')
+    );
+
+    let remainingCap = stock;
+    for (const b of sorted) {
+      if (remainingCap <= 0) break;
+      const bRem = roundStockQty(Math.min(remainingCap, Math.max(0, Number(b.remainingBaseQty) || 0)));
+      if (bRem <= 0) continue;
+      activeBatchCount += 1;
+      batchedQty = roundStockQty(batchedQty + bRem);
+      batchedValue = roundMoney(batchedValue + bRem * Math.max(0, Number(b.unitCostInBase) || 0));
+      remainingCap = roundStockQty(remainingCap - bRem);
+    }
+
+    const unbatchedQty = roundStockQty(Math.max(0, stock - batchedQty));
+    const unbatchedValue = roundMoney(unbatchedQty * Math.max(0, Number(p.purchasePrice) || 0));
+    const totalValue = roundMoney(batchedValue + unbatchedValue);
+    const effectiveUnitCost =
+      stock > 0 ? roundMoney(totalValue / stock) : Math.max(0, roundMoney(Number(p.purchasePrice) || 0));
+
+    totalBaseUnits = roundStockQty(totalBaseUnits + stock);
+    totalActiveBatchUnits = roundStockQty(totalActiveBatchUnits + batchedQty);
+    totalUnbatchedUnits = roundStockQty(totalUnbatchedUnits + unbatchedQty);
+    totalFifoCostValue = roundMoney(totalFifoCostValue + totalValue);
+    totalRetailValue = roundMoney(totalRetailValue + stock * Math.max(0, Number(p.salePrice) || 0));
+
+    byProductId.set(p.id, {
+      productId: p.id,
+      currentStock: stock,
+      batchedQty,
+      unbatchedQty,
+      activeBatchCount,
+      batchedValue,
+      unbatchedValue,
+      totalValue,
+      effectiveUnitCost,
+    });
+  }
+
+  return {
+    totalFifoCostValue,
+    totalRetailValue,
+    totalBaseUnits,
+    totalActiveBatchUnits,
+    totalUnbatchedUnits,
+    byProductId,
+  };
+}
+

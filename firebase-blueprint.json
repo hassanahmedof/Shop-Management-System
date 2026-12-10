@@ -290,6 +290,11 @@
         "totalPurchased": { "type": "number" },
         "totalPaid": { "type": "number" },
         "outstandingBalance": { "type": "number" },
+        "creditBalance": { "type": "number" },
+        "totalReturned": { "type": "number" },
+        "totalRefundedCash": { "type": "number" },
+        "totalCreditIssued": { "type": "number" },
+        "totalCreditApplied": { "type": "number" },
         "notes": { "type": "string", "maxLength": 500 },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
@@ -464,6 +469,11 @@
         "totalAmount": { "type": "number" },
         "amountPaid": { "type": "number" },
         "balanceDue": { "type": "number" },
+        "creditApplied": { "type": "number" },
+        "appliedCreditIds": { "type": "array" },
+        "returnedAmount": { "type": "number" },
+        "cashRefunded": { "type": "number" },
+        "creditIssued": { "type": "number" },
         "paymentMethod": { "type": "string", "enum": ["Cash", "Online"] },
         "totalQuantity": { "type": "number" },
         "itemCount": { "type": "number" },
@@ -497,6 +507,8 @@
         "expiryDate": { "type": "string", "maxLength": 20 },
         "purchasePricePerUnit": { "type": "number" },
         "lineTotal": { "type": "number" },
+        "returnedBaseQty": { "type": "number" },
+        "returnedAmount": { "type": "number" },
         "status": { "type": "string", "enum": ["completed", "cancelled"] },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
@@ -505,6 +517,101 @@
         "ownerUid", "purchaseId", "purchaseDate", "supplierId",
         "productId", "productName", "quantity", "purchasePricePerUnit",
         "lineTotal", "status", "createdAt", "updatedAt"
+      ]
+    },
+    "PurchaseReturn": {
+      "title": "PurchaseReturn",
+      "description": "Immutable supplier purchase return record deducting batch stock and allocating payable reduction, cash refund, or supplier credit.",
+      "type": "object",
+      "properties": {
+        "ownerUid": { "type": "string", "maxLength": 128 },
+        "returnNumber": { "type": "string", "maxLength": 40 },
+        "returnDate": { "type": "string", "pattern": "^\\d{4}-\\d{2}-\\d{2}$", "maxLength": 10 },
+        "purchaseId": { "type": "string", "maxLength": 128 },
+        "purchaseNumber": { "type": "string", "maxLength": 40 },
+        "supplierId": { "type": "string", "maxLength": 128 },
+        "supplierName": { "type": "string", "maxLength": 150 },
+        "refundMethod": { "type": "string", "enum": ["payable_reduction", "cash_refund", "supplier_credit", "mixed"] },
+        "paymentMethod": { "type": "string", "enum": ["Cash", "Online"] },
+        "totalReturnAmount": { "type": "number" },
+        "payableReductionAmount": { "type": "number" },
+        "cashRefundAmount": { "type": "number" },
+        "supplierCreditAmount": { "type": "number" },
+        "supplierCreditId": { "type": "string", "maxLength": 128 },
+        "totalBaseQuantity": { "type": "number" },
+        "itemCount": { "type": "number" },
+        "items": { "type": "array" },
+        "notes": { "type": "string", "maxLength": 500 },
+        "status": { "type": "string", "enum": ["completed"] },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "ownerUid", "returnNumber", "returnDate", "purchaseId", "purchaseNumber",
+        "supplierId", "supplierName", "refundMethod", "paymentMethod",
+        "totalReturnAmount", "payableReductionAmount", "cashRefundAmount", "supplierCreditAmount",
+        "totalBaseQuantity", "itemCount", "items", "notes", "status", "createdAt"
+      ]
+    },
+    "SupplierCredit": {
+      "title": "SupplierCredit",
+      "description": "Supplier credit issued on purchase returns and tracked cleanly until applied to future purchases from the same supplier.",
+      "type": "object",
+      "properties": {
+        "ownerUid": { "type": "string", "maxLength": 128 },
+        "creditNumber": { "type": "string", "maxLength": 40 },
+        "creditDate": { "type": "string", "pattern": "^\\d{4}-\\d{2}-\\d{2}$", "maxLength": 10 },
+        "supplierId": { "type": "string", "maxLength": 128 },
+        "supplierName": { "type": "string", "maxLength": 150 },
+        "sourceReturnId": { "type": "string", "maxLength": 128 },
+        "sourceReturnNumber": { "type": "string", "maxLength": 40 },
+        "sourcePurchaseId": { "type": "string", "maxLength": 128 },
+        "sourcePurchaseNumber": { "type": "string", "maxLength": 40 },
+        "originalAmount": { "type": "number" },
+        "remainingAmount": { "type": "number" },
+        "usedAmount": { "type": "number" },
+        "status": { "type": "string", "enum": ["available", "partial", "exhausted"] },
+        "appliedPurchaseIds": { "type": "array" },
+        "notes": { "type": "string", "maxLength": 500 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "ownerUid", "creditNumber", "creditDate", "supplierId", "supplierName",
+        "sourceReturnId", "sourceReturnNumber", "sourcePurchaseId", "sourcePurchaseNumber",
+        "originalAmount", "remainingAmount", "usedAmount", "status",
+        "appliedPurchaseIds", "notes", "createdAt", "updatedAt"
+      ]
+    },
+    "OwnerWithdrawal": {
+      "title": "OwnerWithdrawal",
+      "description": "Immutable owner personal-use stock withdrawal tracked at FIFO batch cost separately from sales and operating expenses.",
+      "type": "object",
+      "properties": {
+        "ownerUid": { "type": "string", "maxLength": 128 },
+        "withdrawalNumber": { "type": "string", "maxLength": 40 },
+        "withdrawalDate": { "type": "string", "pattern": "^\\d{4}-\\d{2}-\\d{2}$", "maxLength": 10 },
+        "productId": { "type": "string", "maxLength": 128 },
+        "productName": { "type": "string", "maxLength": 180 },
+        "quantity": { "type": "number" },
+        "unitName": { "type": "string", "maxLength": 40 },
+        "unitQuantity": { "type": "number" },
+        "conversionFactor": { "type": "number" },
+        "baseQuantity": { "type": "number" },
+        "unitCost": { "type": "number" },
+        "totalCost": { "type": "number" },
+        "batchAllocations": { "type": "array" },
+        "withdrawnBy": { "type": "string", "maxLength": 120 },
+        "reason": { "type": "string", "maxLength": 200 },
+        "notes": { "type": "string", "maxLength": 500 },
+        "previousStock": { "type": "number" },
+        "newStock": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "ownerUid", "withdrawalNumber", "withdrawalDate", "productId", "productName",
+        "quantity", "unitName", "unitQuantity", "conversionFactor", "baseQuantity",
+        "unitCost", "totalCost", "batchAllocations", "withdrawnBy", "reason", "notes",
+        "previousStock", "newStock", "createdAt"
       ]
     },
     "ExpenseCategory": {
@@ -550,7 +657,7 @@
         "productId": { "type": "string", "maxLength": 128 },
         "productName": { "type": "string", "maxLength": 180 },
         "movementDate": { "type": "string", "pattern": "^\\d{4}-\\d{2}-\\d{2}$", "maxLength": 10 },
-        "movementType": { "type": "string", "enum": ["sale", "sale_edit", "sale_cancel", "purchase", "purchase_cancel", "adjustment_add", "adjustment_reduce", "adjustment_damaged", "adjustment_expired", "adjustment_missing", "initial_stock"] },
+        "movementType": { "type": "string", "enum": ["sale", "sale_edit", "sale_cancel", "purchase", "purchase_cancel", "purchase_return", "adjustment_add", "adjustment_reduce", "adjustment_damaged", "adjustment_expired", "adjustment_missing", "owner_withdrawal", "initial_stock"] },
         "quantityChange": { "type": "number" },
         "previousStock": { "type": "number" },
         "newStock": { "type": "number" },
@@ -558,6 +665,8 @@
         "unitQuantity": { "type": "number" },
         "conversionFactor": { "type": "number" },
         "baseQuantity": { "type": "number" },
+        "unitCost": { "type": "number" },
+        "totalCost": { "type": "number" },
         "referenceId": { "type": "string", "maxLength": 128 },
         "notes": { "type": "string", "maxLength": 500 },
         "createdAt": { "type": "string", "format": "date-time" }
@@ -582,6 +691,9 @@
         "unitQuantity": { "type": "number" },
         "conversionFactor": { "type": "number" },
         "baseQuantity": { "type": "number" },
+        "unitCost": { "type": "number" },
+        "totalCost": { "type": "number" },
+        "batchAllocations": { "type": "array" },
         "reason": { "type": "string", "minLength": 1, "maxLength": 200 },
         "notes": { "type": "string", "maxLength": 500 },
         "previousStock": { "type": "number" },
@@ -902,6 +1014,18 @@
     "/shops/{shopId}/purchaseItems/{purchaseItemId}": {
       "schema": { "$ref": "#/entities/PurchaseItem" },
       "description": "Purchase line items."
+    },
+    "/shops/{shopId}/purchaseReturns/{returnId}": {
+      "schema": { "$ref": "#/entities/PurchaseReturn" },
+      "description": "Immutable supplier purchase returns."
+    },
+    "/shops/{shopId}/supplierCredits/{creditId}": {
+      "schema": { "$ref": "#/entities/SupplierCredit" },
+      "description": "Supplier credit balances from purchase returns."
+    },
+    "/shops/{shopId}/ownerWithdrawals/{withdrawalId}": {
+      "schema": { "$ref": "#/entities/OwnerWithdrawal" },
+      "description": "Immutable owner personal-use stock withdrawals."
     },
     "/shops/{shopId}/expenseCategories/{expenseCategoryId}": {
       "schema": { "$ref": "#/entities/ExpenseCategory" },

@@ -1,4 +1,4 @@
-import { Ban, CheckCircle2, ChevronDown, ChevronRight, Edit3, Filter, Plus, Search, Trash2, Wallet, X } from 'lucide-react';
+import { Ban, CheckCircle2, ChevronDown, ChevronRight, Edit3, Filter, Plus, RotateCcw, Search, Ticket, Trash2, Wallet, X } from 'lucide-react';
 import { useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from 'react';
 import { CompactExpandableRow, CompactSection } from '../components/CompactSection';
 import { SearchableSelect, type SearchableSelectOption } from '../components/SearchableSelect';
@@ -7,6 +7,10 @@ import { useAuth } from '../contexts/AuthContext';
 import { useShopData } from '../contexts/ShopDataContext';
 import { useToast } from '../contexts/ToastContext';
 import { fetchPurchaseItemsByPurchaseId } from '../services/ledgerQueryService';
+import {
+  computePurchaseBatchRemainingSummary,
+  createPurchaseReturn,
+} from '../services/purchaseReturnService';
 import {
   computeTopActivityValues,
   queryOwnerCollectionSlice,
@@ -57,6 +61,8 @@ export function PurchasesPage() {
     suppliers,
     purchases,
     purchaseItems,
+    purchaseReturns = [],
+    supplierCredits = [],
     inventoryBatches = [],
     hotWindowCutoffIso,
     ensureDateRangeLoaded,
@@ -75,6 +81,7 @@ export function PurchasesPage() {
   const [supplierId, setSupplierId] = useState('');
   const [paymentMethod, setPaymentMethod] = useState<PaymentMethod>('Cash');
   const [amountPaid, setAmountPaid] = useState('');
+  const [selectedCreditIds, setSelectedCreditIds] = useState<string[]>([]);
   const [notes, setNotes] = useState('');
   const [rows, setRows] = useState<PurchaseRowDraft[]>([]);
   const [expandedRowKey, setExpandedRowKey] = useState<string | null>(null);
@@ -111,9 +118,30 @@ export function PurchasesPage() {
   const [settlingPurchase, setSettlingPurchase] = useState<Purchase | null>(null);
   const [settleAmount, setSettleAmount] = useState('');
   const [settleMethod, setSettleMethod] = useState<PaymentMethod>('Cash');
+  const [settleCreditIds, setSettleCreditIds] = useState<string[]>([]);
   const [settleErr, setSettleErr] = useState<string | null>(null);
   const [settling, setSettling] = useState(false);
   const settlingLockRef = useRef(false);
+
+  // Purchase Return Modal
+  const [returningPurchase, setReturningPurchase] = useState<Purchase | null>(null);
+  const [returnDate, setReturnDate] = useState(todayIso);
+  const [returnLineInputs, setReturnLineInputs] = useState<
+    Record<string, { qty: string; unitName: string; conversionFactor: number; reason: string }>
+  >({});
+  const [returnSettlementMode, setReturnSettlementMode] = useState<
+    'payable_reduction' | 'cash_refund' | 'supplier_credit' | 'mixed'
+  >('supplier_credit');
+  const [returnPaymentMethod, setReturnPaymentMethod] = useState<PaymentMethod>('Cash');
+  const [returnPayableSplit, setReturnPayableSplit] = useState('0');
+  const [returnCashSplit, setReturnCashSplit] = useState('0');
+  const [returnCreditSplit, setReturnCreditSplit] = useState('0');
+  const [returnNotes, setReturnNotes] = useState('');
+  const [returnErr, setReturnErr] = useState<string | null>(null);
+  const [submittingReturn, setSubmittingReturn] = useState(false);
+  const returnLockRef = useRef(false);
+  const [returnsTab, setReturnsTab] = useState<'returns' | 'credits'>('returns');
+  const [expandedReturnId, setExpandedReturnId] = useState<string | null>(null);
 
   const [dbFallbackProducts, setDbFallbackProducts] = useState<Product[] | null>(null);
   const [dbFallbackSuppliers, setDbFallbackSuppliers] = useState<Supplier[] | null>(null);
@@ -256,6 +284,17 @@ export function PurchasesPage() {
     [activeShopId, purchaseItemsByPo]
   );
 
+  const openCreditsBySupplier = useMemo(() => {
+    const map = new Map<string, typeof supplierCredits>();
+    for (const c of supplierCredits) {
+      if (c.status === 'exhausted' || Math.round(c.remainingAmount || 0) <= 0) continue;
+      const arr = map.get(c.supplierId) || [];
+      arr.push(c);
+      map.set(c.supplierId, arr);
+    }
+    return map;
+  }, [supplierCredits]);
+
   const totalPurchaseAmount = useMemo(() => {
     let total = 0;
     for (const r of rows) {
@@ -268,9 +307,27 @@ export function PurchasesPage() {
     return total;
   }, [rows]);
 
+  const supplierOpenCredits = useMemo(
+    () => (supplierId ? openCreditsBySupplier.get(supplierId) || [] : []),
+    [supplierId, openCreditsBySupplier]
+  );
+
+  const selectedCreditTotal = useMemo(() => {
+    if (!supplierOpenCredits.length || !selectedCreditIds.length) return 0;
+    const picked = new Set(selectedCreditIds);
+    const rawSum = supplierOpenCredits
+      .filter((c) => picked.has(c.id))
+      .reduce((acc, c) => acc + Math.max(0, Math.round(c.remainingAmount || 0)), 0);
+    return Math.min(totalPurchaseAmount, rawSum);
+  }, [supplierOpenCredits, selectedCreditIds, totalPurchaseAmount]);
+
+  const maxCashAfterCredit = Math.max(0, roundMoneyUp(totalPurchaseAmount - selectedCreditTotal));
   const parsedPaid =
-    amountPaid === '' ? totalPurchaseAmount : Math.max(0, roundMoneyUp(Number(amountPaid) || 0));
-  const balanceDue = Math.max(0, roundMoneyUp(totalPurchaseAmount - parsedPaid));
+    amountPaid === '' ? maxCashAfterCredit : Math.max(0, roundMoneyUp(Number(amountPaid) || 0));
+  const balanceDue = Math.max(
+    0,
+    roundMoneyUp(totalPurchaseAmount - selectedCreditTotal - parsedPaid)
+  );
 
   const updateRowProduct = (key: string, productId: string) => {
     const prod = productMap.get(productId);
@@ -474,6 +531,13 @@ export function PurchasesPage() {
       });
     }
 
+    if (parsedPaid > maxCashAfterCredit) {
+      setError(
+        `Amount paid (${formatPKR(parsedPaid)}) plus selected supplier credit (${formatPKR(selectedCreditTotal)}) cannot exceed total purchase amount (${formatPKR(totalPurchaseAmount)}).`
+      );
+      return;
+    }
+
     const hasSellPriceEdit = items.some((item) => item.salePricePerUnit !== undefined);
     submitLockRef.current = true;
     setSubmitting(true);
@@ -483,12 +547,14 @@ export function PurchasesPage() {
         supplierId,
         paymentMethod,
         amountPaid: parsedPaid,
+        applyCreditIds: selectedCreditIds,
         notes,
         items,
       });
       setRows([]);
       setExpandedRowKey(null);
       setAmountPaid('');
+      setSelectedCreditIds([]);
       setNotes('');
       setSuccess('Purchase recorded, FIFO batch & inventory increased, and supplier balance updated.');
       showToast({
@@ -538,23 +604,268 @@ export function PurchasesPage() {
     }
   };
 
+  const settleOpenCredits = useMemo(() => {
+    if (!settlingPurchase) return [];
+    const list = openCreditsBySupplier.get(settlingPurchase.supplierId) || [];
+    return list.filter(
+      (c) => !Array.isArray(c.appliedPurchaseIds) || !c.appliedPurchaseIds.includes(settlingPurchase.id)
+    );
+  }, [settlingPurchase, openCreditsBySupplier]);
+
+  const settleCreditAppliedPreview = useMemo(() => {
+    if (!settlingPurchase || !settleCreditIds.length) return 0;
+    const picked = new Set(settleCreditIds);
+    const raw = settleOpenCredits
+      .filter((c) => picked.has(c.id))
+      .reduce((acc, c) => acc + Math.max(0, Math.round(c.remainingAmount || 0)), 0);
+    return Math.min(roundMoneyUp(settlingPurchase.balanceDue), raw);
+  }, [settlingPurchase, settleOpenCredits, settleCreditIds]);
+
+  const openSettleModal = (po: Purchase) => {
+    setSettlingPurchase(po);
+    setSettleCreditIds([]);
+    setSettleAmount(String(roundMoneyUp(po.balanceDue)));
+    setSettleMethod('Cash');
+    setSettleErr(null);
+  };
+
   const handleSettle = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!activeShopId || !settlingPurchase || settlingLockRef.current) return;
     setSettleErr(null);
+    const cashPay = roundMoneyUp(Math.max(0, Number(settleAmount) || 0));
+    if (cashPay <= 0 && settleCreditIds.length === 0) {
+      setSettleErr('Enter a payment amount or select at least one supplier credit.');
+      return;
+    }
     settlingLockRef.current = true;
     setSettling(true);
     try {
-      await settlePurchaseBalance(activeShopId, settlingPurchase, Number(settleAmount) || 0, settleMethod);
+      await settlePurchaseBalance(activeShopId, settlingPurchase, cashPay, settleMethod, {
+        applyCreditIds: settleCreditIds,
+      });
       if (settlingPurchase.purchaseDate < hotWindowCutoffIso) {
         await syncHistoricalPurchaseRecord(settlingPurchase.id);
       }
       setSettlingPurchase(null);
+      setSettleCreditIds([]);
+      showToast({
+        title: 'Purchase balance updated',
+        message: `${settlingPurchase.purchaseNumber} settled successfully.`,
+        tone: 'success',
+      });
     } catch (err) {
       setSettleErr(err instanceof Error ? err.message : 'Failed to record payment.');
     } finally {
       settlingLockRef.current = false;
       setSettling(false);
+    }
+  };
+
+  const returningPoSummaries = useMemo(() => {
+    if (!returningPurchase) return [];
+    const poItems = purchaseItemsByPo.get(returningPurchase.id) || [];
+    const poBatches = inventoryBatches.filter((b) => b.purchaseId === returningPurchase.id);
+    return computePurchaseBatchRemainingSummary(poItems, poBatches, productMap);
+  }, [returningPurchase, purchaseItemsByPo, inventoryBatches, productMap]);
+
+  const returnCalculatedPreview = useMemo(() => {
+    let totalAmount = 0;
+    const lineTotals = new Map<string, number>();
+    const lineBaseQtys = new Map<string, number>();
+    for (const row of returningPoSummaries) {
+      const inp = returnLineInputs[row.purchaseItem.id];
+      const qty = roundStockQty(Number(inp?.qty) || 0);
+      const conv = roundStockQty(Number(inp?.conversionFactor) || 1);
+      const baseQty = roundStockQty(qty * conv);
+      if (baseQty <= 0) continue;
+      const itemUnreturnedCap = roundStockQty(
+        Math.max(0, row.originalBaseQty - row.alreadyReturnedBaseQty)
+      );
+      const lineAmt =
+        baseQty >= itemUnreturnedCap
+          ? row.remainingReturnableAmount
+          : Math.min(
+              row.remainingReturnableAmount,
+              Math.max(0, Math.round(baseQty * row.unitCostInBase))
+            );
+      lineTotals.set(row.purchaseItem.id, lineAmt);
+      lineBaseQtys.set(row.purchaseItem.id, baseQty);
+      totalAmount += lineAmt;
+    }
+    return { totalAmount, lineTotals, lineBaseQtys };
+  }, [returningPoSummaries, returnLineInputs]);
+
+  const openReturnModal = async (po: Purchase) => {
+    setReturningPurchase(po);
+    setReturnDate(todayIso);
+    setReturnNotes('');
+    setReturnErr(null);
+    setReturnPayableSplit('0');
+    setReturnCashSplit('0');
+    setReturnCreditSplit('0');
+    setReturnPaymentMethod('Cash');
+    setReturnSettlementMode(po.balanceDue > 0 ? 'payable_reduction' : 'supplier_credit');
+    await ensurePurchaseItemsLoaded(po);
+    const items = purchaseItemsByPo.get(po.id) || [];
+    const initial: Record<
+      string,
+      { qty: string; unitName: string; conversionFactor: number; reason: string }
+    > = {};
+    for (const item of items) {
+      const prod = productMap.get(item.productId);
+      const baseUnit = getEffectiveBaseUnit(prod);
+      initial[item.id] = {
+        qty: '',
+        unitName: baseUnit,
+        conversionFactor: 1,
+        reason: 'Low demand',
+      };
+    }
+    setReturnLineInputs(initial);
+  };
+
+  useEffect(() => {
+    if (!returningPurchase) return;
+    setReturnLineInputs((prev) => {
+      let changed = false;
+      const next = { ...prev };
+      for (const s of returningPoSummaries) {
+        if (!next[s.purchaseItem.id]) {
+          const prod = productMap.get(s.purchaseItem.productId);
+          next[s.purchaseItem.id] = {
+            qty: '',
+            unitName: getEffectiveBaseUnit(prod),
+            conversionFactor: 1,
+            reason: 'Low demand',
+          };
+          changed = true;
+        }
+      }
+      return changed ? next : prev;
+    });
+  }, [returningPurchase, returningPoSummaries, productMap]);
+
+  const resolvedReturnAmounts = useMemo(() => {
+    const total = returnCalculatedPreview.totalAmount;
+    const poDue = Math.max(0, Math.round(returningPurchase?.balanceDue || 0));
+    if (total <= 0) {
+      return { payable: 0, cash: 0, credit: 0, diff: 0 };
+    }
+    if (returnSettlementMode === 'payable_reduction') {
+      const payable = Math.min(total, poDue);
+      const credit = Math.max(0, total - payable);
+      return { payable, cash: 0, credit, diff: 0 };
+    }
+    if (returnSettlementMode === 'cash_refund') {
+      return { payable: 0, cash: total, credit: 0, diff: 0 };
+    }
+    if (returnSettlementMode === 'supplier_credit') {
+      return { payable: 0, cash: 0, credit: total, diff: 0 };
+    }
+    const payable = Math.max(0, Math.round(Number(returnPayableSplit) || 0));
+    const cash = Math.max(0, Math.round(Number(returnCashSplit) || 0));
+    const credit = Math.max(0, Math.round(Number(returnCreditSplit) || 0));
+    return { payable, cash, credit, diff: total - (payable + cash + credit) };
+  }, [
+    returningPurchase,
+    returnCalculatedPreview.totalAmount,
+    returnSettlementMode,
+    returnPayableSplit,
+    returnCashSplit,
+    returnCreditSplit,
+  ]);
+
+  const handleSubmitReturn = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!activeShopId || !returningPurchase || returnLockRef.current) return;
+    setReturnErr(null);
+
+    const itemsPayload: Array<{
+      purchaseItemId: string;
+      batchId: string;
+      unitName?: string;
+      conversionFactor?: number;
+      quantity: number;
+      reason: string;
+    }> = [];
+
+    for (const row of returningPoSummaries) {
+      const inp = returnLineInputs[row.purchaseItem.id];
+      const qty = roundStockQty(Number(inp?.qty) || 0);
+      if (qty <= 0) continue;
+      if (!row.batch) {
+        setReturnErr(`No active batch found for "${row.purchaseItem.productName}".`);
+        return;
+      }
+      const conv = roundStockQty(Number(inp?.conversionFactor) || 1);
+      const baseQty = roundStockQty(qty * conv);
+      if (baseQty > row.returnableBaseQty) {
+        setReturnErr(
+          `Return quantity for "${row.purchaseItem.productName}" (${baseQty}) exceeds returnable limit (${row.returnableBaseQty}).`
+        );
+        return;
+      }
+      if (!(inp?.reason || '').trim()) {
+        setReturnErr(`Please enter a return reason for "${row.purchaseItem.productName}".`);
+        return;
+      }
+      itemsPayload.push({
+        purchaseItemId: row.purchaseItem.id,
+        batchId: row.batch.id,
+        unitName: inp.unitName,
+        conversionFactor: conv,
+        quantity: qty,
+        reason: inp.reason.trim(),
+      });
+    }
+
+    if (itemsPayload.length === 0) {
+      setReturnErr('Enter a return quantity for at least one item.');
+      return;
+    }
+
+    const { payable, cash, credit, diff } = resolvedReturnAmounts;
+    if (diff !== 0) {
+      setReturnErr(
+        `Settlement split must equal total return value (${formatPKR(returnCalculatedPreview.totalAmount)}).`
+      );
+      return;
+    }
+    if (payable > Math.round(returningPurchase.balanceDue || 0)) {
+      setReturnErr(
+        `Payable reduction (${formatPKR(payable)}) cannot exceed PO balance due (${formatPKR(returningPurchase.balanceDue)}).`
+      );
+      return;
+    }
+
+    returnLockRef.current = true;
+    setSubmittingReturn(true);
+    try {
+      const res = await createPurchaseReturn(activeShopId, {
+        purchaseId: returningPurchase.id,
+        returnDate,
+        paymentMethod: returnPaymentMethod,
+        payableReductionAmount: payable,
+        cashRefundAmount: cash,
+        supplierCreditAmount: credit,
+        notes: returnNotes,
+        items: itemsPayload,
+      });
+      if (returningPurchase.purchaseDate < hotWindowCutoffIso) {
+        await syncHistoricalPurchaseRecord(returningPurchase.id);
+      }
+      setReturningPurchase(null);
+      showToast({
+        title: 'Purchase return recorded',
+        message: `${res.returnNumber} · ${formatPKR(res.totalReturnAmount)} adjusted.`,
+        tone: 'success',
+      });
+    } catch (err) {
+      setReturnErr(err instanceof Error ? err.message : 'Failed to record purchase return.');
+    } finally {
+      returnLockRef.current = false;
+      setSubmittingReturn(false);
     }
   };
 
@@ -619,6 +930,9 @@ export function PurchasesPage() {
     const totalPurchased = suppliers.reduce((acc, s) => roundMoney(acc + (s.totalPurchased || 0)), 0);
     const totalPaid = suppliers.reduce((acc, s) => roundMoney(acc + (s.totalPaid || 0)), 0);
     const totalOwed = suppliers.reduce((acc, s) => roundMoney(acc + (s.outstandingBalance || 0)), 0);
+    const totalCredits = supplierCredits
+      .filter((c) => c.status !== 'exhausted' && Math.round(c.remainingAmount || 0) > 0)
+      .reduce((acc, c) => acc + Math.max(0, Math.round(c.remainingAmount || 0)), 0);
     const withBalanceCount = suppliers.filter((s) => (s.outstandingBalance || 0) > 0).length;
 
     const openUnpaidBySupplier = new Map<string, Purchase>();
@@ -642,12 +956,13 @@ export function PurchasesPage() {
       totalPurchased,
       totalPaid,
       totalOwed,
+      totalCredits,
       withBalanceCount,
       openUnpaidCount,
       openUnpaidBySupplier,
       sortedSuppliers,
     };
-  }, [suppliers, purchases]);
+  }, [suppliers, purchases, supplierCredits]);
 
   const [showUnpaidOnly, setShowUnpaidOnly] = useState(false);
 
@@ -710,7 +1025,7 @@ export function PurchasesPage() {
         }
         bodyClassName="p-3.5 sm:p-4"
       >
-        <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+        <div className="grid grid-cols-2 lg:grid-cols-5 gap-3">
           <div>
             <div className="text-[11px] font-medium text-[var(--cm-text-muted)]">Total Owed</div>
             <div
@@ -722,6 +1037,16 @@ export function PurchasesPage() {
             </div>
             <div className="text-[11px] text-[var(--cm-text-muted)]">
               {supplierStats.totalOwed > 0 ? 'Upcoming dues' : 'All settled'}
+            </div>
+          </div>
+
+          <div>
+            <div className="text-[11px] font-medium text-[var(--cm-text-muted)]">Supplier Credits</div>
+            <div className="text-base sm:text-xl font-bold font-mono-num tabular-nums text-[var(--cm-info)] truncate">
+              {formatPKR(supplierStats.totalCredits)}
+            </div>
+            <div className="text-[11px] text-[var(--cm-text-muted)]">
+              Available on next PO
             </div>
           </div>
 
@@ -844,7 +1169,10 @@ export function PurchasesPage() {
                 suggestedValues={frequentSupplierIds}
                 options={supplierOptions}
                 value={supplierId}
-                onChange={(val) => setSupplierId(val)}
+                onChange={(val) => {
+                  setSupplierId(val);
+                  setSelectedCreditIds([]);
+                }}
                 placeholder="Search supplier..."
                 searchPlaceholder="Type supplier name or phone..."
                 noResultsMessage="No matching suppliers found"
@@ -860,7 +1188,7 @@ export function PurchasesPage() {
                 type="number"
                 min={0}
                 step="0.01"
-                placeholder={`Full (${totalPurchaseAmount})`}
+                placeholder={`Remaining (${maxCashAfterCredit})`}
                 value={amountPaid}
                 onChange={(e) => setAmountPaid(e.target.value)}
                 onBlur={(e) => {
@@ -875,6 +1203,61 @@ export function PurchasesPage() {
               />
             </div>
           </div>
+
+          {supplierOpenCredits.length > 0 && (
+            <div className="p-3 rounded-xl border border-[var(--cm-info-border,var(--cm-accent-border))] bg-[var(--cm-bg-subtle)] space-y-2">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-1.5 text-xs font-semibold text-[var(--cm-text-primary)]">
+                  <Ticket className="w-3.5 h-3.5 text-[var(--cm-info)]" />
+                  <span>Available Supplier Credits ({formatNumber(supplierOpenCredits.length)})</span>
+                </div>
+                {selectedCreditTotal > 0 && (
+                  <span className="text-xs font-semibold font-mono-num text-[var(--cm-info)]">
+                    Applied: {formatPKR(selectedCreditTotal)}
+                  </span>
+                )}
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2">
+                {supplierOpenCredits.map((c) => {
+                  const checked = selectedCreditIds.includes(c.id);
+                  return (
+                    <label
+                      key={c.id}
+                      className={`flex items-center justify-between gap-2 px-2.5 py-2 rounded-lg border text-xs cursor-pointer transition-colors ${
+                        checked
+                          ? 'cm-surface border-[var(--cm-accent-border)] bg-[var(--cm-accent-soft)]'
+                          : 'cm-surface border-[var(--cm-border)] hover:bg-[var(--cm-bg-hover)]'
+                      }`}
+                    >
+                      <span className="flex items-center gap-2 min-w-0">
+                        <input
+                          type="checkbox"
+                          checked={checked}
+                          onChange={(e) => {
+                            setSelectedCreditIds((prev) =>
+                              e.target.checked ? [...prev, c.id] : prev.filter((id) => id !== c.id)
+                            );
+                          }}
+                          className="rounded border-[var(--cm-border-strong)]"
+                        />
+                        <span className="truncate">
+                          <span className="font-mono-num font-semibold text-[var(--cm-text-primary)]">
+                            {c.creditNumber}
+                          </span>
+                          <span className="block text-[10px] text-[var(--cm-text-muted)]">
+                            {formatDateDDMMYYYY(c.creditDate)} · From {c.sourceReturnNumber}
+                          </span>
+                        </span>
+                      </span>
+                      <span className="font-mono-num font-bold text-[var(--cm-info)] shrink-0">
+                        {formatPKR(c.remainingAmount)}
+                      </span>
+                    </label>
+                  );
+                })}
+              </div>
+            </div>
+          )}
 
           {showNewSupplier && (
             <div className="p-3 cm-subtle border rounded-lg grid grid-cols-1 sm:grid-cols-5 gap-2 items-end">
@@ -1345,6 +1728,14 @@ export function PurchasesPage() {
                   {formatPKR(totalPurchaseAmount)}
                 </div>
               </div>
+              {selectedCreditTotal > 0 && (
+                <div className="border-l border-[var(--cm-border)] pl-3 sm:pl-4">
+                  <div className="text-[11px] text-[var(--cm-text-muted)] leading-tight">Credit Applied</div>
+                  <div className="text-xs sm:text-sm font-bold font-mono-num tabular-nums leading-tight text-[var(--cm-info)]">
+                    {formatPKR(selectedCreditTotal)}
+                  </div>
+                </div>
+              )}
               <div className="border-l border-[var(--cm-border)] pl-3 sm:pl-4">
                 <div className="text-[11px] text-[var(--cm-text-muted)] leading-tight">Balance Due</div>
                 <div
@@ -1381,6 +1772,10 @@ export function PurchasesPage() {
             {renderedSuppliers.map((s) => {
               const firstUnpaidPo = supplierStats.openUnpaidBySupplier.get(s.id);
               const hasDue = (s.outstandingBalance || 0) > 0;
+              const supCredit = (openCreditsBySupplier.get(s.id) || []).reduce(
+                (acc, c) => acc + Math.max(0, Math.round(c.remainingAmount || 0)),
+                0
+              );
               return (
                 <CompactExpandableRow
                   key={s.id}
@@ -1391,7 +1786,9 @@ export function PurchasesPage() {
                       {formatPKR(s.outstandingBalance)}
                     </span>
                   }
-                  rightSecondary={hasDue ? 'Payment Due' : 'Settled'}
+                  rightSecondary={
+                    supCredit > 0 ? `Credit: ${formatPKR(supCredit)}` : hasDue ? 'Payment Due' : 'Settled'
+                  }
                   isExpanded={expandedSupplierId === s.id}
                   onToggle={() =>
                     setExpandedSupplierId((cur) => (cur === s.id ? null : s.id))
@@ -1411,6 +1808,14 @@ export function PurchasesPage() {
                             {formatPKR(s.totalPaid)}
                           </span>
                         </div>
+                        {supCredit > 0 && (
+                          <div className="col-span-2">
+                            <span className="text-[var(--cm-text-muted)]">Available Credit:</span>{' '}
+                            <span className="font-mono-num font-semibold text-[var(--cm-info)]">
+                              {formatPKR(supCredit)}
+                            </span>
+                          </div>
+                        )}
                       </div>
                       <div className="flex items-center justify-end gap-2">
                         <button
@@ -1423,12 +1828,7 @@ export function PurchasesPage() {
                         {firstUnpaidPo ? (
                           <button
                             type="button"
-                            onClick={() => {
-                              setSettlingPurchase(firstUnpaidPo);
-                              setSettleAmount(String(roundMoneyUp(firstUnpaidPo.balanceDue)));
-                              setSettleMethod('Cash');
-                              setSettleErr(null);
-                            }}
+                            onClick={() => openSettleModal(firstUnpaidPo)}
                             className="min-h-[36px] inline-flex items-center gap-1.5 px-3 py-1 text-xs font-semibold text-[var(--cm-accent-text)] cm-surface border border-[var(--cm-accent-border)] rounded-lg cursor-pointer"
                           >
                             <CheckCircle2 className="w-3.5 h-3.5" /> Pay Due
@@ -1460,6 +1860,7 @@ export function PurchasesPage() {
                   <th className="py-2.5 px-3 text-right">Total Purchased</th>
                   <th className="py-2.5 px-3 text-right">Total Paid</th>
                   <th className="py-2.5 px-3 text-right">Outstanding</th>
+                  <th className="py-2.5 px-3 text-right">Credit</th>
                   <th className="py-2.5 px-3">Status</th>
                   <th className="py-2.5 px-3 text-right">Action</th>
                 </tr>
@@ -1468,6 +1869,10 @@ export function PurchasesPage() {
                 {renderedSuppliers.map((s) => {
                   const firstUnpaidPo = supplierStats.openUnpaidBySupplier.get(s.id);
                   const hasDue = (s.outstandingBalance || 0) > 0;
+                  const supCredit = (openCreditsBySupplier.get(s.id) || []).reduce(
+                    (acc, c) => acc + Math.max(0, Math.round(c.remainingAmount || 0)),
+                    0
+                  );
                   return (
                     <tr key={s.id} className="hover:bg-[var(--cm-bg-hover)]">
                       <td className="py-2 px-3 font-medium text-[var(--cm-text-primary)]">{s.name}</td>
@@ -1486,6 +1891,13 @@ export function PurchasesPage() {
                         }`}
                       >
                         {formatPKR(s.outstandingBalance)}
+                      </td>
+                      <td
+                        className={`py-2 px-3 text-right font-mono-num tabular-nums font-semibold ${
+                          supCredit > 0 ? 'text-[var(--cm-info)]' : 'text-[var(--cm-text-muted)]'
+                        }`}
+                      >
+                        {supCredit > 0 ? formatPKR(supCredit) : '—'}
                       </td>
                       <td
                         className={`py-2 px-3 text-xs font-semibold whitespace-nowrap ${
@@ -1508,12 +1920,7 @@ export function PurchasesPage() {
                           {firstUnpaidPo ? (
                             <button
                               type="button"
-                              onClick={() => {
-                                setSettlingPurchase(firstUnpaidPo);
-                                setSettleAmount(String(roundMoneyUp(firstUnpaidPo.balanceDue)));
-                                setSettleMethod('Cash');
-                                setSettleErr(null);
-                              }}
+                              onClick={() => openSettleModal(firstUnpaidPo)}
                               className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium text-[var(--cm-accent-text)] border border-[var(--cm-border)] hover:bg-[var(--cm-accent-soft)] rounded cursor-pointer"
                             >
                               <CheckCircle2 className="w-3.5 h-3.5" /> Pay Due
@@ -1698,25 +2105,37 @@ export function PurchasesPage() {
                             );
                           })}
                         </div>
-                        <div className="flex items-center justify-between text-xs text-[var(--cm-text-secondary)]">
+                        <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-[var(--cm-text-secondary)]">
                           <span>
                             Paid: <strong className="font-mono-num text-[var(--cm-success)]">{formatPKR(p.amountPaid)}</strong>
                           </span>
+                          {(p.creditApplied || 0) > 0 && (
+                            <span>
+                              Credit: <strong className="font-mono-num text-[var(--cm-info)]">{formatPKR(p.creditApplied)}</strong>
+                            </span>
+                          )}
+                          {(p.returnedAmount || 0) > 0 && (
+                            <span>
+                              Returned: <strong className="font-mono-num text-[var(--cm-danger)]">{formatPKR(p.returnedAmount)}</strong>
+                            </span>
+                          )}
                           <span>
                             Due: <strong className="font-mono-num text-[var(--cm-warning)]">{formatPKR(p.balanceDue)}</strong>
                           </span>
                         </div>
                         {!isCancelled && (
-                          <div className="flex items-center justify-end gap-2">
+                          <div className="flex flex-wrap items-center justify-end gap-2">
+                            <button
+                              type="button"
+                              onClick={() => void openReturnModal(p)}
+                              className="min-h-[36px] inline-flex items-center gap-1 px-3 py-1 text-xs font-semibold text-[var(--cm-text-primary)] cm-surface border border-[var(--cm-border)] hover:bg-[var(--cm-bg-hover)] rounded-lg cursor-pointer"
+                            >
+                              <RotateCcw className="w-3.5 h-3.5" /> Return
+                            </button>
                             {p.balanceDue > 0 && (
                               <button
                                 type="button"
-                                onClick={() => {
-                                  setSettlingPurchase(p);
-                                  setSettleAmount(String(roundMoneyUp(p.balanceDue)));
-                                  setSettleMethod('Cash');
-                                  setSettleErr(null);
-                                }}
+                                onClick={() => openSettleModal(p)}
                                 className="min-h-[36px] inline-flex items-center gap-1 px-3 py-1 text-xs font-semibold text-[var(--cm-accent-text)] cm-surface border border-[var(--cm-accent-border)] rounded-lg cursor-pointer"
                               >
                                 <CheckCircle2 className="w-3.5 h-3.5" /> Pay Due
@@ -1773,7 +2192,12 @@ export function PurchasesPage() {
                           {formatDateDDMMYYYY(p.purchaseDate)}
                         </td>
                         <td className="py-2 px-3 font-mono-num text-xs font-medium text-[var(--cm-text-primary)]">
-                          {p.purchaseNumber}
+                          <div>{p.purchaseNumber}</div>
+                          {(p.returnedAmount || 0) > 0 && (
+                            <div className="text-[10px] text-[var(--cm-danger)]">
+                              Returned {formatPKR(p.returnedAmount)}
+                            </div>
+                          )}
                         </td>
                         <td className="py-2 px-3 text-[var(--cm-text-primary)]">
                           {supplierMap.get(p.supplierId)?.name || p.supplierName}
@@ -1785,7 +2209,12 @@ export function PurchasesPage() {
                           {formatPKR(p.totalAmount)}
                         </td>
                         <td className="py-2 px-3 text-right font-mono-num text-[var(--cm-success)]">
-                          {formatPKR(p.amountPaid)}
+                          <div>{formatPKR(p.amountPaid)}</div>
+                          {(p.creditApplied || 0) > 0 && (
+                            <div className="text-[10px] text-[var(--cm-info)]">
+                              +{formatPKR(p.creditApplied)} cr.
+                            </div>
+                          )}
                         </td>
                         <td
                           className={`py-2 px-3 text-right font-mono-num font-semibold ${
@@ -1802,15 +2231,18 @@ export function PurchasesPage() {
                         <td className="py-2 px-3 text-right whitespace-nowrap">
                           {!isCancelled && (
                             <div className="inline-flex items-center gap-1">
+                              <button
+                                type="button"
+                                onClick={() => void openReturnModal(p)}
+                                className="inline-flex items-center gap-1 px-2 py-1 text-xs font-medium text-[var(--cm-text-secondary)] border border-[var(--cm-border)] hover:bg-[var(--cm-bg-hover)] rounded cursor-pointer"
+                                title="Return unsold products from this PO"
+                              >
+                                <RotateCcw className="w-3.5 h-3.5" /> Return
+                              </button>
                               {p.balanceDue > 0 && (
                                 <button
                                   type="button"
-                                  onClick={() => {
-                                    setSettlingPurchase(p);
-                                    setSettleAmount(String(roundMoneyUp(p.balanceDue)));
-                                    setSettleMethod('Cash');
-                                    setSettleErr(null);
-                                  }}
+                                  onClick={() => openSettleModal(p)}
                                   className="inline-flex items-center gap-1 px-2 py-1 text-xs font-medium text-[var(--cm-accent-text)] border border-[var(--cm-border)] hover:bg-[var(--cm-accent-soft)] rounded cursor-pointer"
                                 >
                                   <CheckCircle2 className="w-3.5 h-3.5" /> Pay Due
@@ -1879,10 +2311,198 @@ export function PurchasesPage() {
         )}
       </CompactSection>
 
+      {/* Purchase Returns & Supplier Credits History */}
+      {(purchaseReturns.length > 0 || supplierCredits.length > 0) && (
+        <CompactSection
+          title="Purchase Returns & Supplier Credits"
+          subtitle="Supplier return audit trail and reusable credit balances"
+          icon={<RotateCcw className="w-4 h-4 text-[var(--cm-accent-text)]" />}
+          collapsible={true}
+          defaultOpen={false}
+          summary={`${formatNumber(purchaseReturns.length)} returns · ${formatPKR(supplierStats.totalCredits)} credit`}
+          actions={
+            <div className="flex items-center gap-1 p-0.5 bg-[var(--cm-bg-subtle)] border border-[var(--cm-border)] rounded-lg">
+              <button
+                type="button"
+                onClick={() => setReturnsTab('returns')}
+                className={`px-2.5 py-1 text-xs font-semibold rounded-md cursor-pointer ${
+                  returnsTab === 'returns'
+                    ? 'cm-surface border border-[var(--cm-border)] text-[var(--cm-text-primary)]'
+                    : 'text-[var(--cm-text-secondary)]'
+                }`}
+              >
+                Returns ({formatNumber(purchaseReturns.length)})
+              </button>
+              <button
+                type="button"
+                onClick={() => setReturnsTab('credits')}
+                className={`px-2.5 py-1 text-xs font-semibold rounded-md cursor-pointer ${
+                  returnsTab === 'credits'
+                    ? 'cm-surface border border-[var(--cm-border)] text-[var(--cm-text-primary)]'
+                    : 'text-[var(--cm-text-secondary)]'
+                }`}
+              >
+                Credits ({formatNumber(supplierCredits.length)})
+              </button>
+            </div>
+          }
+        >
+          {returnsTab === 'returns' ? (
+            purchaseReturns.length === 0 ? (
+              <div className="p-6 text-center text-xs text-[var(--cm-text-muted)]">
+                No purchase returns recorded yet.
+              </div>
+            ) : (
+              <>
+                <div className="md:hidden divide-y divide-[var(--cm-border)]">
+                  {purchaseReturns.slice(0, 50).map((ret) => (
+                    <CompactExpandableRow
+                      key={ret.id}
+                      title={`${ret.returnNumber} · ${ret.purchaseNumber}`}
+                      subtitle={`${formatDateDDMMYYYY(ret.returnDate)} · ${ret.supplierName}`}
+                      rightPrimary={formatPKR(ret.totalReturnAmount)}
+                      rightSecondary={ret.refundMethod.replace(/_/g, ' ')}
+                      isExpanded={expandedReturnId === ret.id}
+                      onToggle={() =>
+                        setExpandedReturnId((cur) => (cur === ret.id ? null : ret.id))
+                      }
+                      expandedContent={
+                        <div className="space-y-1.5 text-xs text-[var(--cm-text-secondary)]">
+                          <div className="grid grid-cols-3 gap-2 font-mono-num">
+                            <div>Payable: {formatPKR(ret.payableReductionAmount)}</div>
+                            <div>Cash: {formatPKR(ret.cashRefundAmount)}</div>
+                            <div>Credit: {formatPKR(ret.supplierCreditAmount)}</div>
+                          </div>
+                          {ret.items.map((it, idx) => (
+                            <div key={idx} className="flex justify-between gap-2">
+                              <span className="truncate">
+                                {it.productName} ({formatNumber(it.unitQuantity)} {it.unitName})
+                              </span>
+                              <span className="font-mono-num shrink-0">{formatPKR(it.lineTotal)}</span>
+                            </div>
+                          ))}
+                        </div>
+                      }
+                    />
+                  ))}
+                </div>
+                <div className="hidden md:block overflow-x-auto">
+                  <table className="w-full text-left border-collapse">
+                    <thead>
+                      <tr className="border-b border-[var(--cm-border)] bg-[var(--cm-bg-subtle)] text-xs font-semibold text-[var(--cm-text-secondary)]">
+                        <th className="py-2.5 px-3">Date</th>
+                        <th className="py-2.5 px-3">Return #</th>
+                        <th className="py-2.5 px-3">PO #</th>
+                        <th className="py-2.5 px-3">Supplier</th>
+                        <th className="py-2.5 px-3">Items</th>
+                        <th className="py-2.5 px-3 text-right">Payable Red.</th>
+                        <th className="py-2.5 px-3 text-right">Cash Refund</th>
+                        <th className="py-2.5 px-3 text-right">Credit Issued</th>
+                        <th className="py-2.5 px-3 text-right">Total</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-[var(--cm-border)] text-xs sm:text-sm">
+                      {purchaseReturns.slice(0, 50).map((ret) => (
+                        <tr key={ret.id} className="hover:bg-[var(--cm-bg-hover)]">
+                          <td className="py-2 px-3 font-mono-num text-xs text-[var(--cm-text-secondary)] whitespace-nowrap">
+                            {formatDateDDMMYYYY(ret.returnDate)}
+                          </td>
+                          <td className="py-2 px-3 font-mono-num text-xs font-medium text-[var(--cm-text-primary)]">
+                            {ret.returnNumber}
+                          </td>
+                          <td className="py-2 px-3 font-mono-num text-xs text-[var(--cm-text-secondary)]">
+                            {ret.purchaseNumber}
+                          </td>
+                          <td className="py-2 px-3 text-[var(--cm-text-primary)]">{ret.supplierName}</td>
+                          <td className="py-2 px-3 text-xs text-[var(--cm-text-secondary)] max-w-xs truncate">
+                            {ret.items.map((it) => `${it.productName} (${formatNumber(it.unitQuantity)} ${it.unitName})`).join(', ')}
+                          </td>
+                          <td className="py-2 px-3 text-right font-mono-num text-[var(--cm-text-secondary)]">
+                            {formatPKR(ret.payableReductionAmount)}
+                          </td>
+                          <td className="py-2 px-3 text-right font-mono-num text-[var(--cm-success)]">
+                            {formatPKR(ret.cashRefundAmount)}
+                          </td>
+                          <td className="py-2 px-3 text-right font-mono-num text-[var(--cm-info)]">
+                            {formatPKR(ret.supplierCreditAmount)}
+                          </td>
+                          <td className="py-2 px-3 text-right font-mono-num font-semibold text-[var(--cm-text-primary)]">
+                            {formatPKR(ret.totalReturnAmount)}
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              </>
+            )
+          ) : supplierCredits.length === 0 ? (
+            <div className="p-6 text-center text-xs text-[var(--cm-text-muted)]">
+              No supplier credits issued yet.
+            </div>
+          ) : (
+            <div className="overflow-x-auto">
+              <table className="w-full text-left border-collapse">
+                <thead>
+                  <tr className="border-b border-[var(--cm-border)] bg-[var(--cm-bg-subtle)] text-xs font-semibold text-[var(--cm-text-secondary)]">
+                    <th className="py-2.5 px-3">Date</th>
+                    <th className="py-2.5 px-3">Credit #</th>
+                    <th className="py-2.5 px-3">Supplier</th>
+                    <th className="py-2.5 px-3">Source Return</th>
+                    <th className="py-2.5 px-3 text-right">Original</th>
+                    <th className="py-2.5 px-3 text-right">Used</th>
+                    <th className="py-2.5 px-3 text-right">Remaining</th>
+                    <th className="py-2.5 px-3">Status</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-[var(--cm-border)] text-xs sm:text-sm">
+                  {supplierCredits.slice(0, 100).map((cr) => (
+                    <tr key={cr.id} className="hover:bg-[var(--cm-bg-hover)]">
+                      <td className="py-2 px-3 font-mono-num text-xs text-[var(--cm-text-secondary)] whitespace-nowrap">
+                        {formatDateDDMMYYYY(cr.creditDate)}
+                      </td>
+                      <td className="py-2 px-3 font-mono-num text-xs font-medium text-[var(--cm-text-primary)]">
+                        {cr.creditNumber}
+                      </td>
+                      <td className="py-2 px-3 text-[var(--cm-text-primary)]">{cr.supplierName}</td>
+                      <td className="py-2 px-3 font-mono-num text-xs text-[var(--cm-text-secondary)]">
+                        {cr.sourceReturnNumber} ({cr.sourcePurchaseNumber})
+                      </td>
+                      <td className="py-2 px-3 text-right font-mono-num text-[var(--cm-text-secondary)]">
+                        {formatPKR(cr.originalAmount)}
+                      </td>
+                      <td className="py-2 px-3 text-right font-mono-num text-[var(--cm-text-muted)]">
+                        {formatPKR(cr.usedAmount)}
+                      </td>
+                      <td className="py-2 px-3 text-right font-mono-num font-semibold text-[var(--cm-info)]">
+                        {formatPKR(cr.remainingAmount)}
+                      </td>
+                      <td className="py-2 px-3 text-xs font-semibold capitalize">
+                        <span
+                          className={
+                            cr.status === 'available'
+                              ? 'text-[var(--cm-success)]'
+                              : cr.status === 'partial'
+                                ? 'text-[var(--cm-warning)]'
+                                : 'text-[var(--cm-text-muted)]'
+                          }
+                        >
+                          {cr.status}
+                        </span>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </CompactSection>
+      )}
+
       {/* Settle Supplier Balance Modal */}
       {settlingPurchase && (
         <div className="fixed inset-0 z-50 bg-[var(--cm-bg-overlay)] flex items-center justify-center p-4">
-          <div className="cm-surface border rounded-xl w-full max-w-md p-6 space-y-4 shadow-xl">
+          <div className="cm-surface border rounded-xl w-full max-w-md p-6 space-y-4 shadow-xl max-h-[90vh] overflow-y-auto">
             <div className="flex items-center justify-between border-b border-[var(--cm-border)] pb-3">
               <h3 className="text-base font-semibold text-[var(--cm-text-primary)]">
                 Pay Balance — {settlingPurchase.purchaseNumber}
@@ -1911,13 +2531,64 @@ export function PurchasesPage() {
                   {formatPKR(settlingPurchase.balanceDue)}
                 </span>
               </div>
+
+              {settleOpenCredits.length > 0 && (
+                <div className="p-2.5 rounded-lg cm-subtle border space-y-1.5">
+                  <div className="text-xs font-semibold text-[var(--cm-text-primary)] flex items-center justify-between">
+                    <span>Apply Supplier Credits</span>
+                    {settleCreditAppliedPreview > 0 && (
+                      <span className="font-mono-num text-[var(--cm-info)]">
+                        -{formatPKR(settleCreditAppliedPreview)}
+                      </span>
+                    )}
+                  </div>
+                  <div className="space-y-1">
+                    {settleOpenCredits.map((c) => {
+                      const checked = settleCreditIds.includes(c.id);
+                      return (
+                        <label
+                          key={c.id}
+                          className="flex items-center justify-between gap-2 px-2 py-1.5 rounded border border-[var(--cm-border)] cm-surface text-xs cursor-pointer"
+                        >
+                          <span className="flex items-center gap-2">
+                            <input
+                              type="checkbox"
+                              checked={checked}
+                              onChange={(e) => {
+                                const nextIds = e.target.checked
+                                  ? [...settleCreditIds, c.id]
+                                  : settleCreditIds.filter((id) => id !== c.id);
+                                setSettleCreditIds(nextIds);
+                                const nextCredit = Math.min(
+                                  roundMoneyUp(settlingPurchase.balanceDue),
+                                  settleOpenCredits
+                                    .filter((x) => nextIds.includes(x.id))
+                                    .reduce((acc, x) => acc + Math.max(0, Math.round(x.remainingAmount || 0)), 0)
+                                );
+                                setSettleAmount(
+                                  String(Math.max(0, roundMoneyUp(settlingPurchase.balanceDue) - nextCredit))
+                                );
+                              }}
+                            />
+                            <span className="font-mono-num font-medium">{c.creditNumber}</span>
+                          </span>
+                          <span className="font-mono-num font-semibold text-[var(--cm-info)]">
+                            {formatPKR(c.remainingAmount)}
+                          </span>
+                        </label>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+
               <div>
                 <label className="block text-xs font-medium text-[var(--cm-text-secondary)] mb-1">
-                  Payment Amount (PKR)
+                  Cash / Online Payment Amount (PKR)
                 </label>
                 <input
                   type="number"
-                  min={1}
+                  min={settleCreditIds.length > 0 ? 0 : 1}
                   max={roundMoneyUp(settlingPurchase.balanceDue)}
                   step="0.01"
                   required
@@ -1927,7 +2598,7 @@ export function PurchasesPage() {
                     const raw = e.target.value.trim();
                     if (!raw) return;
                     const num = Number(raw);
-                    if (Number.isFinite(num) && num > 0) {
+                    if (Number.isFinite(num) && num >= 0) {
                       setSettleAmount(String(roundMoneyUp(num)));
                     }
                   }}
@@ -1962,6 +2633,335 @@ export function PurchasesPage() {
                   className="px-4 py-2 text-sm font-semibold text-white bg-[var(--cm-accent)] hover:bg-[var(--cm-accent-hover)] disabled:opacity-50 rounded-lg cursor-pointer"
                 >
                   {settling ? 'Recording...' : 'Record Payment'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* Purchase Return Modal */}
+      {returningPurchase && (
+        <div className="fixed inset-0 z-50 bg-[var(--cm-bg-overlay)] flex items-center justify-center p-3 sm:p-4">
+          <div className="cm-surface border rounded-xl w-full max-w-3xl max-h-[92vh] overflow-y-auto p-4 sm:p-6 space-y-4 shadow-xl">
+            <div className="flex items-center justify-between border-b border-[var(--cm-border)] pb-3">
+              <div>
+                <h3 className="text-base font-semibold text-[var(--cm-text-primary)]">
+                  Return Purchase Stock — {returningPurchase.purchaseNumber}
+                </h3>
+                <p className="text-xs text-[var(--cm-text-muted)]">
+                  {supplierMap.get(returningPurchase.supplierId)?.name || returningPurchase.supplierName} · PO Due:{' '}
+                  <strong className="font-mono-num text-[var(--cm-warning)]">
+                    {formatPKR(returningPurchase.balanceDue)}
+                  </strong>
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setReturningPurchase(null)}
+                className="p-1 text-[var(--cm-text-muted)] hover:text-[var(--cm-text-primary)] cursor-pointer"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            {returnErr && (
+              <div className="p-3 bg-[var(--cm-danger-soft)] border border-[var(--cm-danger-border)] rounded-lg text-xs sm:text-sm text-[var(--cm-danger)]">
+                {returnErr}
+              </div>
+            )}
+
+            <form onSubmit={handleSubmitReturn} className="space-y-4">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs font-medium text-[var(--cm-text-secondary)] mb-1">
+                    Return Date *
+                  </label>
+                  <input
+                    type="date"
+                    required
+                    value={returnDate}
+                    onChange={(e) => setReturnDate(e.target.value)}
+                    className="cm-input w-full px-3 py-2 text-sm border rounded-lg font-mono-num"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-[var(--cm-text-secondary)] mb-1">
+                    Notes (Optional)
+                  </label>
+                  <input
+                    type="text"
+                    maxLength={500}
+                    placeholder="Supplier gate pass or return memo"
+                    value={returnNotes}
+                    onChange={(e) => setReturnNotes(e.target.value)}
+                    className="cm-input w-full px-3 py-2 text-sm border rounded-lg"
+                  />
+                </div>
+              </div>
+
+              <div className="space-y-2">
+                <div className="text-xs font-semibold text-[var(--cm-text-secondary)]">
+                  Purchase Items &amp; Batch Sold / Unsold Breakdown
+                </div>
+                {returningPoSummaries.length === 0 ? (
+                  <div className="p-4 text-center text-xs text-[var(--cm-text-muted)] border rounded-lg">
+                    Loading purchase items...
+                  </div>
+                ) : (
+                  <div className="divide-y divide-[var(--cm-border)] border border-[var(--cm-border)] rounded-xl">
+                    {returningPoSummaries.map((row) => {
+                      const prod = productMap.get(row.purchaseItem.productId);
+                      const baseUnit = getEffectiveBaseUnit(prod);
+                      const allowedUnits = prod ? getAllowedPurchaseUnits(prod) : [{ unitName: baseUnit, conversionQty: 1 }];
+                      const inp = returnLineInputs[row.purchaseItem.id] || {
+                        qty: '',
+                        unitName: baseUnit,
+                        conversionFactor: 1,
+                        reason: 'Low demand',
+                      };
+                      const maxInSelectedUnit =
+                        inp.conversionFactor > 0
+                          ? roundStockQty(row.returnableBaseQty / inp.conversionFactor)
+                          : 0;
+                      const linePreviewAmt = returnCalculatedPreview.lineTotals.get(row.purchaseItem.id) || 0;
+
+                      return (
+                        <div key={row.purchaseItem.id} className="p-3 space-y-2">
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <div>
+                              <div className="text-xs sm:text-sm font-semibold text-[var(--cm-text-primary)]">
+                                {row.purchaseItem.productName}
+                              </div>
+                              <div className="text-[11px] font-mono-num text-[var(--cm-text-muted)]">
+                                Purchased: {formatNumber(row.originalBaseQty)} {baseUnit} · Sold/Adj:{' '}
+                                {formatNumber(row.soldOrAdjustedBaseQty)} · Returned:{' '}
+                                {formatNumber(row.alreadyReturnedBaseQty)} ·{' '}
+                                <span className="text-[var(--cm-success)] font-semibold">
+                                  Returnable: {formatNumber(row.returnableBaseQty)} {baseUnit}
+                                </span>{' '}
+                                @ {formatPKR(row.unitCostInBase)}/{baseUnit}
+                              </div>
+                            </div>
+                            {linePreviewAmt > 0 && (
+                              <span className="text-xs font-bold font-mono-num text-[var(--cm-accent-text)]">
+                                Return: {formatPKR(linePreviewAmt)}
+                              </span>
+                            )}
+                          </div>
+
+                          {row.returnableBaseQty > 0 ? (
+                            <div className="grid grid-cols-2 sm:grid-cols-12 gap-2 items-end">
+                              <div className="sm:col-span-3">
+                                <label className="block text-[10px] font-medium text-[var(--cm-text-muted)] mb-0.5">
+                                  Unit
+                                </label>
+                                <select
+                                  value={inp.unitName}
+                                  onChange={(e) => {
+                                    const picked = allowedUnits.find((u) => u.unitName === e.target.value);
+                                    setReturnLineInputs((prev) => ({
+                                      ...prev,
+                                      [row.purchaseItem.id]: {
+                                        ...inp,
+                                        unitName: picked?.unitName || baseUnit,
+                                        conversionFactor: picked?.conversionQty || 1,
+                                      },
+                                    }));
+                                  }}
+                                  className="cm-input w-full px-2 py-1.5 text-xs border rounded-lg"
+                                >
+                                  {allowedUnits.map((u) => (
+                                    <option key={u.unitName} value={u.unitName}>
+                                      {u.unitName}
+                                      {u.conversionQty > 1 ? ` (${u.conversionQty})` : ''}
+                                    </option>
+                                  ))}
+                                </select>
+                              </div>
+                              <div className="sm:col-span-3">
+                                <label className="block text-[10px] font-medium text-[var(--cm-text-muted)] mb-0.5">
+                                  Return Qty (Max {formatNumber(maxInSelectedUnit)})
+                                </label>
+                                <input
+                                  type="number"
+                                  min={0}
+                                  max={maxInSelectedUnit}
+                                  step={isFractionalUnit(inp.unitName) ? '0.001' : '1'}
+                                  placeholder="0"
+                                  value={inp.qty}
+                                  onChange={(e) =>
+                                    setReturnLineInputs((prev) => ({
+                                      ...prev,
+                                      [row.purchaseItem.id]: { ...inp, qty: e.target.value },
+                                    }))
+                                  }
+                                  className="cm-input w-full px-2.5 py-1.5 text-xs border rounded-lg font-mono-num"
+                                />
+                              </div>
+                              <div className="col-span-2 sm:col-span-6">
+                                <label className="block text-[10px] font-medium text-[var(--cm-text-muted)] mb-0.5">
+                                  Reason
+                                </label>
+                                <input
+                                  type="text"
+                                  maxLength={200}
+                                  placeholder="e.g., Low demand, near expiry, damaged"
+                                  value={inp.reason}
+                                  onChange={(e) =>
+                                    setReturnLineInputs((prev) => ({
+                                      ...prev,
+                                      [row.purchaseItem.id]: { ...inp, reason: e.target.value },
+                                    }))
+                                  }
+                                  className="cm-input w-full px-2.5 py-1.5 text-xs border rounded-lg"
+                                />
+                              </div>
+                            </div>
+                          ) : (
+                            <div className="text-[11px] text-[var(--cm-text-muted)]">
+                              No remaining unsold stock available in this batch to return.
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+
+              {/* Settlement Mode */}
+              <div className="p-3 cm-subtle border rounded-xl space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="text-xs font-semibold text-[var(--cm-text-primary)]">
+                    Refund / Adjustment Method
+                  </span>
+                  <span className="text-sm font-bold font-mono-num text-[var(--cm-text-primary)]">
+                    Total Return: {formatPKR(returnCalculatedPreview.totalAmount)}
+                  </span>
+                </div>
+
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5">
+                  {(
+                    [
+                      {
+                        id: 'payable_reduction',
+                        label: 'Reduce PO Due',
+                        disabled: (returningPurchase.balanceDue || 0) <= 0,
+                      },
+                      { id: 'cash_refund', label: 'Cash / Online Refund', disabled: false },
+                      { id: 'supplier_credit', label: 'Supplier Credit', disabled: false },
+                      { id: 'mixed', label: 'Split Settlement', disabled: false },
+                    ] as const
+                  ).map((mode) => (
+                    <button
+                      key={mode.id}
+                      type="button"
+                      disabled={mode.disabled}
+                      onClick={() => setReturnSettlementMode(mode.id)}
+                      className={`px-2.5 py-2 text-xs font-semibold rounded-lg border transition-colors cursor-pointer disabled:opacity-40 ${
+                        returnSettlementMode === mode.id
+                          ? 'cm-surface border-[var(--cm-accent-border)] bg-[var(--cm-accent-soft)] text-[var(--cm-accent-text)]'
+                          : 'cm-surface border-[var(--cm-border)] text-[var(--cm-text-secondary)]'
+                      }`}
+                    >
+                      {mode.label}
+                    </button>
+                  ))}
+                </div>
+
+                {returnSettlementMode === 'mixed' && (
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                    <div>
+                      <label className="block text-[10px] font-medium text-[var(--cm-text-muted)] mb-0.5">
+                        Payable Reduction (Max {formatPKR(returningPurchase.balanceDue)})
+                      </label>
+                      <input
+                        type="number"
+                        min={0}
+                        max={Math.round(returningPurchase.balanceDue || 0)}
+                        value={returnPayableSplit}
+                        onChange={(e) => setReturnPayableSplit(e.target.value)}
+                        className="cm-input w-full px-2.5 py-1.5 text-xs border rounded-lg font-mono-num"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[10px] font-medium text-[var(--cm-text-muted)] mb-0.5">
+                        Cash/Online Refund (PKR)
+                      </label>
+                      <input
+                        type="number"
+                        min={0}
+                        value={returnCashSplit}
+                        onChange={(e) => setReturnCashSplit(e.target.value)}
+                        className="cm-input w-full px-2.5 py-1.5 text-xs border rounded-lg font-mono-num"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[10px] font-medium text-[var(--cm-text-muted)] mb-0.5">
+                        Supplier Credit (PKR)
+                      </label>
+                      <input
+                        type="number"
+                        min={0}
+                        value={returnCreditSplit}
+                        onChange={(e) => setReturnCreditSplit(e.target.value)}
+                        className="cm-input w-full px-2.5 py-1.5 text-xs border rounded-lg font-mono-num"
+                      />
+                    </div>
+                  </div>
+                )}
+
+                {(returnSettlementMode === 'cash_refund' ||
+                  (returnSettlementMode === 'mixed' && resolvedReturnAmounts.cash > 0)) && (
+                  <div className="flex items-center gap-3">
+                    <span className="text-xs font-medium text-[var(--cm-text-secondary)]">
+                      Refund Channel:
+                    </span>
+                    {(['Cash', 'Online'] as PaymentMethod[]).map((m) => (
+                      <button
+                        key={m}
+                        type="button"
+                        onClick={() => setReturnPaymentMethod(m)}
+                        className={`px-3 py-1 text-xs font-semibold rounded-md border cursor-pointer ${
+                          returnPaymentMethod === m
+                            ? 'cm-surface border-[var(--cm-accent-border)] text-[var(--cm-accent-text)]'
+                            : 'cm-surface border-[var(--cm-border)] text-[var(--cm-text-secondary)]'
+                        }`}
+                      >
+                        {m}
+                      </button>
+                    ))}
+                  </div>
+                )}
+
+                <div className="flex flex-wrap items-center gap-4 text-[11px] font-mono-num text-[var(--cm-text-secondary)]">
+                  <span>Payable Reduction: {formatPKR(resolvedReturnAmounts.payable)}</span>
+                  <span>Cash Refund: {formatPKR(resolvedReturnAmounts.cash)}</span>
+                  <span>Supplier Credit: {formatPKR(resolvedReturnAmounts.credit)}</span>
+                  {resolvedReturnAmounts.diff !== 0 && (
+                    <span className="text-[var(--cm-danger)] font-semibold">
+                      Unallocated: {formatPKR(resolvedReturnAmounts.diff)}
+                    </span>
+                  )}
+                </div>
+              </div>
+
+              <div className="flex justify-end gap-2 pt-2">
+                <button
+                  type="button"
+                  disabled={submittingReturn}
+                  onClick={() => setReturningPurchase(null)}
+                  className="px-4 py-2 text-sm font-medium text-[var(--cm-text-secondary)] cm-surface border hover:bg-[var(--cm-bg-hover)] rounded-lg disabled:opacity-50 cursor-pointer"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={submittingReturn || returnCalculatedPreview.totalAmount <= 0}
+                  className="px-4 py-2 text-sm font-semibold text-white bg-[var(--cm-accent)] hover:bg-[var(--cm-accent-hover)] disabled:opacity-50 rounded-lg cursor-pointer"
+                >
+                  {submittingReturn ? 'Recording Return...' : 'Confirm Purchase Return'}
                 </button>
               </div>
             </form>

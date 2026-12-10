@@ -1675,4 +1675,438 @@ describe('Backup Export & Non-Destructive Owner-Only Restore', () => {
       'Created Storefront Meta'
     );
   });
+
+  it('exports and restores purchaseReturns, supplierCredits (available/partial/exhausted), ownerWithdrawals, and extended supplier/purchase/adjustment fields', async () => {
+    seedCompleteShopFixture();
+
+    // Seed extended fields on supplier, purchase, purchaseItem, stockAdjustment
+    mockFs.setDocAt(`shops/${SHOP_ID}/suppliers`, 'sup_1', {
+      ownerUid: SHOP_ID,
+      name: 'Pak Hygiene Distributors',
+      phone: '03009998877',
+      address: 'Shahdara, Lahore',
+      totalPurchased: 2000,
+      totalPaid: 1200,
+      outstandingBalance: 300,
+      creditBalance: 450,
+      totalReturned: 800,
+      totalRefundedCash: 100,
+      totalCreditIssued: 600,
+      totalCreditApplied: 150,
+      notes: '',
+    });
+    mockFs.setDocAt(`shops/${SHOP_ID}/purchases`, 'pur_1', {
+      ownerUid: SHOP_ID,
+      purchaseNumber: 'PO-001',
+      purchaseDate: '2026-03-01',
+      supplierId: 'sup_1',
+      supplierName: 'Pak Hygiene Distributors',
+      totalAmount: 1000,
+      amountPaid: 500,
+      balanceDue: 300,
+      creditApplied: 100,
+      appliedCreditIds: ['sc_partial'],
+      returnedAmount: 200,
+      cashRefunded: 100,
+      creditIssued: 200,
+      paymentMethod: 'Cash',
+      totalQuantity: 10,
+      itemCount: 1,
+      notes: '',
+      status: 'completed',
+    });
+    mockFs.setDocAt(`shops/${SHOP_ID}/purchaseItems`, 'pi_1', {
+      ownerUid: SHOP_ID,
+      purchaseId: 'pur_1',
+      purchaseDate: '2026-03-01',
+      supplierId: 'sup_1',
+      productId: 'prod_1',
+      productName: 'LEO Baby Wipes',
+      quantity: 10,
+      purchasePricePerUnit: 100,
+      lineTotal: 1000,
+      returnedBaseQty: 2,
+      returnedAmount: 200,
+      status: 'completed',
+    });
+    mockFs.setDocAt(`shops/${SHOP_ID}/stockAdjustments`, 'adj_1', {
+      ownerUid: SHOP_ID,
+      productId: 'prod_1',
+      productName: 'LEO Baby Wipes',
+      adjustmentDate: '2026-03-13',
+      adjustmentType: 'damaged',
+      quantity: 1,
+      unitName: 'Pack',
+      unitQuantity: 1,
+      conversionFactor: 1,
+      baseQuantity: 1,
+      unitCost: 100,
+      totalCost: 100,
+      batchAllocations: [{ batchId: 'batch_active', consumedBaseQty: 1, unitCostInBase: 100 }],
+      reason: 'Water leak',
+      notes: '',
+      previousStock: 7,
+      newStock: 6,
+    });
+
+    // Seed purchaseReturns (split settlement)
+    mockFs.setDocAt(`shops/${SHOP_ID}/purchaseReturns`, 'pr_1', {
+      ownerUid: SHOP_ID,
+      returnNumber: 'PRET-001',
+      returnDate: '2026-03-14',
+      purchaseId: 'pur_1',
+      purchaseNumber: 'PO-001',
+      supplierId: 'sup_1',
+      supplierName: 'Pak Hygiene Distributors',
+      refundMethod: 'mixed',
+      paymentMethod: 'Cash',
+      totalReturnAmount: 500,
+      payableReductionAmount: 100,
+      cashRefundAmount: 100,
+      supplierCreditAmount: 300,
+      supplierCreditId: 'sc_available',
+      totalBaseQuantity: 5,
+      itemCount: 1,
+      items: [
+        {
+          productId: 'prod_1',
+          productName: 'LEO Baby Wipes',
+          batchId: 'batch_active',
+          returnedBaseQty: 5,
+          unitCostInBase: 100,
+          lineTotal: 500,
+        },
+      ],
+      notes: 'Low demand split return',
+      status: 'completed',
+    });
+
+    // Seed supplierCredits across all 3 lifecycle states
+    mockFs.setDocAt(`shops/${SHOP_ID}/supplierCredits`, 'sc_available', {
+      ownerUid: SHOP_ID,
+      creditNumber: 'SCRED-001',
+      creditDate: '2026-03-14',
+      supplierId: 'sup_1',
+      supplierName: 'Pak Hygiene Distributors',
+      sourceReturnId: 'pr_1',
+      sourceReturnNumber: 'PRET-001',
+      sourcePurchaseId: 'pur_1',
+      sourcePurchaseNumber: 'PO-001',
+      originalAmount: 300,
+      remainingAmount: 300,
+      usedAmount: 0,
+      status: 'available',
+      appliedPurchaseIds: [],
+      notes: '',
+    });
+    mockFs.setDocAt(`shops/${SHOP_ID}/supplierCredits`, 'sc_partial', {
+      ownerUid: SHOP_ID,
+      creditNumber: 'SCRED-002',
+      creditDate: '2026-03-14',
+      supplierId: 'sup_1',
+      supplierName: 'Pak Hygiene Distributors',
+      sourceReturnId: 'pr_1',
+      sourceReturnNumber: 'PRET-001',
+      sourcePurchaseId: 'pur_1',
+      sourcePurchaseNumber: 'PO-001',
+      originalAmount: 250,
+      remainingAmount: 150,
+      usedAmount: 100,
+      status: 'partial',
+      appliedPurchaseIds: ['pur_1'],
+      notes: 'Partially used on PO-001',
+    });
+    mockFs.setDocAt(`shops/${SHOP_ID}/supplierCredits`, 'sc_exhausted', {
+      ownerUid: SHOP_ID,
+      creditNumber: 'SCRED-003',
+      creditDate: '2026-03-14',
+      supplierId: 'sup_1',
+      supplierName: 'Pak Hygiene Distributors',
+      sourceReturnId: 'pr_1',
+      sourceReturnNumber: 'PRET-001',
+      sourcePurchaseId: 'pur_1',
+      sourcePurchaseNumber: 'PO-001',
+      originalAmount: 50,
+      remainingAmount: 0,
+      usedAmount: 50,
+      status: 'exhausted',
+      appliedPurchaseIds: ['pur_1'],
+      notes: 'Fully redeemed',
+    });
+
+    // Seed ownerWithdrawals (immutable)
+    mockFs.setDocAt(`shops/${SHOP_ID}/ownerWithdrawals`, 'ow_1', {
+      ownerUid: SHOP_ID,
+      withdrawalNumber: 'OWN-001',
+      withdrawalDate: '2026-03-15',
+      productId: 'prod_1',
+      productName: 'LEO Baby Wipes',
+      quantity: 2,
+      unitName: 'Pack',
+      unitQuantity: 2,
+      conversionFactor: 1,
+      baseQuantity: 2,
+      unitCost: 100,
+      totalCost: 200,
+      batchAllocations: [{ batchId: 'batch_active', consumedBaseQty: 2, unitCostInBase: 100 }],
+      withdrawnBy: 'Umar',
+      reason: 'Home personal use',
+      notes: '',
+      previousStock: 6,
+      newStock: 4,
+    });
+
+    const exported = await buildPaginatedManualBackupPayload(SHOP_ID, {
+      settings: null,
+      categories: [],
+      brands: [],
+      suppliers: [],
+      products: [],
+      expenseCategories: [],
+      baseLedger: {},
+    });
+
+    const payload = exported.payload as Record<string, unknown>;
+    expect((payload.purchaseReturns as unknown[]).length).toBe(1);
+    expect((payload.supplierCredits as unknown[]).length).toBe(3);
+    expect((payload.ownerWithdrawals as unknown[]).length).toBe(1);
+
+    // Wipe shop and restore non-destructively into empty shop
+    mockFs.reset();
+    const plan = await prepareBackupRestorePlan(JSON.stringify(payload), {
+      shopId: SHOP_ID,
+      actorUid: SHOP_ID,
+      sessionRole: 'owner',
+    });
+    expect(plan.canProceed).toBe(true);
+
+    const execRes = await executeBackupRestorePlan(plan, {
+      shopId: SHOP_ID,
+      actorUid: SHOP_ID,
+      sessionRole: 'owner',
+    });
+
+    expect(execRes.success).toBe(true);
+    expect(execRes.verified).toBe(true);
+    expect(execRes.succeededCollections.purchaseReturns).toBe(1);
+    expect(execRes.succeededCollections.supplierCredits).toBe(3);
+    expect(execRes.succeededCollections.ownerWithdrawals).toBe(1);
+
+    // Verify monotonic two-step creation->finalization on partial/exhausted credits
+    expect(mockFs.getDocAt(`shops/${SHOP_ID}/supplierCredits`, 'sc_available')).toMatchObject({
+      status: 'available',
+      remainingAmount: 300,
+      usedAmount: 0,
+    });
+    expect(mockFs.getDocAt(`shops/${SHOP_ID}/supplierCredits`, 'sc_partial')).toMatchObject({
+      status: 'partial',
+      remainingAmount: 150,
+      usedAmount: 100,
+      appliedPurchaseIds: ['pur_1'],
+    });
+    expect(mockFs.getDocAt(`shops/${SHOP_ID}/supplierCredits`, 'sc_exhausted')).toMatchObject({
+      status: 'exhausted',
+      remainingAmount: 0,
+      usedAmount: 50,
+      appliedPurchaseIds: ['pur_1'],
+    });
+
+    // Verify immutable docs (purchaseReturns & ownerWithdrawals) were created with createdAt only, no updatedAt
+    const restoredReturn = mockFs.getDocAt(`shops/${SHOP_ID}/purchaseReturns`, 'pr_1');
+    expect(restoredReturn?.totalReturnAmount).toBe(500);
+    expect(restoredReturn?.updatedAt).toBeUndefined();
+    const restoredWithdrawal = mockFs.getDocAt(`shops/${SHOP_ID}/ownerWithdrawals`, 'ow_1');
+    expect(restoredWithdrawal?.totalCost).toBe(200);
+    expect(restoredWithdrawal?.updatedAt).toBeUndefined();
+
+    // Verify extended supplier, purchase, purchaseItem, stockAdjustment fields survived
+    expect(mockFs.getDocAt(`shops/${SHOP_ID}/suppliers`, 'sup_1')).toMatchObject({
+      creditBalance: 450,
+      totalReturned: 800,
+      totalCreditIssued: 600,
+      totalCreditApplied: 150,
+    });
+    expect(mockFs.getDocAt(`shops/${SHOP_ID}/purchases`, 'pur_1')).toMatchObject({
+      creditApplied: 100,
+      appliedCreditIds: ['sc_partial'],
+      returnedAmount: 200,
+      cashRefunded: 100,
+      creditIssued: 200,
+    });
+    expect(mockFs.getDocAt(`shops/${SHOP_ID}/purchaseItems`, 'pi_1')).toMatchObject({
+      returnedBaseQty: 2,
+      returnedAmount: 200,
+    });
+    expect(mockFs.getDocAt(`shops/${SHOP_ID}/stockAdjustments`, 'adj_1')).toMatchObject({
+      unitCost: 100,
+      totalCost: 100,
+      batchAllocations: [{ batchId: 'batch_active', consumedBaseQty: 1, unitCostInBase: 100 }],
+    });
+  });
+
+  it('maintains backward compatibility when restoring a v2 backup that omits purchaseReturns, supplierCredits, and ownerWithdrawals', async () => {
+    const legacyV2Payload = {
+      schemaVersion: 2,
+      shopId: SHOP_ID,
+      timezone: 'Asia/Karachi',
+      currency: 'PKR',
+      categories: [{ id: 'cat_legacy', ownerUid: SHOP_ID, name: 'Legacy Cat', description: '' }],
+      brands: [],
+      productTemplates: [],
+      suppliers: [],
+      products: [],
+      expenseCategories: [],
+      inventoryBatches: [],
+      purchases: [],
+      purchaseItems: [],
+      sales: [],
+      saleItems: [],
+      expenses: [],
+      stockMovements: [],
+      stockAdjustments: [],
+    };
+
+    const plan = await prepareBackupRestorePlan(JSON.stringify(legacyV2Payload), {
+      shopId: SHOP_ID,
+      actorUid: SHOP_ID,
+      sessionRole: 'owner',
+    });
+    expect(plan.canProceed).toBe(true);
+
+    const execRes = await executeBackupRestorePlan(plan, {
+      shopId: SHOP_ID,
+      actorUid: SHOP_ID,
+      sessionRole: 'owner',
+    });
+    expect(execRes.success).toBe(true);
+    expect(execRes.succeededCollections.categories).toBe(1);
+  });
+
+  it('rejects malformed purchaseReturns split sums and inconsistent supplierCredits math during restore validation', async () => {
+    const badReturnPayload = {
+      schemaVersion: 2,
+      shopId: SHOP_ID,
+      categories: [],
+      brands: [],
+      productTemplates: [],
+      suppliers: [
+        {
+          id: 'sup_1',
+          ownerUid: SHOP_ID,
+          name: 'Sup 1',
+          totalPurchased: 1000,
+          totalPaid: 500,
+          outstandingBalance: 500,
+        },
+      ],
+      products: [
+        {
+          id: 'prod_1',
+          ownerUid: SHOP_ID,
+          name: 'Wipes',
+          categoryId: 'cat_1',
+          categoryName: 'Cat',
+          brandId: 'br_1',
+          brandName: 'Brand',
+          purchasePrice: 100,
+          salePrice: 200,
+          wholesalePrice: 180,
+          currentStock: 5,
+          minStockLevel: 2,
+          maxStockLevel: 50,
+          profitMarginPct: 50,
+          reorderLevel: 2,
+          unit: 'Pack',
+        },
+      ],
+      expenseCategories: [],
+      inventoryBatches: [],
+      purchases: [
+        {
+          id: 'pur_1',
+          ownerUid: SHOP_ID,
+          purchaseNumber: 'PO-1',
+          purchaseDate: '2026-03-01',
+          supplierId: 'sup_1',
+          supplierName: 'Sup 1',
+          totalAmount: 1000,
+          amountPaid: 500,
+          balanceDue: 500,
+          paymentMethod: 'Cash',
+          totalQuantity: 10,
+          itemCount: 1,
+          status: 'completed',
+        },
+      ],
+      purchaseItems: [],
+      purchaseReturns: [
+        {
+          id: 'pr_bad',
+          ownerUid: SHOP_ID,
+          returnNumber: 'PRET-BAD',
+          returnDate: '2026-03-05',
+          purchaseId: 'pur_1',
+          purchaseNumber: 'PO-1',
+          supplierId: 'sup_1',
+          supplierName: 'Sup 1',
+          refundMethod: 'mixed',
+          paymentMethod: 'Cash',
+          totalReturnAmount: 500,
+          payableReductionAmount: 200,
+          cashRefundAmount: 100,
+          supplierCreditAmount: 100, // sums to 400 != 500
+          totalBaseQuantity: 5,
+          itemCount: 1,
+          items: [{ productId: 'prod_1', returnedBaseQty: 5 }],
+          status: 'completed',
+        },
+      ],
+      sales: [],
+      saleItems: [],
+      expenses: [],
+      stockMovements: [],
+      stockAdjustments: [],
+    };
+
+    await expect(
+      prepareBackupRestorePlan(JSON.stringify(badReturnPayload), {
+        shopId: SHOP_ID,
+        actorUid: SHOP_ID,
+        sessionRole: 'owner',
+      })
+    ).rejects.toThrow(/invalid purchase return refund breakdown amounts/i);
+
+    const badCreditPayload = {
+      ...badReturnPayload,
+      purchaseReturns: [],
+      supplierCredits: [
+        {
+          id: 'sc_bad',
+          ownerUid: SHOP_ID,
+          creditNumber: 'SCRED-BAD',
+          creditDate: '2026-03-05',
+          supplierId: 'sup_1',
+          supplierName: 'Sup 1',
+          sourceReturnId: 'pr_1',
+          sourceReturnNumber: 'PRET-1',
+          sourcePurchaseId: 'pur_1',
+          sourcePurchaseNumber: 'PO-1',
+          originalAmount: 500,
+          remainingAmount: 200,
+          usedAmount: 100, // 200 + 100 != 500
+          status: 'partial',
+          appliedPurchaseIds: ['pur_1'],
+        },
+      ],
+    };
+
+    await expect(
+      prepareBackupRestorePlan(JSON.stringify(badCreditPayload), {
+        shopId: SHOP_ID,
+        actorUid: SHOP_ID,
+        sessionRole: 'owner',
+      })
+    ).rejects.toThrow(/invalid supplier credit amounts/i);
+  });
 });
+

@@ -1,5 +1,5 @@
 import type { QueryDocumentSnapshot } from 'firebase/firestore';
-import { ClipboardCheck, Search } from 'lucide-react';
+import { ClipboardCheck, Home, Search } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { CompactExpandableRow, CompactSection } from '../components/CompactSection';
 import { SearchableSelect, type SearchableSelectOption } from '../components/SearchableSelect';
@@ -11,14 +11,16 @@ import {
   fetchStockAdjustmentsPage,
   mergeByIdKeepingPrimary,
 } from '../services/historyPaginationService';
+import { createOwnerWithdrawal } from '../services/ownerWithdrawalService';
 import {
   computeTopActivityValues,
   queryOwnerCollectionSlice,
 } from '../services/recordSearchService';
 import { createStockAdjustment } from '../services/stockAdjustmentService';
 import type { AdjustmentType, Product, StockAdjustment } from '../types/shop';
-import { formatDateDDMMYYYY, formatNumber, getKarachiDateIso } from '../utils/formatters';
+import { formatDateDDMMYYYY, formatNumber, formatPKR, getKarachiDateIso } from '../utils/formatters';
 import {
+  allocateFifoFromBatches,
   formatStockBreakdown,
   getEffectiveBaseUnit,
   isFractionalUnit,
@@ -67,14 +69,18 @@ export function StockAdjustmentsPage() {
   const activeShopId = shopId || user?.uid || '';
   const {
     products,
+    inventoryBatches = [],
     stockAdjustments,
     stockAdjustmentsHasMore,
     stockAdjustmentsLastDoc,
+    ownerWithdrawals = [],
+    settings,
     saleItems,
   } = useShopData();
   const { showToast } = useToast();
   const todayIso = getKarachiDateIso();
 
+  const [entryMode, setEntryMode] = useState<'adjustment' | 'owner_withdrawal'>('adjustment');
   const [productId, setProductId] = useState('');
   const [adjustmentType, setAdjustmentType] = useState<AdjustmentType>('damaged');
   const [unitName, setUnitName] = useState('');
@@ -82,6 +88,7 @@ export function StockAdjustmentsPage() {
   const [quantity, setQuantity] = useState('1');
   const [emptyContainerDelta, setEmptyContainerDelta] = useState('');
   const [adjustmentDate, setAdjustmentDate] = useState(todayIso);
+  const [withdrawnBy, setWithdrawnBy] = useState(settings?.ownerName || 'Owner');
   const [reason, setReason] = useState('');
   const [notes, setNotes] = useState('');
   const [submitting, setSubmitting] = useState(false);
@@ -92,6 +99,7 @@ export function StockAdjustmentsPage() {
   const [search, setSearch] = useState('');
   const [filterType, setFilterType] = useState<'' | AdjustmentType>('');
   const [expandedAdjId, setExpandedAdjId] = useState<string | null>(null);
+  const [expandedWithdrawalId, setExpandedWithdrawalId] = useState<string | null>(null);
   const [renderLimit, setRenderLimit] = useState(50);
 
   useEffect(() => {
@@ -236,6 +244,22 @@ export function StockAdjustmentsPage() {
 
   const baseEquivalentQty = roundStockQty((Number(quantity) || 0) * (conversionFactor || 1));
 
+  const previewFifoCost = useMemo(() => {
+    if (!selectedProduct || baseEquivalentQty <= 0) return null;
+    if (entryMode === 'adjustment' && adjustmentType === 'add') return null;
+    const prodBatches = inventoryBatches
+      .filter((b) => b.productId === selectedProduct.id && b.status === 'active')
+      .map((b) => ({ ...b }));
+    return allocateFifoFromBatches(prodBatches, baseEquivalentQty, selectedProduct.purchasePrice);
+  }, [selectedProduct, baseEquivalentQty, entryMode, adjustmentType, inventoryBatches]);
+
+  const exceedsAvailableStock = Boolean(
+    selectedProduct &&
+      baseEquivalentQty > 0 &&
+      (entryMode === 'owner_withdrawal' || adjustmentType !== 'add') &&
+      baseEquivalentQty > roundStockQty(selectedProduct.currentStock)
+  );
+
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!activeShopId || submitLockRef.current) return;
@@ -251,6 +275,48 @@ export function StockAdjustmentsPage() {
       setError('Quantity must be greater than zero.');
       return;
     }
+    if (exceedsAvailableStock) {
+      setError(
+        `Insufficient stock for "${selectedProduct.name}" (${formatNumber(selectedProduct.currentStock)} ${baseUnit} available).`
+      );
+      return;
+    }
+
+    if (entryMode === 'owner_withdrawal') {
+      const cleanReason = reason.trim() || 'Personal / Household Use';
+      submitLockRef.current = true;
+      setSubmitting(true);
+      try {
+        const res = await createOwnerWithdrawal(activeShopId, {
+          productId,
+          quantity: qty,
+          unitName: selectedUnitLabel,
+          conversionFactor,
+          withdrawalDate: adjustmentDate,
+          withdrawnBy: withdrawnBy.trim() || 'Owner',
+          reason: cleanReason,
+          notes: notes.trim(),
+        });
+        setQuantity('1');
+        setReason('');
+        setNotes('');
+        setSuccess(
+          `Owner withdrawal ${res.withdrawalNumber} recorded (FIFO cost ${formatPKR(res.totalCost)}, excluded from sales & operating expenses).`
+        );
+        showToast({
+          title: 'Owner withdrawal saved',
+          message: `${selectedProduct.name} (-${formatNumber(qty)} ${selectedUnitLabel} · ${formatPKR(res.totalCost)})`,
+          tone: 'success',
+        });
+      } catch (err) {
+        setError(err instanceof Error ? err.message : 'Failed to save owner withdrawal.');
+      } finally {
+        submitLockRef.current = false;
+        setSubmitting(false);
+      }
+      return;
+    }
+
     if (!reason.trim()) {
       setError('Please enter a reason for the adjustment.');
       return;
@@ -312,17 +378,61 @@ export function StockAdjustmentsPage() {
     ? formatStockBreakdown(selectedProduct.currentStock, selectedProduct)
     : null;
 
+  const totalOwnerDrawingsCost = useMemo(
+    () => ownerWithdrawals.reduce((acc, w) => acc + Math.max(0, w.totalCost || 0), 0),
+    [ownerWithdrawals]
+  );
+
   return (
     <div className="space-y-4">
-      {/* Stock Adjustment Entry Form */}
+      {/* Stock Adjustment & Owner Personal Use Entry Form */}
       <section className="cm-surface border rounded-xl p-3.5 sm:p-4 space-y-3">
-        <div>
-          <h2 className="text-sm sm:text-base font-semibold text-[var(--cm-text-primary)]">
-            Record Stock Adjustment
-          </h2>
-          <p className="text-[11px] sm:text-xs text-[var(--cm-text-muted)]">
-            Add or deduct stock in base units or configured packages, reconcile FIFO batches, and log damaged/expired inventory.
-          </p>
+        <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2.5">
+          <div>
+            <h2 className="text-sm sm:text-base font-semibold text-[var(--cm-text-primary)]">
+              {entryMode === 'owner_withdrawal'
+                ? 'Owner Personal / Household Use Withdrawal'
+                : 'Record Stock Adjustment'}
+            </h2>
+            <p className="text-[11px] sm:text-xs text-[var(--cm-text-muted)]">
+              {entryMode === 'owner_withdrawal'
+                ? 'Withdraw inventory for personal/household use at FIFO cost. Tracked as Owner Drawings (never mixed into sales or business expenses).'
+                : 'Add or deduct stock in base units or configured packages, reconcile FIFO batches, and log damaged/expired inventory.'}
+            </p>
+          </div>
+          <div className="flex items-center gap-1 p-1 bg-[var(--cm-bg-subtle)] border border-[var(--cm-border)] rounded-lg shrink-0">
+            <button
+              type="button"
+              onClick={() => {
+                setEntryMode('adjustment');
+                setError(null);
+                setSuccess(null);
+              }}
+              className={`px-3 py-1.5 text-xs font-semibold rounded-md transition-colors cursor-pointer ${
+                entryMode === 'adjustment'
+                  ? 'cm-surface border border-[var(--cm-border)] text-[var(--cm-text-primary)]'
+                  : 'text-[var(--cm-text-secondary)]'
+              }`}
+            >
+              Stock Adjustment
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setEntryMode('owner_withdrawal');
+                setError(null);
+                setSuccess(null);
+              }}
+              className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-md transition-colors cursor-pointer ${
+                entryMode === 'owner_withdrawal'
+                  ? 'cm-surface border border-[var(--cm-accent-border)] bg-[var(--cm-accent-soft)] text-[var(--cm-accent-text)]'
+                  : 'text-[var(--cm-text-secondary)]'
+              }`}
+            >
+              <Home className="w-3.5 h-3.5" />
+              Owner Personal Use
+            </button>
+          </div>
         </div>
 
         {error && (
@@ -358,23 +468,40 @@ export function StockAdjustmentsPage() {
               />
             </div>
 
-            <div>
-              <label className="block text-[11px] font-medium text-[var(--cm-text-secondary)] mb-1">
-                Adjustment Type *
-              </label>
-              <SearchableSelect
-                required
-                size="sm"
-                ariaLabel="Select adjustment type"
-                suggestionScope="adjustment-type"
-                suggestedValues={frequentAdjustmentTypes}
-                options={adjustmentTypeOptions}
-                value={adjustmentType}
-                onChange={(val) => setAdjustmentType((val || 'damaged') as AdjustmentType)}
-                placeholder="Select adjustment type..."
-                searchPlaceholder="Search adjustment type..."
-              />
-            </div>
+            {entryMode === 'adjustment' ? (
+              <div>
+                <label className="block text-[11px] font-medium text-[var(--cm-text-secondary)] mb-1">
+                  Adjustment Type *
+                </label>
+                <SearchableSelect
+                  required
+                  size="sm"
+                  ariaLabel="Select adjustment type"
+                  suggestionScope="adjustment-type"
+                  suggestedValues={frequentAdjustmentTypes}
+                  options={adjustmentTypeOptions}
+                  value={adjustmentType}
+                  onChange={(val) => setAdjustmentType((val || 'damaged') as AdjustmentType)}
+                  placeholder="Select adjustment type..."
+                  searchPlaceholder="Search adjustment type..."
+                />
+              </div>
+            ) : (
+              <div>
+                <label className="block text-[11px] font-medium text-[var(--cm-text-secondary)] mb-1">
+                  Withdrawn By *
+                </label>
+                <input
+                  type="text"
+                  required
+                  maxLength={120}
+                  placeholder="Owner name"
+                  value={withdrawnBy}
+                  onChange={(e) => setWithdrawnBy(e.target.value)}
+                  className="cm-input w-full min-h-[38px] px-3 py-1.5 text-sm border rounded-lg"
+                />
+              </div>
+            )}
 
             <div className="grid grid-cols-3 gap-2">
               <div>
@@ -433,20 +560,24 @@ export function StockAdjustmentsPage() {
 
             <div>
               <label className="block text-[11px] font-medium text-[var(--cm-text-secondary)] mb-1">
-                Reason *
+                {entryMode === 'owner_withdrawal' ? 'Purpose / Reason *' : 'Reason *'}
               </label>
               <input
                 type="text"
-                required
+                required={entryMode === 'adjustment'}
                 maxLength={200}
-                placeholder="e.g., Torn packaging during delivery"
+                placeholder={
+                  entryMode === 'owner_withdrawal'
+                    ? 'Personal / Household Use'
+                    : 'e.g., Torn packaging during delivery'
+                }
                 value={reason}
                 onChange={(e) => setReason(e.target.value)}
                 className="cm-input w-full min-h-[38px] px-3 py-1.5 text-sm border rounded-lg"
               />
             </div>
 
-            <div className={selectedProduct?.isReturnable ? '' : 'sm:col-span-2'}>
+            <div className={entryMode === 'adjustment' && selectedProduct?.isReturnable ? '' : 'sm:col-span-2'}>
               <label className="block text-[11px] font-medium text-[var(--cm-text-secondary)] mb-1">
                 Notes (Optional)
               </label>
@@ -460,7 +591,7 @@ export function StockAdjustmentsPage() {
               />
             </div>
 
-            {selectedProduct?.isReturnable && (
+            {entryMode === 'adjustment' && selectedProduct?.isReturnable && (
               <div>
                 <label className="block text-[11px] font-medium text-[var(--cm-text-secondary)] mb-1">
                   Empty {selectedProduct.returnableUnitName || 'Crate/Bottle'} Change (+/-)
@@ -488,28 +619,127 @@ export function StockAdjustmentsPage() {
                     </span>
                   </div>
                   {baseEquivalentQty > 0 && (
-                    <div className="text-[11px] text-[var(--cm-accent-text)] font-mono-num">
-                      Adjustment impact: {adjustmentType === 'add' ? '+' : '-'}
-                      {formatNumber(baseEquivalentQty)} {baseUnit}
+                    <div
+                      className={`text-[11px] font-mono-num ${
+                        exceedsAvailableStock ? 'text-[var(--cm-danger)] font-semibold' : 'text-[var(--cm-accent-text)]'
+                      }`}
+                    >
+                      {exceedsAvailableStock
+                        ? `Exceeds current stock (${formatNumber(selectedProduct.currentStock)} ${baseUnit} available)`
+                        : `${entryMode === 'owner_withdrawal' ? 'Withdrawal' : 'Adjustment'} impact: ${
+                            entryMode === 'adjustment' && adjustmentType === 'add' ? '+' : '-'
+                          }${formatNumber(baseEquivalentQty)} ${baseUnit}${
+                            previewFifoCost ? ` · Est. FIFO Cost: ${formatPKR(previewFifoCost.totalCost)}` : ''
+                          }`}
                     </div>
                   )}
                 </>
               ) : (
-                'Select a product to view current stock & packaging units.'
+                'Select a product to view current stock, packaging units & FIFO cost.'
               )}
             </div>
 
             <button
               type="submit"
-              disabled={submitting || activeProducts.length === 0}
+              disabled={submitting || activeProducts.length === 0 || exceedsAvailableStock}
               className="w-full sm:w-auto min-h-[42px] inline-flex items-center justify-center gap-1.5 px-5 py-2 text-sm font-semibold text-white bg-[var(--cm-accent)] hover:bg-[var(--cm-accent-hover)] rounded-lg disabled:opacity-50 cursor-pointer"
             >
-              <ClipboardCheck className="w-4 h-4" />
-              {submitting ? 'Saving...' : 'Apply Stock Adjustment'}
+              {entryMode === 'owner_withdrawal' ? (
+                <>
+                  <Home className="w-4 h-4" />
+                  {submitting ? 'Saving...' : 'Record Owner Withdrawal'}
+                </>
+              ) : (
+                <>
+                  <ClipboardCheck className="w-4 h-4" />
+                  {submitting ? 'Saving...' : 'Apply Stock Adjustment'}
+                </>
+              )}
             </button>
           </div>
         </form>
       </section>
+
+      {/* Owner Personal Use Withdrawals History */}
+      {ownerWithdrawals.length > 0 && (
+        <CompactSection
+          title="Owner Personal Use Withdrawals"
+          subtitle="Owner Drawings at FIFO cost — excluded from sales revenue & operating expenses"
+          icon={<Home className="w-4 h-4 text-[var(--cm-accent-text)]" />}
+          summary={`${formatNumber(ownerWithdrawals.length)} entries · ${formatPKR(totalOwnerDrawingsCost)}`}
+          collapsible={true}
+          defaultOpen={entryMode === 'owner_withdrawal'}
+        >
+          <div className="md:hidden divide-y divide-[var(--cm-border)]">
+            {ownerWithdrawals.slice(0, 50).map((w) => (
+              <CompactExpandableRow
+                key={w.id}
+                title={w.productName}
+                subtitle={`${formatDateDDMMYYYY(w.withdrawalDate)} · ${w.withdrawalNumber}`}
+                rightPrimary={
+                  <span className="text-[var(--cm-warning)]">
+                    -{formatNumber(w.unitQuantity)} {w.unitName}
+                  </span>
+                }
+                rightSecondary={`Cost: ${formatPKR(w.totalCost)}`}
+                isExpanded={expandedWithdrawalId === w.id}
+                onToggle={() =>
+                  setExpandedWithdrawalId((cur) => (cur === w.id ? null : w.id))
+                }
+                expandedContent={
+                  <div className="text-xs text-[var(--cm-text-secondary)] space-y-1">
+                    <div>
+                      Withdrawn by: <strong className="text-[var(--cm-text-primary)]">{w.withdrawnBy}</strong>
+                    </div>
+                    <div>
+                      Reason: <strong className="text-[var(--cm-text-primary)]">{w.reason}</strong>
+                    </div>
+                    {w.notes && <div>Notes: {w.notes}</div>}
+                  </div>
+                }
+              />
+            ))}
+          </div>
+          <div className="hidden md:block overflow-x-auto">
+            <table className="w-full text-left border-collapse">
+              <thead>
+                <tr className="border-b border-[var(--cm-border)] bg-[var(--cm-bg-subtle)] text-xs font-semibold text-[var(--cm-text-secondary)]">
+                  <th className="py-2.5 px-3">Date</th>
+                  <th className="py-2.5 px-3">Ref #</th>
+                  <th className="py-2.5 px-3">Product</th>
+                  <th className="py-2.5 px-3 text-right">Qty</th>
+                  <th className="py-2.5 px-3 text-right">FIFO Cost</th>
+                  <th className="py-2.5 px-3">Withdrawn By</th>
+                  <th className="py-2.5 px-3">Reason</th>
+                  <th className="py-2.5 px-3">Notes</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-[var(--cm-border)] text-xs sm:text-sm">
+                {ownerWithdrawals.slice(0, 50).map((w) => (
+                  <tr key={w.id} className="hover:bg-[var(--cm-bg-hover)]">
+                    <td className="py-2 px-3 font-mono-num whitespace-nowrap text-xs text-[var(--cm-text-secondary)]">
+                      {formatDateDDMMYYYY(w.withdrawalDate)}
+                    </td>
+                    <td className="py-2 px-3 font-mono-num text-xs font-medium text-[var(--cm-text-primary)]">
+                      {w.withdrawalNumber}
+                    </td>
+                    <td className="py-2 px-3 font-medium text-[var(--cm-text-primary)]">{w.productName}</td>
+                    <td className="py-2 px-3 text-right font-mono-num font-semibold text-[var(--cm-warning)] whitespace-nowrap">
+                      -{formatNumber(w.unitQuantity)} {w.unitName}
+                    </td>
+                    <td className="py-2 px-3 text-right font-mono-num font-semibold text-[var(--cm-text-primary)] whitespace-nowrap">
+                      {formatPKR(w.totalCost)}
+                    </td>
+                    <td className="py-2 px-3 text-xs text-[var(--cm-text-secondary)]">{w.withdrawnBy}</td>
+                    <td className="py-2 px-3 text-[var(--cm-text-secondary)]">{w.reason}</td>
+                    <td className="py-2 px-3 text-xs text-[var(--cm-text-muted)]">{w.notes || '—'}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </CompactSection>
+      )}
 
       {/* Adjustment History Table */}
       <CompactSection
@@ -585,6 +815,11 @@ export function StockAdjustmentsPage() {
                             {formatNumber(adj.baseQuantity ?? adj.quantity * adj.conversionFactor)}
                           </div>
                         )}
+                        {adj.totalCost !== undefined && adj.adjustmentType !== 'add' && (
+                          <div className="font-mono-num text-[var(--cm-text-muted)]">
+                            FIFO Cost: {formatPKR(adj.totalCost)}
+                          </div>
+                        )}
                         {adj.notes && <div>Notes: {adj.notes}</div>}
                       </div>
                     }
@@ -601,6 +836,7 @@ export function StockAdjustmentsPage() {
                     <th className="py-2.5 px-3">Product</th>
                     <th className="py-2.5 px-3">Type</th>
                     <th className="py-2.5 px-3 text-right">Qty</th>
+                    <th className="py-2.5 px-3 text-right">FIFO Cost</th>
                     <th className="py-2.5 px-3 text-right">Prev → New</th>
                     <th className="py-2.5 px-3">Reason</th>
                     <th className="py-2.5 px-3">Notes</th>
@@ -631,6 +867,9 @@ export function StockAdjustmentsPage() {
                           }`}
                         >
                           {isAdd ? `+${qtyText}` : `-${qtyText}`}
+                        </td>
+                        <td className="py-2 px-3 text-right font-mono-num text-xs text-[var(--cm-text-primary)] whitespace-nowrap">
+                          {adj.totalCost !== undefined ? formatPKR(adj.totalCost) : '—'}
                         </td>
                         <td className="py-2 px-3 text-right font-mono-num text-xs text-[var(--cm-text-secondary)] whitespace-nowrap">
                           {formatNumber(adj.previousStock)} → {formatNumber(adj.newStock)}

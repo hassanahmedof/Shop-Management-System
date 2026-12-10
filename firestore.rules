@@ -407,8 +407,10 @@ service cloud.firestore {
         ])
         && data.keys().hasOnly([
           'ownerUid', 'name', 'phone', 'address', 'email',
-          'totalPurchased', 'totalPaid', 'outstandingBalance', 'notes',
-          'createdAt', 'updatedAt'
+          'totalPurchased', 'totalPaid', 'outstandingBalance',
+          'creditBalance', 'totalReturned', 'totalRefundedCash',
+          'totalCreditIssued', 'totalCreditApplied',
+          'notes', 'createdAt', 'updatedAt'
         ])
         && data.ownerUid is string && data.ownerUid == shopId && data.ownerUid.size() <= 128
         && data.name is string && data.name.size() >= 1 && data.name.size() <= 150
@@ -418,6 +420,11 @@ service cloud.firestore {
         && data.totalPurchased is number && data.totalPurchased >= 0
         && data.totalPaid is number && data.totalPaid >= 0
         && data.outstandingBalance is number && data.outstandingBalance >= 0
+        && (!('creditBalance' in data) || (data.creditBalance is number && data.creditBalance >= 0))
+        && (!('totalReturned' in data) || (data.totalReturned is number && data.totalReturned >= 0))
+        && (!('totalRefundedCash' in data) || (data.totalRefundedCash is number && data.totalRefundedCash >= 0))
+        && (!('totalCreditIssued' in data) || (data.totalCreditIssued is number && data.totalCreditIssued >= 0))
+        && (!('totalCreditApplied' in data) || (data.totalCreditApplied is number && data.totalCreditApplied >= 0))
         && data.notes is string && data.notes.size() <= 500
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
@@ -596,8 +603,9 @@ service cloud.firestore {
         ])
         && data.keys().hasOnly([
           'ownerUid', 'purchaseNumber', 'purchaseDate', 'supplierId', 'supplierName',
-          'totalAmount', 'amountPaid', 'balanceDue', 'paymentMethod',
-          'totalQuantity', 'itemCount', 'notes', 'status', 'createdAt', 'updatedAt'
+          'totalAmount', 'amountPaid', 'balanceDue',
+          'creditApplied', 'appliedCreditIds', 'returnedAmount', 'cashRefunded', 'creditIssued',
+          'paymentMethod', 'totalQuantity', 'itemCount', 'notes', 'status', 'createdAt', 'updatedAt'
         ])
         && data.ownerUid is string && data.ownerUid == shopId && data.ownerUid.size() <= 128
         && data.purchaseNumber is string && data.purchaseNumber.size() >= 1 && data.purchaseNumber.size() <= 40
@@ -607,6 +615,11 @@ service cloud.firestore {
         && data.totalAmount is number && data.totalAmount >= 0
         && data.amountPaid is number && data.amountPaid >= 0
         && data.balanceDue is number && data.balanceDue >= 0
+        && (!('creditApplied' in data) || isWholeMoney(data.creditApplied))
+        && (!('appliedCreditIds' in data) || (data.appliedCreditIds is list && data.appliedCreditIds.size() <= 50 && (data.appliedCreditIds.size() == 0 || data.appliedCreditIds[0] is string)))
+        && (!('returnedAmount' in data) || isWholeMoney(data.returnedAmount))
+        && (!('cashRefunded' in data) || isWholeMoney(data.cashRefunded))
+        && (!('creditIssued' in data) || isWholeMoney(data.creditIssued))
         && isValidPaymentMethod(data.paymentMethod)
         && data.totalQuantity is number && data.totalQuantity >= 0
         && data.itemCount is number && data.itemCount >= 1
@@ -626,7 +639,8 @@ service cloud.firestore {
           'ownerUid', 'purchaseId', 'purchaseDate', 'supplierId',
           'productId', 'productName', 'quantity',
           'unitName', 'unitQuantity', 'conversionFactor', 'baseQuantity', 'expiryDate',
-          'purchasePricePerUnit', 'lineTotal', 'status', 'createdAt', 'updatedAt'
+          'purchasePricePerUnit', 'lineTotal', 'returnedBaseQty', 'returnedAmount',
+          'status', 'createdAt', 'updatedAt'
         ])
         && data.ownerUid is string && data.ownerUid == shopId && data.ownerUid.size() <= 128
         && data.purchaseId is string && isValidId(data.purchaseId)
@@ -642,9 +656,121 @@ service cloud.firestore {
         && (!('expiryDate' in data) || isValidOptionalDateStr(data.expiryDate))
         && data.purchasePricePerUnit is number && data.purchasePricePerUnit >= 0
         && data.lineTotal is number && data.lineTotal >= 0
+        && (!('returnedBaseQty' in data) || (data.returnedBaseQty is number && data.returnedBaseQty >= 0))
+        && (!('returnedAmount' in data) || isWholeMoney(data.returnedAmount))
         && data.status is string && data.status in ['completed', 'cancelled']
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
+    }
+
+    function isValidPurchaseReturn(data, shopId) {
+      return data.keys().hasAll([
+          'ownerUid', 'returnNumber', 'returnDate', 'purchaseId', 'purchaseNumber',
+          'supplierId', 'supplierName', 'refundMethod', 'paymentMethod',
+          'totalReturnAmount', 'payableReductionAmount', 'cashRefundAmount', 'supplierCreditAmount',
+          'totalBaseQuantity', 'itemCount', 'items', 'notes', 'status', 'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerUid', 'returnNumber', 'returnDate', 'purchaseId', 'purchaseNumber',
+          'supplierId', 'supplierName', 'refundMethod', 'paymentMethod',
+          'totalReturnAmount', 'payableReductionAmount', 'cashRefundAmount', 'supplierCreditAmount',
+          'supplierCreditId', 'totalBaseQuantity', 'itemCount', 'items', 'notes', 'status', 'createdAt'
+        ])
+        && data.ownerUid is string && data.ownerUid == shopId && data.ownerUid.size() <= 128
+        && data.returnNumber is string && data.returnNumber.size() >= 1 && data.returnNumber.size() <= 40
+        && isValidDateStr(data.returnDate)
+        && data.purchaseId is string && isValidId(data.purchaseId)
+        && data.purchaseNumber is string && data.purchaseNumber.size() >= 1 && data.purchaseNumber.size() <= 40
+        && data.supplierId is string && isValidId(data.supplierId)
+        && data.supplierName is string && data.supplierName.size() >= 1 && data.supplierName.size() <= 150
+        && data.refundMethod is string && data.refundMethod in ['payable_reduction', 'cash_refund', 'supplier_credit', 'mixed']
+        && isValidPaymentMethod(data.paymentMethod)
+        && isWholeMoney(data.totalReturnAmount) && data.totalReturnAmount > 0
+        && isWholeMoney(data.payableReductionAmount)
+        && isWholeMoney(data.cashRefundAmount)
+        && isWholeMoney(data.supplierCreditAmount)
+        && data.payableReductionAmount + data.cashRefundAmount + data.supplierCreditAmount == data.totalReturnAmount
+        && (!('supplierCreditId' in data) || data.supplierCreditId == '' || isValidId(data.supplierCreditId))
+        && data.totalBaseQuantity is number && data.totalBaseQuantity > 0
+        && data.itemCount is number && data.itemCount >= 1 && data.itemCount <= 100
+        && data.items is list && data.items.size() >= 1 && data.items.size() <= 100 && data.items[0] is map
+        && data.notes is string && data.notes.size() <= 500
+        && data.status == 'completed'
+        && data.createdAt is timestamp;
+    }
+
+    function isValidSupplierCredit(data, shopId) {
+      return data.keys().hasAll([
+          'ownerUid', 'creditNumber', 'creditDate', 'supplierId', 'supplierName',
+          'sourceReturnId', 'sourceReturnNumber', 'sourcePurchaseId', 'sourcePurchaseNumber',
+          'originalAmount', 'remainingAmount', 'usedAmount', 'status',
+          'appliedPurchaseIds', 'notes', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerUid', 'creditNumber', 'creditDate', 'supplierId', 'supplierName',
+          'sourceReturnId', 'sourceReturnNumber', 'sourcePurchaseId', 'sourcePurchaseNumber',
+          'originalAmount', 'remainingAmount', 'usedAmount', 'status',
+          'appliedPurchaseIds', 'notes', 'createdAt', 'updatedAt'
+        ])
+        && data.ownerUid is string && data.ownerUid == shopId && data.ownerUid.size() <= 128
+        && data.creditNumber is string && data.creditNumber.size() >= 1 && data.creditNumber.size() <= 40
+        && isValidDateStr(data.creditDate)
+        && data.supplierId is string && isValidId(data.supplierId)
+        && data.supplierName is string && data.supplierName.size() >= 1 && data.supplierName.size() <= 150
+        && data.sourceReturnId is string && isValidId(data.sourceReturnId)
+        && data.sourceReturnNumber is string && data.sourceReturnNumber.size() >= 1 && data.sourceReturnNumber.size() <= 40
+        && data.sourcePurchaseId is string && isValidId(data.sourcePurchaseId)
+        && data.sourcePurchaseNumber is string && data.sourcePurchaseNumber.size() >= 1 && data.sourcePurchaseNumber.size() <= 40
+        && isWholeMoney(data.originalAmount) && data.originalAmount > 0
+        && isWholeMoney(data.remainingAmount)
+        && isWholeMoney(data.usedAmount)
+        && data.remainingAmount + data.usedAmount == data.originalAmount
+        && data.status is string && data.status in ['available', 'partial', 'exhausted']
+        && (
+          (data.status == 'available' && data.usedAmount == 0 && data.remainingAmount == data.originalAmount) ||
+          (data.status == 'partial' && data.usedAmount > 0 && data.remainingAmount > 0) ||
+          (data.status == 'exhausted' && data.remainingAmount == 0 && data.usedAmount == data.originalAmount)
+        )
+        && data.appliedPurchaseIds is list && data.appliedPurchaseIds.size() <= 50
+        && (data.appliedPurchaseIds.size() == 0 || data.appliedPurchaseIds[0] is string)
+        && data.notes is string && data.notes.size() <= 500
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidOwnerWithdrawal(data, shopId) {
+      return data.keys().hasAll([
+          'ownerUid', 'withdrawalNumber', 'withdrawalDate', 'productId', 'productName',
+          'quantity', 'unitName', 'unitQuantity', 'conversionFactor', 'baseQuantity',
+          'unitCost', 'totalCost', 'batchAllocations', 'withdrawnBy', 'reason', 'notes',
+          'previousStock', 'newStock', 'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerUid', 'withdrawalNumber', 'withdrawalDate', 'productId', 'productName',
+          'quantity', 'unitName', 'unitQuantity', 'conversionFactor', 'baseQuantity',
+          'unitCost', 'totalCost', 'batchAllocations', 'withdrawnBy', 'reason', 'notes',
+          'previousStock', 'newStock', 'createdAt'
+        ])
+        && data.ownerUid is string && data.ownerUid == shopId && data.ownerUid.size() <= 128
+        && data.withdrawalNumber is string && data.withdrawalNumber.size() >= 1 && data.withdrawalNumber.size() <= 40
+        && isValidDateStr(data.withdrawalDate)
+        && data.productId is string && isValidId(data.productId)
+        && data.productName is string && data.productName.size() >= 1 && data.productName.size() <= 180
+        && data.quantity is number && data.quantity > 0
+        && data.unitName is string && data.unitName.size() >= 1 && data.unitName.size() <= 40
+        && data.unitQuantity is number && data.unitQuantity > 0
+        && data.conversionFactor is number && data.conversionFactor > 0
+        && data.baseQuantity is number && data.baseQuantity > 0
+        && data.unitCost is number && data.unitCost >= 0
+        && data.totalCost is number && data.totalCost >= 0
+        && data.batchAllocations is list && data.batchAllocations.size() <= 50
+        && (data.batchAllocations.size() == 0 || data.batchAllocations[0] is map)
+        && data.withdrawnBy is string && data.withdrawnBy.size() <= 120
+        && data.reason is string && data.reason.size() >= 1 && data.reason.size() <= 200
+        && data.notes is string && data.notes.size() <= 500
+        && data.previousStock is number && data.previousStock >= 0
+        && data.newStock is number && data.newStock >= 0 && data.newStock <= data.previousStock
+        && data.createdAt is timestamp;
     }
 
     function isValidExpenseCategory(data, shopId) {
@@ -687,6 +813,7 @@ service cloud.firestore {
           'ownerUid', 'productId', 'productName', 'movementDate', 'movementType',
           'quantityChange', 'previousStock', 'newStock',
           'unitName', 'unitQuantity', 'conversionFactor', 'baseQuantity',
+          'unitCost', 'totalCost',
           'referenceId', 'notes', 'createdAt'
         ])
         && data.ownerUid is string && data.ownerUid == shopId && data.ownerUid.size() <= 128
@@ -694,9 +821,9 @@ service cloud.firestore {
         && data.productName is string && data.productName.size() >= 1 && data.productName.size() <= 180
         && isValidDateStr(data.movementDate)
         && data.movementType is string && data.movementType in [
-          'sale', 'sale_edit', 'sale_cancel', 'purchase', 'purchase_cancel',
+          'sale', 'sale_edit', 'sale_cancel', 'purchase', 'purchase_cancel', 'purchase_return',
           'adjustment_add', 'adjustment_reduce', 'adjustment_damaged',
-          'adjustment_expired', 'adjustment_missing', 'initial_stock'
+          'adjustment_expired', 'adjustment_missing', 'owner_withdrawal', 'initial_stock'
         ]
         && data.quantityChange is number
         && data.previousStock is number && data.previousStock >= 0
@@ -705,6 +832,8 @@ service cloud.firestore {
         && (!('unitQuantity' in data) || (data.unitQuantity is number && data.unitQuantity > 0))
         && (!('conversionFactor' in data) || (data.conversionFactor is number && data.conversionFactor > 0))
         && (!('baseQuantity' in data) || (data.baseQuantity is number && data.baseQuantity > 0))
+        && (!('unitCost' in data) || (data.unitCost is number && data.unitCost >= 0))
+        && (!('totalCost' in data) || (data.totalCost is number && data.totalCost >= 0))
         && data.referenceId is string && data.referenceId.size() <= 128
         && data.notes is string && data.notes.size() <= 500
         && data.createdAt is timestamp;
@@ -718,6 +847,7 @@ service cloud.firestore {
         && data.keys().hasOnly([
           'ownerUid', 'productId', 'productName', 'adjustmentDate', 'adjustmentType',
           'quantity', 'unitName', 'unitQuantity', 'conversionFactor', 'baseQuantity',
+          'unitCost', 'totalCost', 'batchAllocations',
           'reason', 'notes', 'previousStock', 'newStock', 'createdAt'
         ])
         && data.ownerUid is string && data.ownerUid == shopId && data.ownerUid.size() <= 128
@@ -730,6 +860,9 @@ service cloud.firestore {
         && (!('unitQuantity' in data) || (data.unitQuantity is number && data.unitQuantity > 0))
         && (!('conversionFactor' in data) || (data.conversionFactor is number && data.conversionFactor > 0))
         && (!('baseQuantity' in data) || (data.baseQuantity is number && data.baseQuantity > 0))
+        && (!('unitCost' in data) || (data.unitCost is number && data.unitCost >= 0))
+        && (!('totalCost' in data) || (data.totalCost is number && data.totalCost >= 0))
+        && (!('batchAllocations' in data) || (data.batchAllocations is list && data.batchAllocations.size() <= 50 && (data.batchAllocations.size() == 0 || data.batchAllocations[0] is map)))
         && data.reason is string && data.reason.size() >= 1 && data.reason.size() <= 200
         && data.notes is string && data.notes.size() <= 500
         && data.previousStock is number && data.previousStock >= 0
@@ -1386,7 +1519,11 @@ service cloud.firestore {
           && incoming().updatedAt == request.time
           && (
             incoming().diff(existing()).affectedKeys().hasOnly(['name', 'phone', 'address', 'email', 'notes', 'updatedAt']) ||
-            incoming().diff(existing()).affectedKeys().hasOnly(['totalPurchased', 'totalPaid', 'outstandingBalance', 'updatedAt'])
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'totalPurchased', 'totalPaid', 'outstandingBalance',
+              'creditBalance', 'totalReturned', 'totalRefundedCash',
+              'totalCreditIssued', 'totalCreditApplied', 'updatedAt'
+            ])
           );
         allow delete: if isOwner(shopId) && isValidId(supplierId) && existing().ownerUid == shopId;
       }
@@ -1532,7 +1669,9 @@ service cloud.firestore {
           && (incoming().balanceDue == existing().balanceDue || isWholeMoney(incoming().balanceDue))
           && (
             (incoming().status == 'completed' && incoming().diff(existing()).affectedKeys().hasOnly([
-              'amountPaid', 'balanceDue', 'paymentMethod', 'notes', 'updatedAt'
+              'amountPaid', 'balanceDue', 'creditApplied', 'appliedCreditIds',
+              'returnedAmount', 'cashRefunded', 'creditIssued',
+              'paymentMethod', 'notes', 'updatedAt'
             ])) ||
             (incoming().status == 'cancelled' && incoming().diff(existing()).affectedKeys().hasOnly([
               'status', 'notes', 'updatedAt'
@@ -1561,9 +1700,66 @@ service cloud.firestore {
           && incoming().purchaseId == existing().purchaseId
           && incoming().createdAt == existing().createdAt
           && incoming().updatedAt == request.time
-          && incoming().status == 'cancelled'
-          && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']);
+          && (
+            (incoming().status == 'cancelled' && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])) ||
+            (
+              incoming().status == 'completed'
+              && incoming().diff(existing()).affectedKeys().hasOnly(['returnedBaseQty', 'returnedAmount', 'updatedAt'])
+              && (!('returnedBaseQty' in existing()) || incoming().returnedBaseQty >= existing().returnedBaseQty)
+              && (!('returnedAmount' in existing()) || incoming().returnedAmount >= existing().returnedAmount)
+            )
+          );
         allow delete: if false;
+      }
+
+      match /purchaseReturns/{returnId} {
+        allow get: if isOwner(shopId) && isValidId(returnId) && (resource == null || existing().ownerUid == shopId);
+        allow list: if isOwner(shopId) && existing().ownerUid == shopId;
+        allow create: if isOwner(shopId)
+          && isValidId(returnId)
+          && isValidPurchaseReturn(incoming(), shopId)
+          && incoming().createdAt == request.time
+          && shopExists(shopId);
+        allow update, delete: if false;
+      }
+
+      match /supplierCredits/{creditId} {
+        allow get: if isOwner(shopId) && isValidId(creditId) && (resource == null || existing().ownerUid == shopId);
+        allow list: if isOwner(shopId) && existing().ownerUid == shopId;
+        allow create: if isOwner(shopId)
+          && isValidId(creditId)
+          && isValidSupplierCredit(incoming(), shopId)
+          && incoming().status == 'available'
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && shopExists(shopId);
+        allow update: if isOwner(shopId)
+          && isValidId(creditId)
+          && isValidSupplierCredit(incoming(), shopId)
+          && existing().status != 'exhausted'
+          && incoming().ownerUid == existing().ownerUid
+          && incoming().supplierId == existing().supplierId
+          && incoming().originalAmount == existing().originalAmount
+          && incoming().sourceReturnId == existing().sourceReturnId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().remainingAmount < existing().remainingAmount
+          && incoming().usedAmount > existing().usedAmount
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'remainingAmount', 'usedAmount', 'status', 'appliedPurchaseIds', 'updatedAt'
+          ]);
+        allow delete: if false;
+      }
+
+      match /ownerWithdrawals/{withdrawalId} {
+        allow get: if isOwner(shopId) && isValidId(withdrawalId) && (resource == null || existing().ownerUid == shopId);
+        allow list: if isOwner(shopId) && existing().ownerUid == shopId;
+        allow create: if isOwner(shopId)
+          && isValidId(withdrawalId)
+          && isValidOwnerWithdrawal(incoming(), shopId)
+          && incoming().createdAt == request.time
+          && shopExists(shopId);
+        allow update, delete: if false;
       }
 
       match /expenseCategories/{expenseCategoryId} {

@@ -3,14 +3,13 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { CompactExpandableRow, CompactSection } from '../components/CompactSection';
 import { SearchableSelect, type SearchableSelectOption } from '../components/SearchableSelect';
 import { useAuth } from '../contexts/AuthContext';
-import { useShopData } from '../contexts/ShopDataContext';
+import { useShopData, type ExtendedDateRangeCollection } from '../contexts/ShopDataContext';
 import { useToast } from '../contexts/ToastContext';
 import {
   buildMonthRangeList,
   discoverFiscalYearBounds,
   fetchMonthTotalsUnfiltered,
   fetchYearTotalsUnfiltered,
-  type HistoricalLedgerCollection,
 } from '../services/ledgerQueryService';
 import { computeTopActivityValues } from '../services/recordSearchService';
 import type { PaymentMethod } from '../types/shop';
@@ -39,11 +38,13 @@ import {
 const REPORT_TYPES: Array<{ id: ReportType; label: string; description: string }> = [
   { id: 'sales', label: 'Sales Report', description: 'All completed and cancelled sales with seller, COGS, and profit' },
   { id: 'seller_performance', label: 'Admin & Staff Sales Report', description: 'Compare sales revenue, bills, and profit by each Admin and Staff member' },
-  { id: 'purchases', label: 'Purchase Report', description: 'Supplier purchases, paid amounts, and balances due' },
+  { id: 'purchases', label: 'Purchase Report', description: 'Supplier purchases, credits applied, returns, and balances due' },
+  { id: 'purchase_returns', label: 'Purchase Returns Report', description: 'Supplier returns, cash refunds, payable reductions, and supplier credits' },
+  { id: 'owner_withdrawals', label: 'Owner Personal Use Report', description: 'Owner drawings at FIFO cost (excluded from sales & expenses)' },
   { id: 'expenses', label: 'Expense Report', description: 'Operating expenses by category and payment method' },
-  { id: 'inventory', label: 'Inventory Report', description: 'Current stock quantities, valuation, margins, and expiry' },
+  { id: 'inventory', label: 'Inventory Report', description: 'Current stock quantities, FIFO valuation, margins, and expiry' },
   { id: 'stock_movements', label: 'Stock Movement Report', description: 'Full audit trail of stock increases and deductions' },
-  { id: 'profit_loss', label: 'Profit & Loss Report', description: 'Revenue, COGS, gross profit, expenses, and net profit' },
+  { id: 'profit_loss', label: 'Profit & Loss Report', description: 'Revenue, COGS, gross profit, expenses, net profit & stock reconciliation' },
   { id: 'product_performance', label: 'Product Performance Report', description: 'Product-wise quantity sold, revenue, cost, and margin' },
   { id: 'monthly_business', label: 'Monthly Business Report', description: 'Month-by-month sales, profit, expenses, and purchases' },
   { id: 'yearly_business', label: 'Yearly Business Report', description: 'Annual fiscal summary across all recorded years' },
@@ -65,6 +66,11 @@ export function ReportsPage() {
     sales,
     saleItems,
     purchases,
+    purchaseReturns = [],
+    supplierCredits = [],
+    ownerWithdrawals = [],
+    stockAdjustments = [],
+    inventoryBatches = [],
     expenses,
     stockMovements,
     settings,
@@ -307,6 +313,37 @@ export function ReportsPage() {
     return stockMovements.filter((m) => matchingProductIds.has(m.productId));
   }, [stockMovements, hasProductDimensionFilter, matchingProductIds]);
 
+  const filteredPurchaseReturns = useMemo(() => {
+    if (!filterSupplierId && !filterPaymentMethod) return purchaseReturns;
+    return purchaseReturns.filter((r) => {
+      if (filterSupplierId && r.supplierId !== filterSupplierId) return false;
+      if (filterPaymentMethod && r.cashRefundAmount > 0 && r.paymentMethod !== filterPaymentMethod) {
+        return false;
+      }
+      return true;
+    });
+  }, [purchaseReturns, filterSupplierId, filterPaymentMethod]);
+
+  const filteredSupplierCredits = useMemo(() => {
+    if (!filterSupplierId) return supplierCredits;
+    return supplierCredits.filter((c) => c.supplierId === filterSupplierId);
+  }, [supplierCredits, filterSupplierId]);
+
+  const filteredOwnerWithdrawals = useMemo(() => {
+    if (!hasProductDimensionFilter) return ownerWithdrawals;
+    return ownerWithdrawals.filter((w) => matchingProductIds.has(w.productId));
+  }, [ownerWithdrawals, hasProductDimensionFilter, matchingProductIds]);
+
+  const filteredStockAdjustments = useMemo(() => {
+    if (!hasProductDimensionFilter) return stockAdjustments;
+    return stockAdjustments.filter((a) => matchingProductIds.has(a.productId));
+  }, [stockAdjustments, hasProductDimensionFilter, matchingProductIds]);
+
+  const filteredInventoryBatches = useMemo(() => {
+    if (!hasProductDimensionFilter) return inventoryBatches;
+    return inventoryBatches.filter((b) => matchingProductIds.has(b.productId));
+  }, [inventoryBatches, hasProductDimensionFilter, matchingProductIds]);
+
   useEffect(() => {
     if (!activeShopId) return;
 
@@ -319,7 +356,7 @@ export function ReportsPage() {
         void discoverFiscalYearBounds(activeShopId)
           .then((bounds) => {
             if (cancelled || bounds.minYear === null || bounds.maxYear === null) return;
-            const cols: HistoricalLedgerCollection[] = hasProductDimensionFilter
+            const cols: ExtendedDateRangeCollection[] = hasProductDimensionFilter
               ? ['sales', 'saleItems', 'purchases', 'expenses']
               : ['sales', 'purchases', 'expenses'];
             return ensureDateRangeLoaded(`${bounds.minYear}-01-01`, `${bounds.maxYear}-12-31`, cols);
@@ -479,16 +516,22 @@ export function ReportsPage() {
 
     if (minStart >= hotWindowCutoffIso) return;
 
-    let cols: HistoricalLedgerCollection[] = [];
+    let cols: ExtendedDateRangeCollection[] = [];
     if (reportType === 'sales' || reportType === 'seller_performance') {
       cols = hasProductDimensionFilter ? ['sales', 'saleItems'] : ['sales'];
     } else if (reportType === 'purchases') {
-      cols = ['purchases'];
+      cols = ['purchases', 'purchaseReturns'];
+    } else if (reportType === 'purchase_returns') {
+      cols = ['purchaseReturns'];
+    } else if (reportType === 'owner_withdrawals') {
+      cols = ['ownerWithdrawals'];
     } else if (reportType === 'expenses') {
       cols = ['expenses'];
     } else if (reportType === 'stock_movements') {
       cols = ['stockMovements'];
-    } else if (reportType === 'profit_loss' || reportType === 'product_performance') {
+    } else if (reportType === 'profit_loss') {
+      cols = ['sales', 'saleItems', 'expenses', 'purchases', 'purchaseReturns', 'ownerWithdrawals'];
+    } else if (reportType === 'product_performance') {
       cols = ['sales', 'saleItems', 'expenses'];
     } else if (reportType === 'monthly_business') {
       cols = hasProductDimensionFilter
@@ -525,6 +568,12 @@ export function ReportsPage() {
         purchases: filteredPurchases,
         expenses: filteredExpenses,
         stockMovements: filteredStockMovements,
+        inventoryBatches: filteredInventoryBatches,
+        purchaseReturns: filteredPurchaseReturns,
+        supplierCredits: filteredSupplierCredits,
+        ownerWithdrawals: filteredOwnerWithdrawals,
+        stockAdjustments: filteredStockAdjustments,
+        suppliers,
         staffMembers,
         adminMembers,
         user,
@@ -541,6 +590,12 @@ export function ReportsPage() {
       filteredPurchases,
       filteredExpenses,
       filteredStockMovements,
+      filteredInventoryBatches,
+      filteredPurchaseReturns,
+      filteredSupplierCredits,
+      filteredOwnerWithdrawals,
+      filteredStockAdjustments,
+      suppliers,
       staffMembers,
       adminMembers,
       user,
@@ -701,7 +756,7 @@ export function ReportsPage() {
             onClick={() => setShowQuickCards((v) => !v)}
             className="inline-flex items-center gap-1 text-xs font-medium text-[var(--cm-accent-text)] hover:underline cursor-pointer"
           >
-            <span>{showQuickCards ? 'Hide Report Directory' : 'All 10 Report Types'}</span>
+            <span>{showQuickCards ? 'Hide Report Directory' : `All ${REPORT_TYPES.length} Report Types`}</span>
             <ChevronDown className={`w-3.5 h-3.5 transition-transform ${showQuickCards ? 'rotate-180' : ''}`} />
           </button>
         </div>

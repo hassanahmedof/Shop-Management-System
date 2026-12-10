@@ -26,6 +26,7 @@ import {
   roundMoney,
 } from '../utils/formatters';
 import {
+  computeInventoryValuationSummary,
   formatStockBreakdown,
   getEffectiveBaseUnit,
   isFractionalUnit,
@@ -181,26 +182,32 @@ export function InventoryPage() {
   const [savingAdjust, setSavingAdjust] = useState(false);
   const savingAdjustLockRef = useRef(false);
 
+  const valuationSummary = useMemo(
+    () => computeInventoryValuationSummary(products, inventoryBatches),
+    [products, inventoryBatches]
+  );
+
   const inventoryMetrics = useMemo(() => {
-    let totalUnits = 0;
-    let totalCostValue = 0;
-    let totalRetailValue = 0;
     let lowCount = 0;
     let outCount = 0;
     let expiryCount = 0;
 
     for (const p of products) {
-      totalUnits = roundStockQty(totalUnits + p.currentStock);
-      totalCostValue = roundMoney(totalCostValue + p.currentStock * p.purchasePrice);
-      totalRetailValue = roundMoney(totalRetailValue + p.currentStock * p.salePrice);
       const st = getProductStockStatus(p, todayIso, alertDays);
       if (st.isOutOfStock) outCount += 1;
       else if (st.isLowStock) lowCount += 1;
       if (st.isExpired || st.isNearingExpiry) expiryCount += 1;
     }
 
-    return { totalUnits, totalCostValue, totalRetailValue, lowCount, outCount, expiryCount };
-  }, [products, todayIso, alertDays]);
+    return {
+      totalUnits: valuationSummary.totalBaseUnits,
+      totalCostValue: valuationSummary.totalFifoCostValue,
+      totalRetailValue: valuationSummary.totalRetailValue,
+      lowCount,
+      outCount,
+      expiryCount,
+    };
+  }, [products, valuationSummary, todayIso, alertDays]);
 
   const productSearchHaystackMap = useMemo(() => {
     const map = new Map<string, string>();
@@ -433,7 +440,7 @@ export function InventoryPage() {
           </div>
         </div>
         <div className="cm-surface border rounded-xl p-3">
-          <div className="text-[11px] font-medium text-[var(--cm-text-muted)]">Inventory Cost</div>
+          <div className="text-[11px] font-medium text-[var(--cm-text-muted)]">Inventory Value (FIFO)</div>
           <div className="mt-0.5 text-base sm:text-lg font-bold font-mono-num tabular-nums text-[var(--cm-text-primary)] truncate">
             {formatPKR(inventoryMetrics.totalCostValue)}
           </div>
@@ -650,9 +657,12 @@ export function InventoryPage() {
                                 </span>
                               </div>
                               <div>
-                                <span className="text-[var(--cm-text-muted)]">Cost Value:</span>{' '}
+                                <span className="text-[var(--cm-text-muted)]">FIFO Value:</span>{' '}
                                 <span className="font-mono-num font-semibold text-[var(--cm-text-primary)]">
-                                  {formatPKR(roundMoney(p.currentStock * p.purchasePrice))}
+                                  {formatPKR(
+                                    valuationSummary.byProductId.get(p.id)?.totalValue ??
+                                      roundMoney(p.currentStock * p.purchasePrice)
+                                  )}
                                 </span>
                               </div>
                               <div>
@@ -773,7 +783,10 @@ export function InventoryPage() {
                               {formatNumber(p.minStockLevel)} / {formatNumber(p.maxStockLevel)}
                             </td>
                             <td className="py-2 px-3 text-right font-mono-num text-[var(--cm-text-secondary)] whitespace-nowrap">
-                              {formatPKR(roundMoney(p.currentStock * p.purchasePrice))}
+                              {formatPKR(
+                                valuationSummary.byProductId.get(p.id)?.totalValue ??
+                                  roundMoney(p.currentStock * p.purchasePrice)
+                              )}
                             </td>
                             <td className="py-2 px-3 font-mono-num text-xs text-[var(--cm-text-secondary)]">
                               {p.expiryDate ? formatDateDDMMYYYY(p.expiryDate) : '—'}
@@ -903,6 +916,13 @@ export function InventoryPage() {
                               </span>
                             </div>
                             <div>
+                              <span className="text-[var(--cm-text-muted)]">Consumed / Value:</span>{' '}
+                              <span className="font-mono-num text-[var(--cm-text-secondary)]">
+                                {formatNumber(roundStockQty(Math.max(0, b.initialBaseQty - b.remainingBaseQty)))} ·{' '}
+                                {formatPKR(roundMoney(b.remainingBaseQty * b.unitCostInBase))}
+                              </span>
+                            </div>
+                            <div>
                               <span className="text-[var(--cm-text-muted)]">Expiry:</span>{' '}
                               <span className="font-mono-num text-[var(--cm-text-secondary)]">
                                 {b.expiryDate ? formatDateDDMMYYYY(b.expiryDate) : '—'}
@@ -923,53 +943,65 @@ export function InventoryPage() {
                         <th className="py-2.5 px-3">Ref / PO #</th>
                         <th className="py-2.5 px-3">Product</th>
                         <th className="py-2.5 px-3">Supplier</th>
+                        <th className="py-2.5 px-3 text-right">Consumed</th>
                         <th className="py-2.5 px-3 text-right">Remaining / Initial</th>
-                        <th className="py-2.5 px-3 text-right">Unit Cost (Base)</th>
+                        <th className="py-2.5 px-3 text-right">Unit Cost</th>
+                        <th className="py-2.5 px-3 text-right">Rem. Value</th>
                         <th className="py-2.5 px-3">Expiry</th>
                         <th className="py-2.5 px-3">Status</th>
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-[var(--cm-border)] text-xs sm:text-sm">
-                      {visibleBatches.map((b) => (
-                        <tr
-                          key={b.id}
-                          className={`hover:bg-[var(--cm-bg-hover)] ${b.status !== 'active' ? 'opacity-60' : ''}`}
-                        >
-                          <td className="py-2 px-3 font-mono-num text-xs text-[var(--cm-text-secondary)] whitespace-nowrap">
-                            {formatDateDDMMYYYY(b.purchaseDate)}
-                          </td>
-                          <td className="py-2 px-3 font-mono-num text-xs font-medium text-[var(--cm-text-primary)] whitespace-nowrap">
-                            {b.purchaseNumber}
-                          </td>
-                          <td className="py-2 px-3 font-medium text-[var(--cm-text-primary)]">{b.productName}</td>
-                          <td className="py-2 px-3 text-xs text-[var(--cm-text-secondary)]">
-                            {supplierMap.get(b.supplierId)?.name || b.supplierName || '—'}
-                          </td>
-                          <td className="py-2 px-3 text-right font-mono-num text-[var(--cm-text-primary)]">
-                            <span className="font-semibold">{formatNumber(b.remainingBaseQty)}</span>
-                            <span className="text-[var(--cm-text-muted)]"> / {formatNumber(b.initialBaseQty)}</span>
-                          </td>
-                          <td className="py-2 px-3 text-right font-mono-num font-semibold text-[var(--cm-text-primary)] whitespace-nowrap">
-                            {formatPKR(b.unitCostInBase)}
-                          </td>
-                          <td className="py-2 px-3 font-mono-num text-xs text-[var(--cm-text-secondary)]">
-                            {b.expiryDate ? formatDateDDMMYYYY(b.expiryDate) : '—'}
-                          </td>
-                          <td className="py-2 px-3 text-xs font-semibold capitalize">
-                            <span
-                              className={
-                                b.status === 'active'
-                                  ? 'text-[var(--cm-success)]'
-                                  : b.status === 'cancelled'
-                                    ? 'text-[var(--cm-danger)]'
-                                    : 'text-[var(--cm-text-muted)]'
-                              }
-                            >
-                              {b.status}
-                            </span>
-                          </td>
-                        </tr>
-                      ))}
+                      {visibleBatches.map((b) => {
+                        const consumedQty = roundStockQty(Math.max(0, b.initialBaseQty - b.remainingBaseQty));
+                        const remValue = roundMoney(Math.max(0, b.remainingBaseQty) * b.unitCostInBase);
+                        return (
+                          <tr
+                            key={b.id}
+                            className={`hover:bg-[var(--cm-bg-hover)] ${b.status !== 'active' ? 'opacity-60' : ''}`}
+                          >
+                            <td className="py-2 px-3 font-mono-num text-xs text-[var(--cm-text-secondary)] whitespace-nowrap">
+                              {formatDateDDMMYYYY(b.purchaseDate)}
+                            </td>
+                            <td className="py-2 px-3 font-mono-num text-xs font-medium text-[var(--cm-text-primary)] whitespace-nowrap">
+                              {b.purchaseNumber}
+                            </td>
+                            <td className="py-2 px-3 font-medium text-[var(--cm-text-primary)]">{b.productName}</td>
+                            <td className="py-2 px-3 text-xs text-[var(--cm-text-secondary)]">
+                              {supplierMap.get(b.supplierId)?.name || b.supplierName || '—'}
+                            </td>
+                            <td className="py-2 px-3 text-right font-mono-num text-xs text-[var(--cm-text-muted)]">
+                              {formatNumber(consumedQty)}
+                            </td>
+                            <td className="py-2 px-3 text-right font-mono-num text-[var(--cm-text-primary)]">
+                              <span className="font-semibold">{formatNumber(b.remainingBaseQty)}</span>
+                              <span className="text-[var(--cm-text-muted)]"> / {formatNumber(b.initialBaseQty)}</span>
+                            </td>
+                            <td className="py-2 px-3 text-right font-mono-num text-[var(--cm-text-secondary)] whitespace-nowrap">
+                              {formatPKR(b.unitCostInBase)}
+                            </td>
+                            <td className="py-2 px-3 text-right font-mono-num font-semibold text-[var(--cm-text-primary)] whitespace-nowrap">
+                              {formatPKR(remValue)}
+                            </td>
+                            <td className="py-2 px-3 font-mono-num text-xs text-[var(--cm-text-secondary)]">
+                              {b.expiryDate ? formatDateDDMMYYYY(b.expiryDate) : '—'}
+                            </td>
+                            <td className="py-2 px-3 text-xs font-semibold capitalize">
+                              <span
+                                className={
+                                  b.status === 'active'
+                                    ? 'text-[var(--cm-success)]'
+                                    : b.status === 'cancelled'
+                                      ? 'text-[var(--cm-danger)]'
+                                      : 'text-[var(--cm-text-muted)]'
+                                }
+                              >
+                                {b.status}
+                              </span>
+                            </td>
+                          </tr>
+                        );
+                      })}
                     </tbody>
                   </table>
                 </div>
@@ -1291,6 +1323,7 @@ export function InventoryPage() {
                         <th className="py-2.5 px-3">Product</th>
                         <th className="py-2.5 px-3">Type</th>
                         <th className="py-2.5 px-3 text-right">Quantity</th>
+                        <th className="py-2.5 px-3 text-right">FIFO Cost</th>
                         <th className="py-2.5 px-3">Reason</th>
                         <th className="py-2.5 px-3">Notes</th>
                       </tr>
@@ -1307,6 +1340,9 @@ export function InventoryPage() {
                           </td>
                           <td className="py-2 px-3 text-right font-mono-num text-[var(--cm-danger)]">
                             -{formatNumber(adj.unitQuantity ?? adj.quantity)} {adj.unitName || ''}
+                          </td>
+                          <td className="py-2 px-3 text-right font-mono-num text-[var(--cm-text-primary)]">
+                            {adj.totalCost !== undefined ? formatPKR(adj.totalCost) : '—'}
                           </td>
                           <td className="py-2 px-3 text-[var(--cm-text-secondary)]">{adj.reason}</td>
                           <td className="py-2 px-3 text-xs text-[var(--cm-text-muted)]">{adj.notes || '—'}</td>

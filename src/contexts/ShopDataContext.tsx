@@ -99,11 +99,13 @@ import type {
   Expense,
   ExpenseCategory,
   InventoryBatch,
+  OwnerWithdrawal,
   Product,
   ProductPackagingUnit,
   ProductTemplate,
   Purchase,
   PurchaseItem,
+  PurchaseReturn,
   Sale,
   SaleItem,
   ShopSettings,
@@ -115,6 +117,7 @@ import type {
   StockMovement,
   StorefrontCatalogItem,
   Supplier,
+  SupplierCredit,
   WebsiteOrder,
   WebsiteOrderHeader,
   WebsiteOrderItem,
@@ -134,6 +137,11 @@ import {
 } from '../utils/packaging';
 import { useAuth } from './AuthContext';
 
+export type ExtendedDateRangeCollection =
+  | HistoricalLedgerCollection
+  | 'purchaseReturns'
+  | 'ownerWithdrawals';
+
 interface ShopDataContextValue {
   settings: ShopSettings | null;
   categories: Category[];
@@ -145,6 +153,9 @@ interface ShopDataContextValue {
   saleItems: SaleItem[];
   purchases: Purchase[];
   purchaseItems: PurchaseItem[];
+  purchaseReturns: PurchaseReturn[];
+  supplierCredits: SupplierCredit[];
+  ownerWithdrawals: OwnerWithdrawal[];
   expenseCategories: ExpenseCategory[];
   expenses: Expense[];
   stockMovements: StockMovement[];
@@ -166,7 +177,7 @@ interface ShopDataContextValue {
   ensureDateRangeLoaded: (
     fromDate: string,
     toDate: string,
-    collections?: HistoricalLedgerCollection[]
+    collections?: ExtendedDateRangeCollection[]
   ) => Promise<void>;
   rangeLoading: boolean;
   completenessStatus: ShopCompletenessStatus | null;
@@ -221,6 +232,11 @@ export function ShopDataProvider({ children }: { children: ReactNode }) {
   const [historicalPurchases, setHistoricalPurchases] = useState<Purchase[]>([]);
   const [livePurchaseItems, setLivePurchaseItems] = useState<PurchaseItem[]>([]);
   const [historicalPurchaseItems, setHistoricalPurchaseItems] = useState<PurchaseItem[]>([]);
+  const [livePurchaseReturns, setLivePurchaseReturns] = useState<PurchaseReturn[]>([]);
+  const [historicalPurchaseReturns, setHistoricalPurchaseReturns] = useState<PurchaseReturn[]>([]);
+  const [supplierCredits, setSupplierCredits] = useState<SupplierCredit[]>([]);
+  const [liveOwnerWithdrawals, setLiveOwnerWithdrawals] = useState<OwnerWithdrawal[]>([]);
+  const [historicalOwnerWithdrawals, setHistoricalOwnerWithdrawals] = useState<OwnerWithdrawal[]>([]);
   const [expenseCategories, setExpenseCategories] = useState<ExpenseCategory[]>([]);
   const [liveExpenses, setLiveExpenses] = useState<Expense[]>([]);
   const [historicalExpenses, setHistoricalExpenses] = useState<Expense[]>([]);
@@ -416,7 +432,7 @@ function isStaffCatalogSameForIntelligence(
     stockMovements: false,
   });
   const loadedRangesRef = useRef<
-    Array<{ shopId: string; col: HistoricalLedgerCollection; start: string; end: string }>
+    Array<{ shopId: string; col: ExtendedDateRangeCollection; start: string; end: string }>
   >([]);
   const inFlightRangesRef = useRef<Map<string, Promise<void>>>(new Map());
   const settledShopBootstrapRef = useRef<string>('');
@@ -427,6 +443,8 @@ function isStaffCatalogSameForIntelligence(
     livePurchases: Purchase[];
     liveExpenses: Expense[];
     liveStockMovements: StockMovement[];
+    livePurchaseReturns: PurchaseReturn[];
+    liveOwnerWithdrawals: OwnerWithdrawal[];
   } | null>(null);
   const kpiRefreshTimerRef = useRef<number | null>(null);
   const ownerCacheSaveTimerRef = useRef<number | null>(null);
@@ -445,6 +463,8 @@ function isStaffCatalogSameForIntelligence(
     setUnpaidPurchases([]);
     setHistoricalPurchases([]);
     setHistoricalPurchaseItems([]);
+    setHistoricalPurchaseReturns([]);
+    setHistoricalOwnerWithdrawals([]);
     setHistoricalExpenses([]);
     setHistoricalStockMovements([]);
     setLifetimeKPIs(null);
@@ -486,6 +506,9 @@ function isStaffCatalogSameForIntelligence(
       setLoading(true);
       setLiveListenersSettled(false);
       resetGroup2LedgerState();
+      setLivePurchaseReturns([]);
+      setSupplierCredits([]);
+      setLiveOwnerWithdrawals([]);
       setAuditLogsHasMore(false);
       setAuditLogsLastDoc(null);
       setBackupsHasMore(false);
@@ -510,6 +533,9 @@ function isStaffCatalogSameForIntelligence(
       setLiveSaleItems([]);
       setLivePurchases([]);
       setLivePurchaseItems([]);
+      setLivePurchaseReturns([]);
+      setSupplierCredits([]);
+      setLiveOwnerWithdrawals([]);
       setExpenseCategories([]);
       setLiveExpenses([]);
       setLiveStockMovements([]);
@@ -766,7 +792,7 @@ function isStaffCatalogSameForIntelligence(
     }
 
     let settledCount = 0;
-    const totalListeners = ENABLE_GROUP2_WINDOWING ? 22 : 21;
+    const totalListeners = ENABLE_GROUP2_WINDOWING ? 25 : 24;
     const markSettled = () => {
       settledCount += 1;
       if (settledCount >= totalListeners) {
@@ -923,6 +949,27 @@ function isStaffCatalogSameForIntelligence(
               extraConstraints: [
                 where('purchaseDate', '>=', hotWindowCutoffIso),
                 orderBy('purchaseDate', 'desc'),
+              ],
+            }
+          : {}),
+      }),
+      listenList<PurchaseReturn>('purchaseReturns', setLivePurchaseReturns, {
+        ...(ENABLE_GROUP2_WINDOWING
+          ? {
+              extraConstraints: [
+                where('returnDate', '>=', hotWindowCutoffIso),
+                orderBy('returnDate', 'desc'),
+              ],
+            }
+          : {}),
+      }),
+      listenList<SupplierCredit>('supplierCredits', setSupplierCredits),
+      listenList<OwnerWithdrawal>('ownerWithdrawals', setLiveOwnerWithdrawals, {
+        ...(ENABLE_GROUP2_WINDOWING
+          ? {
+              extraConstraints: [
+                where('withdrawalDate', '>=', hotWindowCutoffIso),
+                orderBy('withdrawalDate', 'desc'),
               ],
             }
           : {}),
@@ -1155,6 +1202,22 @@ function isStaffCatalogSameForIntelligence(
     [livePurchaseItems, historicalPurchaseItems]
   );
 
+  const purchaseReturns = useMemo(
+    () =>
+      ENABLE_GROUP2_WINDOWING
+        ? mergeLedgerCollections(livePurchaseReturns, historicalPurchaseReturns)
+        : livePurchaseReturns,
+    [livePurchaseReturns, historicalPurchaseReturns]
+  );
+
+  const ownerWithdrawals = useMemo(
+    () =>
+      ENABLE_GROUP2_WINDOWING
+        ? mergeLedgerCollections(liveOwnerWithdrawals, historicalOwnerWithdrawals)
+        : liveOwnerWithdrawals,
+    [liveOwnerWithdrawals, historicalOwnerWithdrawals]
+  );
+
   const expenses = useMemo(
     () =>
       ENABLE_GROUP2_WINDOWING
@@ -1188,7 +1251,7 @@ function isStaffCatalogSameForIntelligence(
     async (
       fromDate: string,
       toDate: string,
-      collections: HistoricalLedgerCollection[] = ['sales', 'saleItems', 'purchases', 'expenses']
+      collections: ExtendedDateRangeCollection[] = ['sales', 'saleItems', 'purchases', 'expenses']
     ): Promise<void> => {
       if (!ENABLE_GROUP2_WINDOWING || sessionRole !== 'owner' || !shopId) return;
       if (!fromDate || !toDate) return;
@@ -1211,7 +1274,12 @@ function isStaffCatalogSameForIntelligence(
         const flightKey = `${shopId}:${col}:${start}:${fetchEnd}`;
         let task = inFlightRangesRef.current.get(flightKey);
         if (!task) {
-          const dateField = HISTORICAL_LEDGER_DATE_FIELDS[col];
+          const dateField =
+            col === 'purchaseReturns'
+              ? 'returnDate'
+              : col === 'ownerWithdrawals'
+                ? 'withdrawalDate'
+                : HISTORICAL_LEDGER_DATE_FIELDS[col];
           task = (async () => {
             const rows = await fetchDateRangeCollection<{ id: string }>(
               shopId,
@@ -1237,6 +1305,14 @@ function isStaffCatalogSameForIntelligence(
               } else if (col === 'purchaseItems') {
                 setHistoricalPurchaseItems((prev) =>
                   mergeLedgerCollections(rows as PurchaseItem[], prev).slice(0, RANGE_CACHE_MAX_DOCS)
+                );
+              } else if (col === 'purchaseReturns') {
+                setHistoricalPurchaseReturns((prev) =>
+                  mergeLedgerCollections(rows as PurchaseReturn[], prev).slice(0, RANGE_CACHE_MAX_DOCS)
+                );
+              } else if (col === 'ownerWithdrawals') {
+                setHistoricalOwnerWithdrawals((prev) =>
+                  mergeLedgerCollections(rows as OwnerWithdrawal[], prev).slice(0, RANGE_CACHE_MAX_DOCS)
                 );
               } else if (col === 'expenses') {
                 setHistoricalExpenses((prev) =>
@@ -1607,6 +1683,8 @@ function isStaffCatalogSameForIntelligence(
         livePurchases,
         liveExpenses,
         liveStockMovements,
+        livePurchaseReturns,
+        liveOwnerWithdrawals,
       };
 
       void refreshLifetimeKPIs();
@@ -1714,16 +1792,20 @@ function isStaffCatalogSameForIntelligence(
         livePurchases,
         liveExpenses,
         liveStockMovements,
+        livePurchaseReturns,
+        liveOwnerWithdrawals,
       };
       return;
     }
 
-    const changedCols: HistoricalLedgerCollection[] = [];
+    const changedCols: ExtendedDateRangeCollection[] = [];
     if (prev.liveSales !== liveSales) changedCols.push('sales');
     if (prev.liveSaleItems !== liveSaleItems) changedCols.push('saleItems');
     if (prev.livePurchases !== livePurchases) changedCols.push('purchases');
     if (prev.liveExpenses !== liveExpenses) changedCols.push('expenses');
     if (prev.liveStockMovements !== liveStockMovements) changedCols.push('stockMovements');
+    if (prev.livePurchaseReturns !== livePurchaseReturns) changedCols.push('purchaseReturns');
+    if (prev.liveOwnerWithdrawals !== liveOwnerWithdrawals) changedCols.push('ownerWithdrawals');
 
     prevLiveLedgerRef.current = {
       shopId,
@@ -1732,6 +1814,8 @@ function isStaffCatalogSameForIntelligence(
       livePurchases,
       liveExpenses,
       liveStockMovements,
+      livePurchaseReturns,
+      liveOwnerWithdrawals,
     };
 
     if (changedCols.length === 0) return;
@@ -1744,7 +1828,12 @@ function isStaffCatalogSameForIntelligence(
       (r) => !(r.shopId === shopId && changedSet.has(r.col))
     );
 
-    const kpiAffected = changedCols.some((c) => c !== 'stockMovements');
+    const kpiAffected = changedCols.some(
+      (c) =>
+        c !== 'stockMovements' &&
+        c !== 'purchaseReturns' &&
+        c !== 'ownerWithdrawals'
+    );
     if (kpiAffected) {
       if (kpiRefreshTimerRef.current !== null) {
         window.clearTimeout(kpiRefreshTimerRef.current);
@@ -2246,6 +2335,33 @@ function isStaffCatalogSameForIntelligence(
     () => [...purchases].sort((a, b) => b.purchaseDate.localeCompare(a.purchaseDate)),
     [purchases]
   );
+  const sortedPurchaseReturns = useMemo(
+    () =>
+      [...purchaseReturns].sort(
+        (a, b) =>
+          b.returnDate.localeCompare(a.returnDate) ||
+          timestampToMillis(b.createdAt) - timestampToMillis(a.createdAt)
+      ),
+    [purchaseReturns]
+  );
+  const sortedSupplierCredits = useMemo(
+    () =>
+      [...supplierCredits].sort(
+        (a, b) =>
+          b.creditDate.localeCompare(a.creditDate) ||
+          timestampToMillis(b.createdAt) - timestampToMillis(a.createdAt)
+      ),
+    [supplierCredits]
+  );
+  const sortedOwnerWithdrawals = useMemo(
+    () =>
+      [...ownerWithdrawals].sort(
+        (a, b) =>
+          b.withdrawalDate.localeCompare(a.withdrawalDate) ||
+          timestampToMillis(b.createdAt) - timestampToMillis(a.createdAt)
+      ),
+    [ownerWithdrawals]
+  );
   const sortedExpenseCategories = useMemo(
     () => [...expenseCategories].sort((a, b) => a.name.localeCompare(b.name)),
     [expenseCategories]
@@ -2321,6 +2437,9 @@ function isStaffCatalogSameForIntelligence(
       saleItems,
       purchases: sortedPurchases,
       purchaseItems,
+      purchaseReturns: sortedPurchaseReturns,
+      supplierCredits: sortedSupplierCredits,
+      ownerWithdrawals: sortedOwnerWithdrawals,
       expenseCategories: sortedExpenseCategories,
       expenses: sortedExpenses,
       stockMovements: sortedStockMovements,
@@ -2377,6 +2496,9 @@ function isStaffCatalogSameForIntelligence(
       saleItems,
       sortedPurchases,
       purchaseItems,
+      sortedPurchaseReturns,
+      sortedSupplierCredits,
+      sortedOwnerWithdrawals,
       sortedExpenseCategories,
       sortedExpenses,
       sortedStockMovements,

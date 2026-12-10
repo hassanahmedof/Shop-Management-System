@@ -318,11 +318,14 @@ export function ReportsPage() {
         let cancelled = false;
         void discoverFiscalYearBounds(activeShopId)
           .then((bounds) => {
-            if (cancelled) return;
+            if (cancelled || bounds.minYear === null || bounds.maxYear === null) return;
             const cols: HistoricalLedgerCollection[] = hasProductDimensionFilter
               ? ['sales', 'saleItems', 'purchases', 'expenses']
               : ['sales', 'purchases', 'expenses'];
             return ensureDateRangeLoaded(`${bounds.minYear}-01-01`, `${bounds.maxYear}-12-31`, cols);
+          })
+          .catch((err) => {
+            console.warn('Yearly report filtered range fetch skipped:', err);
           })
           .finally(() => {
             if (!cancelled) setLoadingFiscalReport(false);

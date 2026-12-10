@@ -7,6 +7,7 @@ import {
   where,
 } from 'firebase/firestore';
 import { db, handleFirestoreError, OperationType } from '../lib/firebase';
+import { isNetworkOrOfflineError } from './offlineSyncService';
 import type {
   AdjustmentType,
   InventoryBatch,
@@ -55,6 +56,7 @@ export async function fetchHistoricalInventoryBatches(uid: string): Promise<Inve
     }
     return combined.sort((a, b) => b.purchaseDate.localeCompare(a.purchaseDate));
   } catch (err) {
+    if (isNetworkOrOfflineError(err)) throw err;
     handleFirestoreError(err, OperationType.LIST, `shops/${uid}/inventoryBatches`);
   }
 }

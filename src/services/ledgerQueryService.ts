@@ -31,6 +31,7 @@ import {
   mergeByIdKeepingPrimary,
   type PaginatedResult,
 } from './historyPaginationService';
+import { isNetworkOrOfflineError } from './offlineSyncService';
 
 export const ENABLE_GROUP2_WINDOWING = true;
 export const ENABLE_GROUP2_SHEETS_DELTA = true;
@@ -191,6 +192,7 @@ export async function fetchAggregateTotalMinusCancelled<
 
     return result as { [K in keyof T]: number };
   } catch (err) {
+    if (isNetworkOrOfflineError(err)) throw err;
     handleFirestoreError(err, OperationType.LIST, path);
   }
 }
@@ -223,6 +225,7 @@ export async function fetchSingleAggregate<T extends Record<string, AggregateFie
     }
     return result as { [K in keyof T]: number };
   } catch (err) {
+    if (isNetworkOrOfflineError(err)) throw err;
     handleFirestoreError(err, OperationType.LIST, path);
   }
 }
@@ -802,6 +805,7 @@ export async function fetchDateRangeCollection<T extends { id: string }>(
 
     return items;
   } catch (err) {
+    if (isNetworkOrOfflineError(err)) throw err;
     handleFirestoreError(err, OperationType.LIST, path);
   }
 }
@@ -847,6 +851,7 @@ export async function fetchPaginatedCollectionPage<T extends { id: string }>(
       hasMore: snap.docs.length >= pageSize,
     };
   } catch (err) {
+    if (isNetworkOrOfflineError(err)) throw err;
     handleFirestoreError(err, OperationType.LIST, path);
   }
 }
@@ -933,6 +938,7 @@ export async function fetchAllDocsPaginated<T extends { id: string }>(
       countMatched,
     };
   } catch (err) {
+    if (isNetworkOrOfflineError(err)) throw err;
     handleFirestoreError(err, OperationType.LIST, path);
   }
 }
@@ -963,6 +969,7 @@ export async function fetchDocsByIds<T extends { id: string }>(
     }
     return results;
   } catch (err) {
+    if (isNetworkOrOfflineError(err)) throw err;
     handleFirestoreError(err, OperationType.LIST, path);
   }
 }
@@ -986,6 +993,7 @@ export async function fetchSaleItemsBySaleId(
       ...(d.data() as Omit<SaleItem, 'id'>),
     }));
   } catch (err) {
+    if (isNetworkOrOfflineError(err)) throw err;
     handleFirestoreError(err, OperationType.LIST, path);
   }
 }
@@ -1009,6 +1017,7 @@ export async function fetchPurchaseItemsByPurchaseId(
       ...(d.data() as Omit<PurchaseItem, 'id'>),
     }));
   } catch (err) {
+    if (isNetworkOrOfflineError(err)) throw err;
     handleFirestoreError(err, OperationType.LIST, path);
   }
 }

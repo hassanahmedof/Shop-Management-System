@@ -127,14 +127,27 @@ function evictNonCriticalCaches(): void {
 }
 
 export function isNetworkOrOfflineError(err: unknown): boolean {
-  if (typeof navigator !== 'undefined' && !navigator.onLine) {
-    return true;
-  }
-
   const code =
     typeof err === 'object' && err !== null && 'code' in err
       ? String((err as { code?: unknown }).code || '').toLowerCase()
       : '';
+  const msg = (err instanceof Error ? err.message : String(err || '')).toLowerCase();
+
+  if (
+    code === 'permission-denied' ||
+    code === 'unauthenticated' ||
+    code === 'invalid-argument' ||
+    msg.includes('missing or insufficient permissions') ||
+    msg.includes('permission_denied') ||
+    msg.includes('requires an index')
+  ) {
+    return false;
+  }
+
+  if (typeof navigator !== 'undefined' && !navigator.onLine) {
+    return true;
+  }
+
   if (
     code === 'unavailable' ||
     code === 'auth/network-request-failed' ||
@@ -144,7 +157,6 @@ export function isNetworkOrOfflineError(err: unknown): boolean {
     return true;
   }
 
-  const msg = (err instanceof Error ? err.message : String(err || '')).toLowerCase();
   return (
     msg.includes('failed to fetch') ||
     msg.includes('networkerror') ||
@@ -154,8 +166,14 @@ export function isNetworkOrOfflineError(err: unknown): boolean {
     msg.includes('client is offline') ||
     msg.includes('offline') ||
     msg.includes('unavailable') ||
+    msg.includes('connection failed') ||
     msg.includes('could not reach cloud firestore backend') ||
     msg.includes('failed to get document from server') ||
+    msg.includes('failed to get documents from server') ||
+    msg.includes('the operation could not be completed') ||
+    msg.includes('request time out') ||
+    msg.includes('network connection was lost') ||
+    msg.includes('connection reset') ||
     msg.includes('err_internet_disconnected') ||
     msg.includes('timeout')
   );

@@ -155,6 +155,7 @@ import { createAdminMember } from './adminService';
 import {
   createAndEnqueueOfflineSale,
   getQueuedOfflineSales,
+  isNetworkOrOfflineError,
   syncQueuedOfflineSales,
 } from './offlineSyncService';
 import { createStaffMember, createStaffSale, toDeterministicStaffSaleId } from './staffService';
@@ -359,5 +360,22 @@ describe('offlineSync and account provisioning safety regressions', () => {
 
     expect(state.deletedAuthUids).toContain('auth_race_admin_1');
     expect(state.signOutCalls).toBe(1);
+  });
+
+  it('classifies transient "Connection failed." as network error without masking permission-denied or index errors', () => {
+    expect(isNetworkOrOfflineError(new Error('Connection failed.'))).toBe(true);
+    expect(
+      isNetworkOrOfflineError(Object.assign(new Error('Connection failed.'), { code: 'unavailable' }))
+    ).toBe(true);
+    expect(
+      isNetworkOrOfflineError(
+        Object.assign(new Error('Missing or insufficient permissions.'), { code: 'permission-denied' })
+      )
+    ).toBe(false);
+    expect(
+      isNetworkOrOfflineError(
+        Object.assign(new Error('The query requires an index.'), { code: 'failed-precondition' })
+      )
+    ).toBe(false);
   });
 });

@@ -246,7 +246,7 @@ export function OwnerLowStockLoginNotifier({ onNavigate }: { onNavigate: (sectio
 }
 
 function MainApp() {
-  const { user, sessionRole, loading, initializingShop, shopReady, authError, retryInitialization, logout } = useAuth();
+  const { user, sessionRole, loading, initializingShop, shopReady, signingOut, authError, retryInitialization, logout } = useAuth();
   const [activeSection, setActiveSection] = useState<NavSection>('dashboard');
   const [staffSection, setStaffSection] = useState<StaffPortalSection>('dashboard');
   const [currentPath, setCurrentPath] = useState(() => window.location.pathname);
@@ -258,14 +258,16 @@ function MainApp() {
   }, []);
 
   useEffect(() => {
-    if (!user) return;
+    if (!user || signingOut) return;
     return initializeDiscordQueueWorker();
-  }, [user]);
+  }, [user, signingOut]);
 
-  if (loading || initializingShop) {
+  if (loading || initializingShop || signingOut) {
     return (
       <div className="min-h-screen bg-[var(--cm-bg-app)] flex items-center justify-center p-6">
-        <div className="text-sm text-[var(--cm-text-secondary)] font-medium">Loading shop workspace...</div>
+        <div className="text-sm text-[var(--cm-text-secondary)] font-medium">
+          {signingOut ? 'Signing out...' : 'Loading shop workspace...'}
+        </div>
       </div>
     );
   }

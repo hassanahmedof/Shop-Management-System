@@ -90,6 +90,7 @@ interface AuthContextValue {
   loading: boolean;
   initializingShop: boolean;
   shopReady: boolean;
+  signingOut: boolean;
   ownerSetupCompleted: boolean | null;
   authError: string | null;
   authErrorCode: string | null;
@@ -118,6 +119,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const [loading, setLoading] = useState(true);
   const [initializingShop, setInitializingShop] = useState(false);
   const [shopReady, setShopReady] = useState(false);
+  const [signingOut, setSigningOut] = useState(false);
   const [ownerSetupCompleted, setOwnerSetupCompleted] = useState<boolean | null>(null);
   const [authError, setAuthError] = useState<string | null>(null);
   const [authErrorCode, setAuthErrorCode] = useState<string | null>(null);
@@ -127,6 +129,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
   const initSeqRef = useRef(0);
   const mountedRef = useRef(true);
+  const signingOutRef = useRef(false);
+  const logoutInFlightRef = useRef<Promise<void> | null>(null);
   const usingCachedOfflineSessionRef = useRef(false);
   const pendingSetupMetaRef = useRef<{
     shopName?: string;
@@ -203,8 +207,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   };
 
   const initializeForUser = async (targetUser: User) => {
+    if (signingOutRef.current) return;
     const seq = ++initSeqRef.current;
-    const isStale = () => !mountedRef.current || initSeqRef.current !== seq;
+    const isStale = () => !mountedRef.current || initSeqRef.current !== seq || signingOutRef.current;
 
     const setupMeta = pendingSetupMetaRef.current;
     pendingSetupMetaRef.current = null;
@@ -413,11 +418,17 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     const unsub = onAuthStateChanged(auth, async (nextUser) => {
       if (nextUser) {
+        if (signingOutRef.current) {
+          return;
+        }
         setUser(nextUser);
         await initializeForUser(nextUser);
       } else {
         initSeqRef.current += 1;
         usingCachedOfflineSessionRef.current = false;
+        signingOutRef.current = false;
+        logoutInFlightRef.current = null;
+        setSigningOut(false);
         setUser(null);
         setSessionRole(null);
         setShopId(null);
@@ -515,6 +526,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   };
 
   const retryInitialization = async () => {
+    if (signingOutRef.current) return;
     if (user) {
       await initializeForUser(user);
     }
@@ -777,21 +789,98 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   };
 
   const logout = async () => {
-    const uid = user?.uid;
-    clearLoginSessionMarkers(uid);
-    clearCachedStaffSession(uid);
-    usingCachedOfflineSessionRef.current = false;
+    if (logoutInFlightRef.current) {
+      return logoutInFlightRef.current;
+    }
+    if (signingOutRef.current) {
+      return;
+    }
+
+    const uid = user?.uid ?? auth.currentUser?.uid;
+    const prevSession = {
+      hadUser: Boolean(user || auth.currentUser),
+      sessionRole,
+      shopId,
+      staffProfile,
+      shopReady,
+      usingCachedOffline: usingCachedOfflineSessionRef.current,
+    };
+
+    signingOutRef.current = true;
+    setSigningOut(true);
     initSeqRef.current += 1;
+    usingCachedOfflineSessionRef.current = false;
     setAuthError(null);
     setAuthErrorCode(null);
+    setAuthErrorResolution(null);
     setShopReady(false);
     setGoogleSheetsAccessToken(null);
     setSessionRole(null);
     setShopId(null);
     setStaffProfile(null);
-    await fetch('/api/auth/logout', { method: 'POST' }).catch(() => undefined);
-    await signOut(auth);
-    void refreshOwnerSetupStatus();
+
+    const runLogout = async () => {
+      const LOGOUT_API_TIMEOUT_MS = 4000;
+      const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+      let timeoutId: ReturnType<typeof setTimeout> | null = null;
+      try {
+        await Promise.race([
+          fetch('/api/auth/logout', {
+            method: 'POST',
+            ...(controller ? { signal: controller.signal } : {}),
+          }).catch(() => undefined),
+          new Promise<void>((resolve) => {
+            timeoutId = setTimeout(() => {
+              controller?.abort();
+              resolve();
+            }, LOGOUT_API_TIMEOUT_MS);
+          }),
+        ]);
+      } finally {
+        if (timeoutId !== null) {
+          clearTimeout(timeoutId);
+        }
+      }
+
+      try {
+        await signOut(auth);
+      } catch (err) {
+        signingOutRef.current = false;
+        logoutInFlightRef.current = null;
+        if (mountedRef.current) {
+          usingCachedOfflineSessionRef.current = prevSession.usingCachedOffline;
+          setSessionRole(prevSession.sessionRole);
+          setShopId(prevSession.shopId);
+          setStaffProfile(prevSession.staffProfile);
+          setShopReady(prevSession.shopReady);
+          setInitializingShop(false);
+          setLoading(false);
+          setAuthError(
+            err instanceof Error && err.message
+              ? err.message
+              : 'Unable to sign out right now. Please try again.'
+          );
+          setSigningOut(false);
+        }
+        return;
+      }
+
+      clearLoginSessionMarkers(uid);
+      clearCachedStaffSession(uid);
+      void refreshOwnerSetupStatus();
+
+      if (!prevSession.hadUser && !auth.currentUser && signingOutRef.current) {
+        signingOutRef.current = false;
+        logoutInFlightRef.current = null;
+        if (mountedRef.current) {
+          setSigningOut(false);
+        }
+      }
+    };
+
+    const promise = runLogout();
+    logoutInFlightRef.current = promise;
+    return promise;
   };
 
   return (
@@ -804,6 +893,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         loading,
         initializingShop,
         shopReady,
+        signingOut,
         ownerSetupCompleted,
         authError,
         authErrorCode,

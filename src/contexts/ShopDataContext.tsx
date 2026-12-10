@@ -1260,6 +1260,12 @@ function isStaffCatalogSameForIntelligence(
       setRangeLoadingCount((c) => c + 1);
       try {
         await Promise.all(pendingTasks);
+      } catch (err) {
+        if (isNetworkOrOfflineError(err)) {
+          console.warn('Historical range load skipped while offline/unavailable:', err);
+          return;
+        }
+        throw err;
       } finally {
         setRangeLoadingCount((c) => Math.max(0, c - 1));
       }
@@ -1310,6 +1316,12 @@ function isStaffCatalogSameForIntelligence(
           }
         }
       }
+    } catch (err) {
+      if (isNetworkOrOfflineError(err)) {
+        console.warn('Load older sales skipped while offline/unavailable:', err);
+        return;
+      }
+      throw err;
     } finally {
       loadingOlderFlagsRef.current.sales = false;
       setLoadingOlderSales(false);
@@ -1364,6 +1376,12 @@ function isStaffCatalogSameForIntelligence(
           }
         }
       }
+    } catch (err) {
+      if (isNetworkOrOfflineError(err)) {
+        console.warn('Load older purchases skipped while offline/unavailable:', err);
+        return;
+      }
+      throw err;
     } finally {
       loadingOlderFlagsRef.current.purchases = false;
       setLoadingOlderPurchases(false);
@@ -1398,6 +1416,12 @@ function isStaffCatalogSameForIntelligence(
       if (res.items.length > 0) {
         setHistoricalExpenses((prev) => mergeLedgerCollections(prev, res.items));
       }
+    } catch (err) {
+      if (isNetworkOrOfflineError(err)) {
+        console.warn('Load older expenses skipped while offline/unavailable:', err);
+        return;
+      }
+      throw err;
     } finally {
       loadingOlderFlagsRef.current.expenses = false;
       setLoadingOlderExpenses(false);
@@ -1432,6 +1456,12 @@ function isStaffCatalogSameForIntelligence(
       if (res.items.length > 0) {
         setHistoricalStockMovements((prev) => mergeLedgerCollections(prev, res.items));
       }
+    } catch (err) {
+      if (isNetworkOrOfflineError(err)) {
+        console.warn('Load older stock movements skipped while offline/unavailable:', err);
+        return;
+      }
+      throw err;
     } finally {
       loadingOlderFlagsRef.current.stockMovements = false;
       setLoadingOlderStockMovements(false);
@@ -1734,6 +1764,34 @@ function isStaffCatalogSameForIntelligence(
     livePurchases,
     liveExpenses,
     liveStockMovements,
+    refreshLifetimeKPIs,
+  ]);
+
+  useEffect(() => {
+    if (
+      typeof window === 'undefined' ||
+      !ENABLE_GROUP2_WINDOWING ||
+      sessionRole !== 'owner' ||
+      !shopId ||
+      !liveListenersSettled ||
+      lifetimeKPIs !== null ||
+      lifetimeKPIsLoading
+    ) {
+      return;
+    }
+    const handleOnline = () => {
+      void refreshLifetimeKPIs();
+    };
+    window.addEventListener('online', handleOnline);
+    return () => {
+      window.removeEventListener('online', handleOnline);
+    };
+  }, [
+    sessionRole,
+    shopId,
+    liveListenersSettled,
+    lifetimeKPIs,
+    lifetimeKPIsLoading,
     refreshLifetimeKPIs,
   ]);
 

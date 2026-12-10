@@ -6,6 +6,8 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 const mockState = vi.hoisted(() => ({
   docs: new Map<string, Record<string, unknown>>(),
   rangeQueryCount: 0,
+  nextError: null as Error | null,
+  handleFirestoreErrorCalls: [] as Array<{ op: string; path: string | null }>,
 }));
 
 vi.mock('../lib/firebase', () => ({
@@ -18,7 +20,8 @@ vi.mock('../lib/firebase', () => ({
     GET: 'get',
     WRITE: 'write',
   },
-  handleFirestoreError: (err: unknown) => {
+  handleFirestoreError: (err: unknown, op: string, path: string | null) => {
+    mockState.handleFirestoreErrorCalls.push({ op, path });
     throw err instanceof Error ? err : new Error(String(err));
   },
 }));
@@ -132,6 +135,9 @@ vi.mock('firebase/firestore', () => {
   };
 
   const getDocs = async (q: { path: string; constraints: MockConstraint[] }) => {
+    if (mockState.nextError) {
+      throw mockState.nextError;
+    }
     const hasRange = q.constraints.some((c) => c.__type === 'where' && (c.op === '>=' || c.op === '<='));
     if (hasRange) mockState.rangeQueryCount += 1;
     const rows = evaluateQuery(q);
@@ -154,6 +160,9 @@ vi.mock('firebase/firestore', () => {
     q: { path: string; constraints: MockConstraint[] },
     spec: Record<string, { __agg: 'count' | 'sum'; field?: string }>
   ) => {
+    if (mockState.nextError) {
+      throw mockState.nextError;
+    }
     const rows = evaluateQuery(q);
     const out: Record<string, number> = {};
     for (const [k, s] of Object.entries(spec)) {
@@ -208,6 +217,8 @@ describe('Group 2 Phase 1 ledgerQueryService & composite indexes', () => {
   beforeEach(() => {
     mockState.docs.clear();
     mockState.rangeQueryCount = 0;
+    mockState.nextError = null;
+    mockState.handleFirestoreErrorCalls = [];
     clearCompletenessCache();
     invalidateRangeCache();
   });
@@ -412,5 +423,25 @@ describe('Group 2 Phase 1 ledgerQueryService & composite indexes', () => {
     );
     expect(sliceNarrow).toHaveLength(600);
     expect(mockState.rangeQueryCount).toBe(callsAfterWide);
+  });
+
+  it('skips handleFirestoreError on transient Connection failed errors while preserving it on permission-denied', async () => {
+    mockState.nextError = Object.assign(new Error('Connection failed.'), {
+      code: 'unavailable',
+    });
+
+    await expect(fetchShopLifetimeKPIs(SHOP_ID, '2026')).rejects.toThrow('Connection failed.');
+    await expect(
+      fetchDateRangeCollection<{ id: string }>(SHOP_ID, 'sales', 'saleDate', '2026-01-01', '2026-01-31')
+    ).rejects.toThrow('Connection failed.');
+    expect(mockState.handleFirestoreErrorCalls).toHaveLength(0);
+
+    mockState.nextError = Object.assign(new Error('Missing or insufficient permissions.'), {
+      code: 'permission-denied',
+    });
+    await expect(fetchShopLifetimeKPIs(SHOP_ID, '2026')).rejects.toThrow(
+      'Missing or insufficient permissions.'
+    );
+    expect(mockState.handleFirestoreErrorCalls.length).toBeGreaterThan(0);
   });
 });

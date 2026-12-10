@@ -15,6 +15,7 @@ import {
   where,
 } from 'firebase/firestore';
 import { db, handleFirestoreError, OperationType } from '../lib/firebase';
+import { isNetworkOrOfflineError } from './offlineSyncService';
 import type {
   AuditLog,
   BackupRecord,
@@ -118,6 +119,7 @@ export async function fetchAuditLogsPage(
       hasMore: snap.docs.length >= pageSize,
     };
   } catch (err) {
+    if (isNetworkOrOfflineError(err)) throw err;
     handleFirestoreError(err, OperationType.LIST, path);
   }
 }
@@ -145,6 +147,7 @@ export async function fetchAuditLogsByDate(
       ...(d.data() as Omit<AuditLog, 'id'>),
     }));
   } catch (err) {
+    if (isNetworkOrOfflineError(err)) throw err;
     handleFirestoreError(err, OperationType.LIST, path);
   }
 }
@@ -193,6 +196,7 @@ export async function fetchBackupsPage(
       hasMore: snap.docs.length >= pageSize,
     };
   } catch (err) {
+    if (isNetworkOrOfflineError(err)) throw err;
     handleFirestoreError(err, OperationType.LIST, path);
   }
 }
@@ -243,6 +247,7 @@ export async function fetchStockAdjustmentsPage(
       hasMore: snap.docs.length >= pageSize,
     };
   } catch (err) {
+    if (isNetworkOrOfflineError(err)) throw err;
     handleFirestoreError(err, OperationType.LIST, path);
   }
 }
@@ -299,6 +304,7 @@ export async function fetchAllStockAdjustmentsForExport(
 
     return items;
   } catch (err) {
+    if (isNetworkOrOfflineError(err)) throw err;
     handleFirestoreError(err, OperationType.LIST, path);
   }
 }
@@ -348,6 +354,7 @@ export async function fetchHistoricalWebsiteOrdersPage(
       hasMore: snap.docs.length >= pageSize,
     };
   } catch (err) {
+    if (isNetworkOrOfflineError(err)) throw err;
     handleFirestoreError(err, OperationType.LIST, path);
   }
 }
@@ -420,6 +427,7 @@ export async function fetchStaffSalesPage(
       hasMore: snap.docs.length >= pageSize,
     };
   } catch (err) {
+    if (isNetworkOrOfflineError(err)) throw err;
     handleFirestoreError(err, OperationType.LIST, path);
   }
 }

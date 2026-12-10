@@ -109,7 +109,11 @@ export async function withOfflineRetry<T>(fn: () => Promise<T>, retries = 2): Pr
       const msg = err instanceof Error ? err.message.toLowerCase() : String(err).toLowerCase();
       const code =
         typeof err === 'object' && err !== null && 'code' in err ? String((err as { code: unknown }).code) : '';
-      const isTransient = msg.includes('offline') || msg.includes('unavailable') || code === 'unavailable';
+      const isTransient =
+        msg.includes('offline') ||
+        msg.includes('unavailable') ||
+        msg.includes('connection failed') ||
+        code === 'unavailable';
       if (!isTransient || attempt === retries) {
         throw err;
       }

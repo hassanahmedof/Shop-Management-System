@@ -2111,12 +2111,12 @@ export function PurchasesPage() {
                           </span>
                           {(p.creditApplied || 0) > 0 && (
                             <span>
-                              Credit: <strong className="font-mono-num text-[var(--cm-info)]">{formatPKR(p.creditApplied)}</strong>
+                              Credit: <strong className="font-mono-num text-[var(--cm-info)]">{formatPKR(p.creditApplied || 0)}</strong>
                             </span>
                           )}
                           {(p.returnedAmount || 0) > 0 && (
                             <span>
-                              Returned: <strong className="font-mono-num text-[var(--cm-danger)]">{formatPKR(p.returnedAmount)}</strong>
+                              Returned: <strong className="font-mono-num text-[var(--cm-danger)]">{formatPKR(p.returnedAmount || 0)}</strong>
                             </span>
                           )}
                           <span>
@@ -2195,7 +2195,7 @@ export function PurchasesPage() {
                           <div>{p.purchaseNumber}</div>
                           {(p.returnedAmount || 0) > 0 && (
                             <div className="text-[10px] text-[var(--cm-danger)]">
-                              Returned {formatPKR(p.returnedAmount)}
+                              Returned {formatPKR(p.returnedAmount || 0)}
                             </div>
                           )}
                         </td>
@@ -2212,7 +2212,7 @@ export function PurchasesPage() {
                           <div>{formatPKR(p.amountPaid)}</div>
                           {(p.creditApplied || 0) > 0 && (
                             <div className="text-[10px] text-[var(--cm-info)]">
-                              +{formatPKR(p.creditApplied)} cr.
+                              +{formatPKR(p.creditApplied || 0)} cr.
                             </div>
                           )}
                         </td>

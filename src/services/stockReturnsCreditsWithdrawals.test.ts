@@ -210,12 +210,12 @@ import { createStockAdjustment } from './stockAdjustmentService';
 
 const SHOP_ID = 'shop_1';
 
-function colDocs<T extends Record<string, unknown>>(col: string): Array<T & { id: string }> {
+function colDocs<T>(col: string): Array<T & { id: string }> {
   const prefix = `shops/${SHOP_ID}/${col}/`;
   const out: Array<T & { id: string }> = [];
   for (const [k, v] of state.docs.entries()) {
     if (k.startsWith(prefix)) {
-      out.push({ id: k.slice(prefix.length), ...(structuredClone(v) as T) });
+      out.push({ ...(structuredClone(v) as unknown as T), id: k.slice(prefix.length) });
     }
   }
   return out;
@@ -234,29 +234,33 @@ function seedProduct(id: string, partial: Partial<Product> = {}): Product {
     originType: 'local',
     storageLocation: 'Rack A',
     unit: 'Bottle',
-    baseUnitName: 'Bottle',
+    baseUnit: 'Bottle',
     packagingUnits: partial.packagingUnits ?? [
       {
         unitName: 'Case',
         conversionQty: 12,
         containsQty: 12,
         parentUnitName: 'Bottle',
+        allowPurchase: true,
+        allowSale: true,
         purchasePrice: 1200,
         salePrice: 1560,
-        isDefaultPurchaseUnit: true,
+        wholesalePrice: 1440,
+        isDefaultPurchase: true,
       },
     ],
     purchasePrice: partial.purchasePrice ?? 100,
     salePrice: partial.salePrice ?? 130,
-    profitMargin: 23.1,
-    openingStock: partial.openingStock ?? 0,
+    wholesalePrice: partial.wholesalePrice ?? 120,
+    expiryDate: '',
+    profitMarginPct: 23.1,
     currentStock: partial.currentStock ?? 0,
     minStockLevel: 5,
     maxStockLevel: 200,
     isActive: true,
     ...partial,
   };
-  state.docs.set(`shops/${SHOP_ID}/products/${id}`, doc as Record<string, unknown>);
+  state.docs.set(`shops/${SHOP_ID}/products/${id}`, doc as unknown as Record<string, unknown>);
   return { id, ...doc };
 }
 
@@ -269,10 +273,10 @@ function seedSupplier(id: string, partial: Partial<Supplier> = {}): Supplier {
     totalPurchased: partial.totalPurchased ?? 0,
     totalPaid: partial.totalPaid ?? 0,
     outstandingBalance: partial.outstandingBalance ?? 0,
-    availableCredit: partial.availableCredit ?? 0,
+    creditBalance: partial.creditBalance ?? 0,
     notes: '',
   };
-  state.docs.set(`shops/${SHOP_ID}/suppliers/${id}`, doc as Record<string, unknown>);
+  state.docs.set(`shops/${SHOP_ID}/suppliers/${id}`, doc as unknown as Record<string, unknown>);
   return { id, ...doc };
 }
 
@@ -288,8 +292,8 @@ describe('Stock, Purchase Returns, Supplier Credits, Withdrawals & Reporting Sui
       id: 'pi_1',
       ownerUid: SHOP_ID,
       purchaseId: 'po_1',
-      purchaseNumber: 'PO-1',
       purchaseDate: '2026-04-01',
+      supplierId: 'sup_1',
       productId: 'prod_1',
       productName: prod.name,
       unitName: 'Case',
@@ -297,7 +301,7 @@ describe('Stock, Purchase Returns, Supplier Credits, Withdrawals & Reporting Sui
       conversionFactor: 12,
       baseQuantity: 12,
       quantity: 1,
-      purchasePrice: 1200,
+      purchasePricePerUnit: 1200,
       lineTotal: 1200,
       returnedBaseQty: 2,
       returnedAmount: 200,
@@ -406,9 +410,8 @@ describe('Stock, Purchase Returns, Supplier Credits, Withdrawals & Reporting Sui
     await createSale(SHOP_ID, {
       saleDate: '2026-04-03',
       paymentMethod: 'Cash',
-      customerName: 'Walk-in',
       notes: '',
-      items: [{ productId: 'prod_1', quantity: 6, unitPrice: 140 }],
+      items: [{ productId: 'prod_1', quantity: 6, salePricePerUnit: 140 }],
     });
 
     const poItems = colDocs<PurchaseItem>('purchaseItems');
@@ -463,10 +466,10 @@ describe('Stock, Purchase Returns, Supplier Credits, Withdrawals & Reporting Sui
     expect(res.totalReturnAmount).toBe(1200);
     expect(res.supplierCreditId).toBeTruthy();
 
-    const updatedProd = state.docs.get(`shops/${SHOP_ID}/products/prod_1`) as Product;
-    const updatedBatch = state.docs.get(`shops/${SHOP_ID}/inventoryBatches/${batches[0].id}`) as InventoryBatch;
-    const updatedPo = state.docs.get(`shops/${SHOP_ID}/purchases/${poId}`) as Purchase;
-    const updatedSup = state.docs.get(`shops/${SHOP_ID}/suppliers/sup_1`) as Supplier;
+    const updatedProd = state.docs.get(`shops/${SHOP_ID}/products/prod_1`) as unknown as Product;
+    const updatedBatch = state.docs.get(`shops/${SHOP_ID}/inventoryBatches/${batches[0].id}`) as unknown as InventoryBatch;
+    const updatedPo = state.docs.get(`shops/${SHOP_ID}/purchases/${poId}`) as unknown as Purchase;
+    const updatedSup = state.docs.get(`shops/${SHOP_ID}/suppliers/sup_1`) as unknown as Supplier;
 
     expect(updatedProd.currentStock).toBe(6); // 24 - 6 sold - 12 returned
     expect(updatedBatch.remainingBaseQty).toBe(6);
@@ -513,12 +516,12 @@ describe('Stock, Purchase Returns, Supplier Credits, Withdrawals & Reporting Sui
     });
 
     const creditId = ret.supplierCreditId!;
-    const creditDoc = state.docs.get(`shops/${SHOP_ID}/supplierCredits/${creditId}`) as SupplierCredit;
+    const creditDoc = state.docs.get(`shops/${SHOP_ID}/supplierCredits/${creditId}`) as unknown as SupplierCredit;
     expect(creditDoc.status).toBe('available');
     expect(creditDoc.remainingAmount).toBe(300);
 
     // Supplier PO#1 cash amountPaid stays 800 (credit didn't inflate amountPaid; cashRefund tracked separately on return)
-    const po1After = state.docs.get(`shops/${SHOP_ID}/purchases/${po1}`) as Purchase;
+    const po1After = state.docs.get(`shops/${SHOP_ID}/purchases/${po1}`) as unknown as Purchase;
     expect(po1After.amountPaid).toBe(800);
     expect(po1After.balanceDue).toBe(50); // 200 - 150 payable reduction
 
@@ -548,25 +551,25 @@ describe('Stock, Purchase Returns, Supplier Credits, Withdrawals & Reporting Sui
 
     const creditAfterPartial = state.docs.get(
       `shops/${SHOP_ID}/supplierCredits/${creditId}`
-    ) as SupplierCredit;
+    ) as unknown as SupplierCredit;
     expect(creditAfterPartial.status).toBe('partial');
     expect(creditAfterPartial.usedAmount).toBe(200);
     expect(creditAfterPartial.remainingAmount).toBe(100);
 
     // Guard: anti-double-apply same credit to same PO2
     await expect(
-      settlePurchaseBalance(SHOP_ID, { id: po2, ...(state.docs.get(`shops/${SHOP_ID}/purchases/${po2}`) as Omit<Purchase, 'id'>) }, 0, 'Cash', {
+      settlePurchaseBalance(SHOP_ID, { ...(state.docs.get(`shops/${SHOP_ID}/purchases/${po2}`) as unknown as Purchase), id: po2 }, 0, 'Cash', {
         applyCreditIds: [creditId],
       })
     ).rejects.toThrow(/already fully paid/i);
 
     // Redeem remaining PKR 100 credit against PO1's PKR 50 due during settlePurchaseBalance
-    await settlePurchaseBalance(SHOP_ID, { id: po1, ...po1After }, 0, 'Cash', {
+    await settlePurchaseBalance(SHOP_ID, { ...po1After, id: po1 }, 0, 'Cash', {
       applyCreditIds: [creditId],
     });
     const creditAfterSettle = state.docs.get(
       `shops/${SHOP_ID}/supplierCredits/${creditId}`
-    ) as SupplierCredit;
+    ) as unknown as SupplierCredit;
     expect(creditAfterSettle.usedAmount).toBe(250);
     expect(creditAfterSettle.remainingAmount).toBe(50);
     expect(creditAfterSettle.appliedPurchaseIds).toContain(po1);
@@ -694,7 +697,6 @@ describe('Stock, Purchase Returns, Supplier Credits, Withdrawals & Reporting Sui
         ownerUid: SHOP_ID,
         saleNumber: 'SL-1',
         saleDate: today,
-        customerName: 'Walk-in',
         paymentMethod: 'Cash',
         itemCount: 1,
         totalQuantity: 3,
@@ -710,15 +712,16 @@ describe('Stock, Purchase Returns, Supplier Credits, Withdrawals & Reporting Sui
         id: 'si1',
         ownerUid: SHOP_ID,
         saleId: 's1',
-        saleNumber: 'SL-1',
         saleDate: today,
         productId: 'p1',
         productName: prod.name,
         categoryId: 'cat_1',
+        categoryName: 'Beverages',
         brandId: 'brand_1',
+        brandName: 'CareBrand',
         quantity: 3,
-        unitPrice: 150,
-        purchasePrice: 80,
+        salePricePerUnit: 150,
+        purchasePriceAtSale: 80,
         lineTotal: 450,
         lineCost: 240,
         lineProfit: 210,
@@ -780,6 +783,7 @@ describe('Stock, Purchase Returns, Supplier Credits, Withdrawals & Reporting Sui
           },
         ],
         notes: '',
+        status: 'completed',
       },
     ];
     const supplierCredits: SupplierCredit[] = [
@@ -817,6 +821,7 @@ describe('Stock, Purchase Returns, Supplier Credits, Withdrawals & Reporting Sui
         baseQuantity: 1,
         unitCost: 80,
         totalCost: 80,
+        batchAllocations: [{ batchId: 'b1', consumedBaseQty: 1, unitCostInBase: 80 }],
         withdrawnBy: 'Owner',
         reason: 'Home use',
         notes: '',
@@ -845,6 +850,7 @@ describe('Stock, Purchase Returns, Supplier Credits, Withdrawals & Reporting Sui
       {
         id: 'ex1',
         ownerUid: SHOP_ID,
+        title: 'Shop Rent',
         expenseDate: today,
         categoryId: 'ec1',
         categoryName: 'Rent',
@@ -937,9 +943,8 @@ describe('Stock, Purchase Returns, Supplier Credits, Withdrawals & Reporting Sui
     await createSale(SHOP_ID, {
       saleDate: '2026-04-02',
       paymentMethod: 'Cash',
-      customerName: 'Walk-in',
       notes: '',
-      items: [{ productId: 'prod_imm', quantity: 4, unitPrice: 150 }],
+      items: [{ productId: 'prod_imm', quantity: 4, salePricePerUnit: 150 }],
     });
 
     const saleBefore = colDocs<Sale>('sales')[0];
@@ -975,14 +980,14 @@ describe('Stock, Purchase Returns, Supplier Credits, Withdrawals & Reporting Sui
 
     const saleAfter = colDocs<Sale>('sales')[0];
     const poItemAfter = colDocs<PurchaseItem>('purchaseItems')[0];
-    const poAfter = state.docs.get(`shops/${SHOP_ID}/purchases/${poId}`) as Purchase;
+    const poAfter = state.docs.get(`shops/${SHOP_ID}/purchases/${poId}`) as unknown as Purchase;
     expect(saleAfter.totalAmount).toBe(saleBefore.totalAmount);
     expect(saleAfter.totalCost).toBe(saleBefore.totalCost);
     expect(poItemAfter.purchasePricePerUnit).toBe(100);
     expect(poAfter.totalAmount).toBe(1000);
 
     await expect(
-      cancelPurchase(SHOP_ID, { id: poId, ...(poAfter as Omit<Purchase, 'id'>) }, 'Cancel test')
+      cancelPurchase(SHOP_ID, { ...(poAfter as Omit<Purchase, 'id'>), id: poId }, 'Cancel test')
     ).rejects.toThrow(/returns or supplier credits/i);
   });
 

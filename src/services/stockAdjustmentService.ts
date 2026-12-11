@@ -10,6 +10,7 @@ import { db, handleFirestoreError, OperationType } from '../lib/firebase';
 import { isNetworkOrOfflineError } from './offlineSyncService';
 import type {
   AdjustmentType,
+  BatchAllocation,
   InventoryBatch,
   Product,
 } from '../types/shop';
@@ -182,6 +183,10 @@ export async function createStockAdjustment(
 
       tx.update(pRef, productPatch);
 
+      let movementUnitCost = Math.max(0, roundMoney(product.purchasePrice));
+      let movementTotalCost = roundMoney(movementUnitCost * baseQuantity);
+      let adjustmentBatchAllocations: BatchAllocation[] | undefined;
+
       if (input.adjustmentType === 'add') {
         const batchRef = doc(shopCol(uid, 'inventoryBatches'));
         tx.set(batchRef, {
@@ -195,7 +200,7 @@ export async function createStockAdjustment(
           supplierName: clip(product.supplierName || 'Stock Adjustment', 150),
           initialBaseQty: baseQuantity,
           remainingBaseQty: baseQuantity,
-          unitCostInBase: Math.max(0, roundMoney(product.purchasePrice)),
+          unitCostInBase: movementUnitCost,
           expiryDate: clip(product.expiryDate, 20),
           status: 'active',
           createdAt: serverTimestamp(),
@@ -203,6 +208,9 @@ export async function createStockAdjustment(
         });
       } else {
         const fifo = allocateFifoFromBatches(batchDocs, baseQuantity, product.purchasePrice);
+        movementUnitCost = fifo.weightedBaseUnitCost;
+        movementTotalCost = fifo.totalCost;
+        adjustmentBatchAllocations = fifo.allocations;
         for (const mut of fifo.updatedBatches) {
           tx.update(shopDoc(uid, 'inventoryBatches', mut.batchId), {
             remainingBaseQty: mut.nextRemainingBaseQty,
@@ -223,6 +231,9 @@ export async function createStockAdjustment(
         unitQuantity: unitQty,
         conversionFactor: conv,
         baseQuantity,
+        unitCost: movementUnitCost,
+        totalCost: movementTotalCost,
+        ...(adjustmentBatchAllocations ? { batchAllocations: adjustmentBatchAllocations } : {}),
         reason: clip(input.reason, 200),
         notes: clip(input.notes, 500),
         previousStock,
@@ -244,6 +255,8 @@ export async function createStockAdjustment(
         unitQuantity: unitQty,
         conversionFactor: conv,
         baseQuantity,
+        unitCost: movementUnitCost,
+        totalCost: movementTotalCost,
         referenceId: adjRef.id,
         notes: clip(`${input.adjustmentType.toUpperCase()} (${unitQty} ${unitLabel}): ${input.reason}`, 500),
         createdAt: serverTimestamp(),

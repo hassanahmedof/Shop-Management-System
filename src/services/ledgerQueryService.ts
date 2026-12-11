@@ -59,6 +59,11 @@ export const HISTORICAL_LEDGER_DATE_FIELDS: Record<HistoricalLedgerCollection, s
   stockMovements: 'movementDate',
 };
 
+export type DateRangeQueryableCollection =
+  | HistoricalLedgerCollection
+  | 'purchaseReturns'
+  | 'ownerWithdrawals';
+
 export interface CollectionCompletenessItem {
   allCount: number;
   datedCount: number;
@@ -665,7 +670,7 @@ export async function fetchExpenseCategoryTotals(
 }
 
 interface CachedRangeSlice<T extends { id: string }> {
-  colName: HistoricalLedgerCollection;
+  colName: DateRangeQueryableCollection;
   fromDate: string;
   toDate: string;
   items: T[];
@@ -712,7 +717,7 @@ function evictRangeCacheIfOversized(shopId: string): void {
 
 export function invalidateRangeCache(
   shopId?: string,
-  colName?: HistoricalLedgerCollection
+  colName?: DateRangeQueryableCollection
 ): void {
   if (!shopId) {
     shopRangeCache.clear();
@@ -733,7 +738,7 @@ export function invalidateRangeCache(
 
 export async function fetchDateRangeCollection<T extends { id: string }>(
   shopId: string,
-  colName: HistoricalLedgerCollection,
+  colName: DateRangeQueryableCollection,
   dateField: string,
   fromDate: string,
   toDate: string,

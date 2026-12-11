@@ -22,6 +22,8 @@ const state = vi.hoisted(() => ({
   autoIdSeq: 1,
   txAttempt: 0,
   onBeforeTransactionStart: null as null | ((attempt: number) => void),
+  getDocsPaths: [] as string[],
+  txGetPaths: [] as string[],
 }));
 
 vi.mock('../lib/firebase', () => ({
@@ -88,11 +90,19 @@ vi.mock('firebase/firestore', () => {
     value,
   });
 
+  const orderBy = (field: string, dir: 'asc' | 'desc' = 'asc') => ({
+    __type: 'orderBy',
+    field,
+    dir,
+  });
+
+  const startAfter = (snap: { id: string }) => ({ __type: 'startAfter', snap });
+
   const limit = (count: number) => ({ __type: 'limit', count });
 
   const query = (
     colRef: { __type: string; path: string },
-    ...constraints: Array<{ __type: string; field?: string; op?: string; value?: unknown; count?: number }>
+    ...constraints: Array<{ __type: string; field?: string; op?: string; value?: unknown; count?: number; dir?: 'asc' | 'desc'; snap?: { id: string } }>
   ) => ({
     __type: 'query',
     path: colRef.path,
@@ -113,8 +123,9 @@ vi.mock('firebase/firestore', () => {
   const getDocs = async (q: {
     __type: string;
     path: string;
-    constraints?: Array<{ __type: string; field?: string; op?: string; value?: unknown; count?: number }>;
+    constraints?: Array<{ __type: string; field?: string; op?: string; value?: unknown; count?: number; dir?: 'asc' | 'desc'; snap?: { id: string } }>;
   }) => {
+    state.getDocsPaths.push(q.path);
     const prefix = `${q.path}/`;
     const matched: Array<{ id: string; data: () => Record<string, unknown> }> = [];
     let maxCount: number | null = null;
@@ -165,7 +176,10 @@ vi.mock('firebase/firestore', () => {
     }
     const staged = new Map(state.docs);
     const tx = {
-      get: async (ref: { path: string }) => makeSnap(ref.path, staged.get(ref.path)),
+      get: async (ref: { path: string }) => {
+        state.txGetPaths.push(ref.path);
+        return makeSnap(ref.path, staged.get(ref.path));
+      },
       set: (ref: { path: string }, data: Record<string, unknown>) => {
         staged.set(ref.path, structuredClone(data));
       },
@@ -188,6 +202,8 @@ vi.mock('firebase/firestore', () => {
     collection,
     doc,
     where,
+    orderBy,
+    startAfter,
     limit,
     query,
     getDoc,
@@ -216,6 +232,10 @@ import {
   mapMonthlySummaryRows,
   type ShopSnapshotData,
 } from './googleSheetsMapper';
+import {
+  fetchAllStockAdjustmentsForExport,
+  invalidateStockAdjustmentsCache,
+} from './historyPaginationService';
 import { createOwnerWithdrawal } from './ownerWithdrawalService';
 import {
   computePurchaseBatchRemainingSummary,
@@ -307,6 +327,9 @@ describe('Stock, Purchase Returns, Supplier Credits, Withdrawals & Reporting Sui
     state.autoIdSeq = 1;
     state.txAttempt = 0;
     state.onBeforeTransactionStart = null;
+    state.getDocsPaths = [];
+    state.txGetPaths = [];
+    invalidateStockAdjustmentsCache();
   });
 
   it('1. Computes purchased, sold/adjusted, returned & returnable quantities per batch', () => {
@@ -1580,5 +1603,108 @@ describe('Stock, Purchase Returns, Supplier Credits, Withdrawals & Reporting Sui
     expect(ctxSource).toContain("'purchaseReturns'");
     expect(ctxSource).toContain("'ownerWithdrawals'");
     expect(ctxSource).toContain("'stockAdjustments'");
+  });
+
+  it('22. Scopes createPurchaseReturn reads strictly to selected items/batches/products with 0 pre-tx queries, preserves roundMoney & batch matching, and invalidates stockAdjustments cache on createStockAdjustment', async () => {
+    seedSupplier('sup_1');
+    const prods = [
+      seedProduct('prod_s1', { currentStock: 0, purchasePrice: 100, salePrice: 140 }),
+      seedProduct('prod_s2', { currentStock: 0, purchasePrice: 200, salePrice: 260 }),
+      seedProduct('prod_s3', { currentStock: 0, purchasePrice: 300, salePrice: 390 }),
+      seedProduct('prod_s4', { currentStock: 0, purchasePrice: 400, salePrice: 520 }),
+      seedProduct('prod_s5', { currentStock: 0, purchasePrice: 500, salePrice: 650 }),
+    ];
+
+    const poId = await createPurchase(SHOP_ID, {
+      purchaseDate: '2026-04-01',
+      supplierId: 'sup_1',
+      paymentMethod: 'Cash',
+      amountPaid: 1000, // total = 1500 -> balanceDue = 500
+      notes: '',
+      items: prods.map((p, idx) => ({
+        productId: p.id,
+        quantity: 1,
+        purchasePricePerUnit: (idx + 1) * 100,
+      })),
+    });
+
+    const poItems = colDocs<PurchaseItem>('purchaseItems').filter((i) => i.purchaseId === poId);
+    const batches = colDocs<InventoryBatch>('inventoryBatches').filter((b) => b.purchaseId === poId);
+    const targetItem = poItems.find((i) => i.productId === 'prod_s3')!;
+    const targetBatch = batches.find((b) => b.productId === 'prod_s3')!;
+
+    // Reset counters right before createPurchaseReturn
+    state.getDocsPaths = [];
+    state.txGetPaths = [];
+
+    const ret = await createPurchaseReturn(SHOP_ID, {
+      purchaseId: poId,
+      returnDate: '2026-04-02',
+      paymentMethod: 'Cash',
+      payableReductionAmount: 100,
+      cashRefundAmount: 120,
+      supplierCreditAmount: 80,
+      notes: 'Scoped return',
+      items: [
+        {
+          purchaseItemId: targetItem.id,
+          batchId: targetBatch.id,
+          quantity: 1,
+          reason: 'Overstock',
+        },
+      ],
+    });
+
+    expect(ret.totalReturnAmount).toBe(300);
+    // Zero pre-tx purchaseItems collection queries
+    expect(state.getDocsPaths.filter((p) => p.endsWith('/purchaseItems'))).toHaveLength(0);
+    expect(state.getDocsPaths).toHaveLength(0);
+    // Exactly 5 tx.get document reads: purchase + supplier + 1 item + 1 batch + 1 product
+    expect(state.txGetPaths).toHaveLength(5);
+    expect(state.txGetPaths.filter((p) => p.includes('/products/'))).toEqual([
+      `shops/${SHOP_ID}/products/prod_s3`,
+    ]);
+
+    const poAfter = state.docs.get(`shops/${SHOP_ID}/purchases/${poId}`) as unknown as Purchase;
+    expect(poAfter.returnedAmount).toBe(300);
+    expect(poAfter.cashRefunded).toBe(120);
+    expect(poAfter.creditIssued).toBe(80);
+    expect(poAfter.balanceDue).toBe(400);
+
+    // Warm stockAdjustments export cache, then verify createStockAdjustment invalidates it
+    const beforeAdj = await fetchAllStockAdjustmentsForExport(SHOP_ID);
+    expect(beforeAdj).toHaveLength(0);
+
+    await createStockAdjustment(SHOP_ID, {
+      productId: 'prod_s1',
+      quantity: 1,
+      adjustmentDate: '2026-04-03',
+      adjustmentType: 'damaged',
+      reason: 'Broken bottle',
+      notes: '',
+    });
+
+    const afterAdj = await fetchAllStockAdjustmentsForExport(SHOP_ID);
+    expect(afterAdj).toHaveLength(1);
+  });
+
+  it('23. Legacy StockAdjustments lacking historical cost return 0 write-off cost regardless of product purchasePrice', () => {
+    const prod = seedProduct('prod_legacy_cost', { currentStock: 10, purchasePrice: 999, salePrice: 1200 });
+    const legacyDamaged: StockAdjustment = {
+      id: 'adj_legacy',
+      ownerUid: SHOP_ID,
+      productId: prod.id,
+      productName: prod.name,
+      adjustmentType: 'damaged',
+      quantity: 2,
+      previousStock: 12,
+      newStock: 10,
+      adjustmentDate: '2026-04-01',
+      reason: 'Legacy write-off missing unitCost/totalCost/batchAllocations',
+      notes: '',
+    };
+    const productMap = new Map([[prod.id, prod]]);
+    expect(getStockAdjustmentWriteOffCost(legacyDamaged, productMap)).toBe(0);
+    expect(getStockAdjustmentWriteOffCost(legacyDamaged)).toBe(0);
   });
 });

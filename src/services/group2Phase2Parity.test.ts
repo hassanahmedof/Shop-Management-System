@@ -185,6 +185,7 @@ import {
 } from '../utils/analytics';
 import { formatMonthLabel, roundMoney } from '../utils/formatters';
 import { buildReportData } from '../utils/reports';
+import { invalidateStockAdjustmentsCache } from './historyPaginationService';
 import {
   buildMonthRangeList,
   clearCompletenessCache,
@@ -210,6 +211,7 @@ describe('Group 2 Phase 2 accuracy & parity checks', () => {
     mockState.docs.clear();
     clearCompletenessCache();
     invalidateRangeCache();
+    invalidateStockAdjustmentsCache();
   });
 
   it('Dashboard lifetimeKPIs overlay matches full-history computeDashboardSummary identically', async () => {
@@ -612,5 +614,135 @@ describe('Group 2 Phase 2 accuracy & parity checks', () => {
 
     const res = await fetchSupplierCreditsInRangeByStatus(SHOP_ID, 'exhausted', '2025-01-01', '2025-12-31');
     expect(res.map((c) => c.id)).toEqual(['sc_exh_in']);
+  });
+
+  it('treats legacy StockAdjustments lacking historical cost as 0 write-off identically across client and server P&L', async () => {
+    const product: Product = {
+      id: 'p_legacy',
+      ownerUid: SHOP_ID,
+      name: 'Legacy Syrup',
+      categoryId: 'c1',
+      categoryName: 'Cat',
+      brandId: 'b1',
+      brandName: 'Brand',
+      supplierId: 'sup1',
+      supplierName: 'Sup',
+      originType: 'local',
+      storageLocation: 'Rack',
+      unit: 'Bottle',
+      baseUnit: 'Bottle',
+      packagingUnits: [],
+      purchasePrice: 500, // Mutable current price must NOT be used for legacy write-off
+      salePrice: 650,
+      wholesalePrice: 600,
+      expiryDate: '',
+      profitMarginPct: 23,
+      currentStock: 5,
+      minStockLevel: 1,
+      maxStockLevel: 50,
+      isActive: true,
+    };
+    const salesList: Sale[] = [
+      {
+        id: 's_leg',
+        ownerUid: SHOP_ID,
+        saleNumber: 'SL-LEG',
+        saleDate: '2026-06-10',
+        paymentMethod: 'Cash',
+        totalQuantity: 2,
+        totalAmount: 1300,
+        totalCost: 800,
+        totalProfit: 500,
+        itemCount: 1,
+        notes: '',
+        status: 'completed',
+      },
+    ];
+    const saleItemList: SaleItem[] = [
+      {
+        id: 'si_leg',
+        ownerUid: SHOP_ID,
+        saleId: 's_leg',
+        saleDate: '2026-06-10',
+        productId: 'p_legacy',
+        productName: 'Legacy Syrup',
+        categoryId: 'c1',
+        categoryName: 'Cat',
+        brandId: 'b1',
+        brandName: 'Brand',
+        quantity: 2,
+        salePricePerUnit: 650,
+        purchasePriceAtSale: 400,
+        lineTotal: 1300,
+        lineCost: 800,
+        lineProfit: 500,
+        status: 'completed',
+      },
+    ];
+    const legacyNoCostAdj: StockAdjustment = {
+      id: 'adj_legacy_nocost',
+      ownerUid: SHOP_ID,
+      productId: 'p_legacy',
+      productName: 'Legacy Syrup',
+      adjustmentType: 'damaged',
+      quantity: 3,
+      previousStock: 8,
+      newStock: 5,
+      adjustmentDate: '2026-06-10',
+      reason: 'Legacy damaged without cost',
+      notes: '',
+    };
+    const modernCostAdj: StockAdjustment = {
+      id: 'adj_modern_cost',
+      ownerUid: SHOP_ID,
+      productId: 'p_legacy',
+      productName: 'Legacy Syrup',
+      adjustmentType: 'expired',
+      quantity: 1,
+      previousStock: 5,
+      newStock: 4,
+      totalCost: 120,
+      adjustmentDate: '2026-06-11',
+      reason: 'Modern expired with FIFO cost',
+      notes: '',
+    };
+
+    for (const s of salesList) setDoc('sales', s.id, s as unknown as Record<string, unknown>);
+    for (const si of saleItemList) setDoc('saleItems', si.id, si as unknown as Record<string, unknown>);
+    setDoc('stockAdjustments', legacyNoCostAdj.id, legacyNoCostAdj as unknown as Record<string, unknown>);
+    setDoc('stockAdjustments', modernCostAdj.id, modernCostAdj as unknown as Record<string, unknown>);
+
+    const kpis = await fetchShopLifetimeKPIs(SHOP_ID, '2026');
+    const yrRows = await fetchYearTotalsUnfiltered(SHOP_ID, ['2026']);
+    const moRows = await fetchMonthTotalsUnfiltered(SHOP_ID, ['2026-06']);
+
+    const adjs = [legacyNoCostAdj, modernCostAdj];
+    const localDash = computeDashboardSummary([product], salesList, saleItemList, [], [], null, {
+      stockAdjustments: adjs,
+    });
+    const localYearly = computeYearlyComparison(salesList, [], [], '2026', adjs, [product]);
+    const localPnl = buildReportData('profit_loss', {
+      fromDate: '2026-06-01',
+      toDate: '2026-06-30',
+      settings: null,
+      products: [product],
+      sales: salesList,
+      saleItems: saleItemList,
+      purchases: [],
+      expenses: [],
+      stockMovements: [],
+      stockAdjustments: adjs,
+    });
+
+    expect(kpis.totalDamagedExpiredMissingCost).toBe(120);
+    expect(localDash.totalDamagedExpiredMissingCost).toBe(120);
+    expect(kpis.overallNetProfit).toBe(380);
+    expect(localDash.overallNetProfit).toBe(380);
+    expect(yrRows[0].writeOffs).toBe(120);
+    expect(yrRows[0].netProfit).toBe(380);
+    expect(localYearly.currentProfit).toBe(380);
+    expect(moRows[0].writeOffs).toBe(120);
+    expect(moRows[0].netProfit).toBe(380);
+    expect(localPnl.rows.find((r) => r[0] === 'Net Profit / (Loss)')?.[1]).toBe('PKR 380');
   });
 });

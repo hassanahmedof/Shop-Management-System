@@ -1,10 +1,7 @@
 import {
   doc,
-  getDocs,
-  query,
   runTransaction,
   serverTimestamp,
-  where,
 } from 'firebase/firestore';
 import { db, handleFirestoreError, OperationType } from '../lib/firebase';
 import type {
@@ -68,7 +65,7 @@ export function computePurchaseBatchRemainingSummary(
           !usedBatchIds.has(b.id)
       );
 
-      let matchedBatch: InventoryBatch | null =
+      const matchedBatch: InventoryBatch | null =
         candidates.find(
           (b) =>
             (b.expiryDate || '') === itemExp &&
@@ -82,16 +79,6 @@ export function computePurchaseBatchRemainingSummary(
         candidates[0] ||
         null;
 
-      if (!matchedBatch) {
-        matchedBatch =
-          poBatches.find(
-            (b) =>
-              b.purchaseId === item.purchaseId &&
-              b.productId === item.productId &&
-              b.status !== 'cancelled' &&
-              !usedBatchIds.has(b.id)
-          ) || null;
-      }
       if (matchedBatch) {
         usedBatchIds.add(matchedBatch.id);
       }
@@ -192,38 +179,14 @@ export async function createPurchaseReturn(
   const returnRef = doc(shopCol(uid, 'purchaseReturns'));
   const returnNumber = generateTxnNumber('PR');
 
-  let preloadedItemIds: string[] = [];
-  let preloadedProductIds: string[] = [];
-  try {
-    const itemsSnap = await getDocs(
-      query(
-        shopCol(uid, 'purchaseItems'),
-        where('ownerUid', '==', uid),
-        where('purchaseId', '==', input.purchaseId)
-      )
-    );
-    preloadedItemIds = itemsSnap.docs.map((d) => d.id);
-    preloadedProductIds = Array.from(
-      new Set(
-        itemsSnap.docs
-          .map((d) => String((d.data() as PurchaseItem).productId || ''))
-          .filter(Boolean)
-      )
-    );
-  } catch (err) {
-    handleFirestoreError(err, OperationType.LIST, `shops/${uid}/purchaseItems`);
-  }
-
-  const allBatchIds = Array.from(new Set(input.items.map((l) => l.batchId)));
-  const allItemIds = Array.from(
-    new Set([...preloadedItemIds, ...input.items.map((l) => l.purchaseItemId)])
-  );
+  const selectedItemIds = Array.from(new Set(input.items.map((l) => l.purchaseItemId)));
+  const selectedBatchIds = Array.from(new Set(input.items.map((l) => l.batchId)));
 
   let createdCreditId: string | undefined;
   let computedTotalReturn = 0;
   let supplierNameForLog = '';
   let purchaseNumberForLog = '';
-  const affectedProductIds = new Set<string>(preloadedProductIds);
+  const affectedProductIds = new Set<string>();
 
   try {
     let missingActiveProductIds: string[] = [];
@@ -234,6 +197,7 @@ export async function createPurchaseReturn(
       () =>
         runTransaction(db, async (tx) => {
           missingActiveProductIds = [];
+          affectedProductIds.clear();
           const pRef = shopDoc(uid, 'purchases', input.purchaseId);
           const pSnap = await tx.get(pRef);
           if (!pSnap.exists()) throw new Error('Purchase not found.');
@@ -245,13 +209,11 @@ export async function createPurchaseReturn(
           supplierNameForLog = curP.supplierName;
 
           const supRef = shopDoc(uid, 'suppliers', curP.supplierId);
-          const preloadedProdSet = new Set(preloadedProductIds);
 
-          const [supSnap, itemSnaps, batchSnaps, preloadedProdSnaps] = await Promise.all([
+          const [supSnap, itemSnaps, batchSnaps] = await Promise.all([
             tx.get(supRef),
-            Promise.all(allItemIds.map((id) => tx.get(shopDoc(uid, 'purchaseItems', id)))),
-            Promise.all(allBatchIds.map((id) => tx.get(shopDoc(uid, 'inventoryBatches', id)))),
-            Promise.all(preloadedProductIds.map((pid) => tx.get(shopDoc(uid, 'products', pid)))),
+            Promise.all(selectedItemIds.map((id) => tx.get(shopDoc(uid, 'purchaseItems', id)))),
+            Promise.all(selectedBatchIds.map((id) => tx.get(shopDoc(uid, 'inventoryBatches', id)))),
           ]);
 
           if (!supSnap.exists()) throw new Error('Supplier not found.');
@@ -263,7 +225,6 @@ export async function createPurchaseReturn(
             if (snap.exists()) {
               const item = { id: snap.id, ...(snap.data() as Omit<PurchaseItem, 'id'>) };
               itemMap.set(item.id, item);
-              if (item.productId) prodIdSet.add(item.productId);
             }
           }
           for (const line of input.items) {
@@ -277,7 +238,9 @@ export async function createPurchaseReturn(
             if (pItem.status === 'cancelled') {
               throw new Error(`Cannot return cancelled item "${pItem.productName}".`);
             }
-            prodIdSet.add(pItem.productId);
+            if (pItem.productId) {
+              prodIdSet.add(pItem.productId);
+            }
           }
 
           const batchMap = new Map<string, InventoryBatch>();
@@ -290,12 +253,11 @@ export async function createPurchaseReturn(
             }
           }
 
-          const missingProdIds = Array.from(prodIdSet).filter((pid) => !preloadedProdSet.has(pid));
-          const extraProdSnaps =
-            missingProdIds.length > 0
-              ? await Promise.all(missingProdIds.map((pid) => tx.get(shopDoc(uid, 'products', pid))))
+          const requiredProdIds = Array.from(prodIdSet);
+          const productSnaps =
+            requiredProdIds.length > 0
+              ? await Promise.all(requiredProdIds.map((pid) => tx.get(shopDoc(uid, 'products', pid))))
               : [];
-          const productSnaps = [...preloadedProdSnaps, ...extraProdSnaps];
           const productMap = new Map<string, Product>();
           const runningProductStock = new Map<string, number>();
           for (const snap of productSnaps) {
@@ -550,9 +512,9 @@ export async function createPurchaseReturn(
           }
 
           const nextPoBalanceDue = Math.max(0, currentPoBalanceDue - payableReductionAmount);
-          const nextPoReturned = Math.round((curP.returnedAmount || 0) + totalReturnAmount);
-          const nextPoCashRefunded = Math.round((curP.cashRefunded || 0) + cashRefundAmount);
-          const nextPoCreditIssued = Math.round((curP.creditIssued || 0) + supplierCreditAmount);
+          const nextPoReturned = roundMoney((curP.returnedAmount || 0) + totalReturnAmount);
+          const nextPoCashRefunded = roundMoney((curP.cashRefunded || 0) + cashRefundAmount);
+          const nextPoCreditIssued = roundMoney((curP.creditIssued || 0) + supplierCreditAmount);
           const returnNoteSuffix = `Return ${returnNumber}: PKR ${totalReturnAmount}`;
           const nextPoNotes = curP.notes ? `${curP.notes} | ${returnNoteSuffix}` : returnNoteSuffix;
 

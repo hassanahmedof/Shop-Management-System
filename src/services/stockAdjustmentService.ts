@@ -23,6 +23,7 @@ import {
 import { recordPerfMetric, startPerfTimer } from '../utils/perfMonitor';
 import { enqueueSheetsBackgroundTask } from './backgroundTaskQueue';
 import { scheduleCatalogProjectionSync } from './catalogProjectionService';
+import { invalidateStockAdjustmentsCache } from './historyPaginationService';
 import {
   clip,
   runTxWithLegacyProductActiveHeal,
@@ -294,6 +295,7 @@ export async function createStockAdjustment(
       affectedDates: [input.adjustmentDate],
     });
 
+    invalidateStockAdjustmentsCache(uid);
     scheduleCatalogProjectionSync(uid, [input.productId]);
 
     return adjRef.id;

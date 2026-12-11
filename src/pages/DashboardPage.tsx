@@ -195,10 +195,9 @@ export function DashboardPage({ onNavigate }: DashboardPageProps) {
         salesGranularity,
         fromDate,
         toDate,
-        stockAdjustments,
-        products
+        stockAdjustments
       ),
-    [sales, expenses, salesGranularity, fromDate, toDate, stockAdjustments, products]
+    [sales, expenses, salesGranularity, fromDate, toDate, stockAdjustments]
   );
 
   const productPerf = useMemo(
@@ -213,10 +212,9 @@ export function DashboardPage({ onNavigate }: DashboardPageProps) {
         purchases,
         expenses,
         undefined,
-        stockAdjustments,
-        products
+        stockAdjustments
       ),
-    [sales, purchases, expenses, stockAdjustments, products]
+    [sales, purchases, expenses, stockAdjustments]
   );
 
   const growthChartData = useMemo(

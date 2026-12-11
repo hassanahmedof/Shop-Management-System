@@ -350,11 +350,9 @@ export function mapDailySummaryRows(data: ShopSnapshotData): SheetCellValue[][] 
 
   if (dateSet.size === 0) return [];
 
-  const productById = new Map<string, Product>();
   const productCostMap = new Map<string, number>();
   let currentTotalInventoryValue = 0;
   for (const p of data.products) {
-    productById.set(p.id, p);
     productCostMap.set(p.id, p.purchasePrice);
     currentTotalInventoryValue = roundMoney(
       currentTotalInventoryValue + p.currentStock * p.purchasePrice
@@ -437,7 +435,7 @@ export function mapDailySummaryRows(data: ShopSnapshotData): SheetCellValue[][] 
     const b = dailyBuckets.get(a.adjustmentDate);
     if (!b) continue;
     b.totalWriteOffs = roundMoney(
-      b.totalWriteOffs + getStockAdjustmentWriteOffCost(a, productById)
+      b.totalWriteOffs + getStockAdjustmentWriteOffCost(a)
     );
   }
 
@@ -466,7 +464,6 @@ export function mapMonthlySummaryRows(data: ShopSnapshotData): SheetCellValue[][
   const writeOffAdjustments = data.stockAdjustments.filter((a) =>
     isWriteOffAdjustmentType(a.adjustmentType)
   );
-  const productById = new Map(data.products.map((p) => [p.id, p]));
 
   const monthSet = new Set<string>();
   for (const s of activeSales) monthSet.add(getMonthKey(s.saleDate));
@@ -531,7 +528,7 @@ export function mapMonthlySummaryRows(data: ShopSnapshotData): SheetCellValue[][
     const b = totalsByMonth.get(getMonthKey(a.adjustmentDate));
     if (!b) continue;
     b.totalWriteOffs = roundMoney(
-      b.totalWriteOffs + getStockAdjustmentWriteOffCost(a, productById)
+      b.totalWriteOffs + getStockAdjustmentWriteOffCost(a)
     );
   }
 
@@ -693,11 +690,9 @@ export function buildDeltaDailySummaryRows(params: {
     if (a.adjustmentDate >= minTargetDate) dateSet.add(a.adjustmentDate);
   }
 
-  const productById = new Map<string, Product>();
   const productCostMap = new Map<string, number>();
   let currentTotalInventoryValue = 0;
   for (const p of params.products) {
-    productById.set(p.id, p);
     productCostMap.set(p.id, p.purchasePrice);
     currentTotalInventoryValue = roundMoney(
       currentTotalInventoryValue + p.currentStock * p.purchasePrice
@@ -779,7 +774,7 @@ export function buildDeltaDailySummaryRows(params: {
     if (!targetDateSet.has(a.adjustmentDate)) continue;
     const b = dailyBuckets.get(a.adjustmentDate)!;
     b.totalWriteOffs = roundMoney(
-      b.totalWriteOffs + getStockAdjustmentWriteOffCost(a, productById)
+      b.totalWriteOffs + getStockAdjustmentWriteOffCost(a)
     );
   }
 

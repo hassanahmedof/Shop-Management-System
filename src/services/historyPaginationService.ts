@@ -266,47 +266,99 @@ export async function fetchStockAdjustmentsCount(shopId: string): Promise<number
   }
 }
 
+const stockAdjustmentsFullCache = new Map<string, StockAdjustment[]>();
+const stockAdjustmentsFullInFlight = new Map<string, Promise<StockAdjustment[]>>();
+const stockAdjustmentsCacheEpoch = new Map<string, number>();
+
+export function invalidateStockAdjustmentsCache(shopId?: string): void {
+  if (shopId) {
+    stockAdjustmentsCacheEpoch.set(shopId, (stockAdjustmentsCacheEpoch.get(shopId) || 0) + 1);
+    stockAdjustmentsFullCache.delete(shopId);
+    stockAdjustmentsFullInFlight.delete(shopId);
+  } else {
+    for (const key of stockAdjustmentsCacheEpoch.keys()) {
+      stockAdjustmentsCacheEpoch.set(key, (stockAdjustmentsCacheEpoch.get(key) || 0) + 1);
+    }
+    for (const key of stockAdjustmentsFullCache.keys()) {
+      stockAdjustmentsCacheEpoch.set(key, (stockAdjustmentsCacheEpoch.get(key) || 0) + 1);
+    }
+    for (const key of stockAdjustmentsFullInFlight.keys()) {
+      stockAdjustmentsCacheEpoch.set(key, (stockAdjustmentsCacheEpoch.get(key) || 0) + 1);
+    }
+    stockAdjustmentsFullCache.clear();
+    stockAdjustmentsFullInFlight.clear();
+  }
+}
+
 export async function fetchAllStockAdjustmentsForExport(
-  shopId: string
+  shopId: string,
+  options?: { forceRefresh?: boolean }
 ): Promise<StockAdjustment[]> {
+  if (!options?.forceRefresh) {
+    const cached = stockAdjustmentsFullCache.get(shopId);
+    if (cached) {
+      return cached;
+    }
+    const existing = stockAdjustmentsFullInFlight.get(shopId);
+    if (existing) {
+      return existing;
+    }
+  }
+
   const path = `shops/${shopId}/stockAdjustments`;
   const PAGE_SIZE = 500;
-  try {
-    const colRef = collection(db, 'shops', shopId, 'stockAdjustments');
-    const items: StockAdjustment[] = [];
-    const seenIds = new Set<string>();
-    let cursor: QueryDocumentSnapshot | null = null;
+  const startEpoch = stockAdjustmentsCacheEpoch.get(shopId) || 0;
+  const flightEntry: { promise?: Promise<StockAdjustment[]> } = {};
 
-    while (true) {
-      const constraints: QueryConstraint[] = [
-        where('ownerUid', '==', shopId),
-        orderBy('createdAt', 'desc'),
-      ];
-      if (cursor) {
-        constraints.push(startAfter(cursor));
-      }
-      constraints.push(limit(PAGE_SIZE));
+  const task = (async (): Promise<StockAdjustment[]> => {
+    try {
+      const colRef = collection(db, 'shops', shopId, 'stockAdjustments');
+      const items: StockAdjustment[] = [];
+      const seenIds = new Set<string>();
+      let cursor: QueryDocumentSnapshot | null = null;
 
-      const snap = await getDocs(query(colRef, ...constraints));
-      for (const d of snap.docs) {
-        if (seenIds.has(d.id)) continue;
-        seenIds.add(d.id);
-        items.push({
-          id: d.id,
-          ...(d.data() as Omit<StockAdjustment, 'id'>),
-        });
+      while (true) {
+        const constraints: QueryConstraint[] = [
+          where('ownerUid', '==', shopId),
+          orderBy('createdAt', 'desc'),
+        ];
+        if (cursor) {
+          constraints.push(startAfter(cursor));
+        }
+        constraints.push(limit(PAGE_SIZE));
+
+        const snap = await getDocs(query(colRef, ...constraints));
+        for (const d of snap.docs) {
+          if (seenIds.has(d.id)) continue;
+          seenIds.add(d.id);
+          items.push({
+            id: d.id,
+            ...(d.data() as Omit<StockAdjustment, 'id'>),
+          });
+        }
+        if (snap.docs.length < PAGE_SIZE) {
+          break;
+        }
+        cursor = snap.docs[snap.docs.length - 1];
       }
-      if (snap.docs.length < PAGE_SIZE) {
-        break;
+
+      if ((stockAdjustmentsCacheEpoch.get(shopId) || 0) === startEpoch) {
+        stockAdjustmentsFullCache.set(shopId, items);
       }
-      cursor = snap.docs[snap.docs.length - 1];
+      return items;
+    } catch (err) {
+      if (isNetworkOrOfflineError(err)) throw err;
+      handleFirestoreError(err, OperationType.LIST, path);
+    } finally {
+      if (stockAdjustmentsFullInFlight.get(shopId) === flightEntry.promise) {
+        stockAdjustmentsFullInFlight.delete(shopId);
+      }
     }
+  })();
 
-    return items;
-  } catch (err) {
-    if (isNetworkOrOfflineError(err)) throw err;
-    handleFirestoreError(err, OperationType.LIST, path);
-  }
+  flightEntry.promise = task;
+  stockAdjustmentsFullInFlight.set(shopId, task);
+  return task;
 }
 
 export type RawWebsiteOrderHeader = WebsiteOrderHeader & { items?: WebsiteOrderItem[] };

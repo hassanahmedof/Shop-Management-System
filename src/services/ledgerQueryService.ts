@@ -519,7 +519,57 @@ export async function fetchYearTotalsUnfiltered(
   const uniqueYears = Array.from(new Set(years.filter((y) => /^\d{4}$/.test(y)))).sort();
   if (uniqueYears.length === 0) return [];
 
-  const allAdjustments = await fetchAllStockAdjustmentsForExport(shopId);
+  const [allAdjustments, perYearAggs] = await Promise.all([
+    fetchAllStockAdjustmentsForExport(shopId),
+    Promise.all(
+      uniqueYears.map(async (yr) => {
+        const { fromDate, toDate } = getYearDateBounds(yr);
+        const [salesAgg, expAgg, purAgg] = await Promise.all([
+          fetchAggregateTotalMinusCancelled(
+            shopId,
+            'sales',
+            [
+              where('ownerUid', '==', shopId),
+              where('saleDate', '>=', fromDate),
+              where('saleDate', '<=', toDate),
+            ],
+            {
+              totalAmount: { type: 'sum', field: 'totalAmount', kind: 'money' },
+              // Exact source field used by yearly_business & computeYearlyComparison is sales.totalCost
+              totalCost: { type: 'sum', field: 'totalCost', kind: 'money' },
+              totalQuantity: { type: 'sum', field: 'totalQuantity', kind: 'qty' },
+            }
+          ),
+          fetchSingleAggregate(
+            shopId,
+            'expenses',
+            [
+              where('ownerUid', '==', shopId),
+              where('expenseDate', '>=', fromDate),
+              where('expenseDate', '<=', toDate),
+            ],
+            {
+              amount: { type: 'sum', field: 'amount', kind: 'money' },
+            }
+          ),
+          fetchAggregateTotalMinusCancelled(
+            shopId,
+            'purchases',
+            [
+              where('ownerUid', '==', shopId),
+              where('purchaseDate', '>=', fromDate),
+              where('purchaseDate', '<=', toDate),
+            ],
+            {
+              totalAmount: { type: 'sum', field: 'totalAmount', kind: 'money' },
+            }
+          ),
+        ]);
+        return { yr, salesAgg, expAgg, purAgg };
+      })
+    ),
+  ]);
+
   const writeOffsByYear = new Map<string, number>();
   for (const adj of allAdjustments) {
     const cost = getStockAdjustmentWriteOffCost(adj);
@@ -529,67 +579,22 @@ export async function fetchYearTotalsUnfiltered(
     writeOffsByYear.set(yr, roundMoney((writeOffsByYear.get(yr) || 0) + cost));
   }
 
-  return Promise.all(
-    uniqueYears.map(async (yr) => {
-      const { fromDate, toDate } = getYearDateBounds(yr);
-      const [salesAgg, expAgg, purAgg] = await Promise.all([
-        fetchAggregateTotalMinusCancelled(
-          shopId,
-          'sales',
-          [
-            where('ownerUid', '==', shopId),
-            where('saleDate', '>=', fromDate),
-            where('saleDate', '<=', toDate),
-          ],
-          {
-            totalAmount: { type: 'sum', field: 'totalAmount', kind: 'money' },
-            // Exact source field used by yearly_business & computeYearlyComparison is sales.totalCost
-            totalCost: { type: 'sum', field: 'totalCost', kind: 'money' },
-            totalQuantity: { type: 'sum', field: 'totalQuantity', kind: 'qty' },
-          }
-        ),
-        fetchSingleAggregate(
-          shopId,
-          'expenses',
-          [
-            where('ownerUid', '==', shopId),
-            where('expenseDate', '>=', fromDate),
-            where('expenseDate', '<=', toDate),
-          ],
-          {
-            amount: { type: 'sum', field: 'amount', kind: 'money' },
-          }
-        ),
-        fetchAggregateTotalMinusCancelled(
-          shopId,
-          'purchases',
-          [
-            where('ownerUid', '==', shopId),
-            where('purchaseDate', '>=', fromDate),
-            where('purchaseDate', '<=', toDate),
-          ],
-          {
-            totalAmount: { type: 'sum', field: 'totalAmount', kind: 'money' },
-          }
-        ),
-      ]);
-
-      const writeOffs = writeOffsByYear.get(yr) || 0;
-      const grossProfit = roundMoney(salesAgg.totalAmount - salesAgg.totalCost);
-      const netProfit = roundMoney(grossProfit - expAgg.amount - writeOffs);
-      return {
-        period: yr,
-        sales: salesAgg.totalAmount,
-        cogs: salesAgg.totalCost,
-        grossProfit,
-        expenses: expAgg.amount,
-        writeOffs,
-        netProfit,
-        purchases: purAgg.totalAmount,
-        units: salesAgg.totalQuantity,
-      };
-    })
-  );
+  return perYearAggs.map(({ yr, salesAgg, expAgg, purAgg }) => {
+    const writeOffs = writeOffsByYear.get(yr) || 0;
+    const grossProfit = roundMoney(salesAgg.totalAmount - salesAgg.totalCost);
+    const netProfit = roundMoney(grossProfit - expAgg.amount - writeOffs);
+    return {
+      period: yr,
+      sales: salesAgg.totalAmount,
+      cogs: salesAgg.totalCost,
+      grossProfit,
+      expenses: expAgg.amount,
+      writeOffs,
+      netProfit,
+      purchases: purAgg.totalAmount,
+      units: salesAgg.totalQuantity,
+    };
+  });
 }
 
 export async function fetchMonthTotalsUnfiltered(

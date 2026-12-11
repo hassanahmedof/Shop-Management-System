@@ -499,9 +499,8 @@ export function buildReportData(
         0
       );
 
-      const productById = new Map(products.map((p) => [p.id, p]));
       const damagedExpiredMissingLoss = periodAdjustments.reduce(
-        (acc, a) => roundMoney(acc + getStockAdjustmentWriteOffCost(a, productById)),
+        (acc, a) => roundMoney(acc + getStockAdjustmentWriteOffCost(a)),
         0
       );
       const netProfit = roundMoney(grossProfit - totalExp - damagedExpiredMissingLoss);
@@ -593,7 +592,6 @@ export function buildReportData(
     }
 
     case 'monthly_business': {
-      const productById = new Map(products.map((p) => [p.id, p]));
       const monthBuckets = new Map<
         string,
         { sales: number; cogs: number; expenses: number; writeOffs: number; purchases: number; units: number }
@@ -624,7 +622,7 @@ export function buildReportData(
       }
       for (const a of stockAdjustments) {
         if (!inRange(a.adjustmentDate)) continue;
-        const cost = getStockAdjustmentWriteOffCost(a, productById);
+        const cost = getStockAdjustmentWriteOffCost(a);
         if (cost <= 0) continue;
         const b = ensure(getMonthKey(a.adjustmentDate));
         b.writeOffs = roundMoney(b.writeOffs + cost);
@@ -655,7 +653,6 @@ export function buildReportData(
     }
 
     case 'yearly_business': {
-      const productById = new Map(products.map((p) => [p.id, p]));
       const yearBuckets = new Map<
         string,
         { sales: number; cogs: number; expenses: number; writeOffs: number; purchases: number; units: number }
@@ -684,7 +681,7 @@ export function buildReportData(
         b.purchases = roundMoney(b.purchases + p.totalAmount);
       }
       for (const a of stockAdjustments) {
-        const cost = getStockAdjustmentWriteOffCost(a, productById);
+        const cost = getStockAdjustmentWriteOffCost(a);
         if (cost <= 0) continue;
         const b = ensure(a.adjustmentDate.slice(0, 4));
         b.writeOffs = roundMoney(b.writeOffs + cost);

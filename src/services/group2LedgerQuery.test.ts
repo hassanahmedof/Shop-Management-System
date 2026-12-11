@@ -6,6 +6,9 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 const mockState = vi.hoisted(() => ({
   docs: new Map<string, Record<string, unknown>>(),
   rangeQueryCount: 0,
+  getDocsPaths: [] as string[],
+  aggregateQueryPaths: [] as string[],
+  stockAdjustmentsGate: null as null | { promise: Promise<void> },
   nextError: null as Error | null,
   handleFirestoreErrorCalls: [] as Array<{ op: string; path: string | null }>,
 }));
@@ -135,6 +138,10 @@ vi.mock('firebase/firestore', () => {
   };
 
   const getDocs = async (q: { path: string; constraints: MockConstraint[] }) => {
+    mockState.getDocsPaths.push(q.path);
+    if (q.path.endsWith('/stockAdjustments') && mockState.stockAdjustmentsGate) {
+      await mockState.stockAdjustmentsGate.promise;
+    }
     if (mockState.nextError) {
       throw mockState.nextError;
     }
@@ -160,6 +167,7 @@ vi.mock('firebase/firestore', () => {
     q: { path: string; constraints: MockConstraint[] },
     spec: Record<string, { __agg: 'count' | 'sum'; field?: string }>
   ) => {
+    mockState.aggregateQueryPaths.push(q.path);
     if (mockState.nextError) {
       throw mockState.nextError;
     }
@@ -192,11 +200,16 @@ vi.mock('firebase/firestore', () => {
 });
 
 import {
+  fetchAllStockAdjustmentsForExport,
+  invalidateStockAdjustmentsCache,
+} from './historyPaginationService';
+import {
   clearCompletenessCache,
   discoverFiscalYearBounds,
   fetchAllDocsPaginated,
   fetchDateRangeCollection,
   fetchExpenseCategoryTotals,
+  fetchMonthTotalsUnfiltered,
   fetchPaginatedCollectionPage,
   fetchShopLifetimeKPIs,
   fetchStaffAllTimeStats,
@@ -217,10 +230,14 @@ describe('Group 2 Phase 1 ledgerQueryService & composite indexes', () => {
   beforeEach(() => {
     mockState.docs.clear();
     mockState.rangeQueryCount = 0;
+    mockState.getDocsPaths = [];
+    mockState.aggregateQueryPaths = [];
+    mockState.stockAdjustmentsGate = null;
     mockState.nextError = null;
     mockState.handleFirestoreErrorCalls = [];
     clearCompletenessCache();
     invalidateRangeCache();
+    invalidateStockAdjustmentsCache();
   });
 
   it('defines all 18 Group 2 composite indexes in firestore.indexes.json', () => {
@@ -443,5 +460,103 @@ describe('Group 2 Phase 1 ledgerQueryService & composite indexes', () => {
       'Missing or insufficient permissions.'
     );
     expect(mockState.handleFirestoreErrorCalls.length).toBeGreaterThan(0);
+  });
+
+  it('deduplicates concurrent full stockAdjustments reads, serves from cache, and blocks stale mid-flight writes after invalidation', async () => {
+    setDoc('sales', 's1', { saleDate: '2026-06-10', status: 'completed', totalAmount: 1000, totalCost: 600, totalQuantity: 2 });
+    setDoc('saleItems', 'si1', { saleId: 's1', saleDate: '2026-06-10', status: 'completed', lineCost: 600 });
+    setDoc('stockAdjustments', 'adj1', {
+      adjustmentType: 'damaged',
+      adjustmentDate: '2026-06-11',
+      quantity: 1,
+      totalCost: 100,
+      createdAt: '2026-06-11T10:00:00Z',
+    });
+
+    const countAdjQueries = () =>
+      mockState.getDocsPaths.filter((p) => p === `shops/${SHOP_ID}/stockAdjustments`).length;
+
+    // Concurrent calls across KPI, Year, Month, and Export paths execute only 1 stockAdjustments scan
+    const [kpis, yearTotals, monthTotals, directExport] = await Promise.all([
+      fetchShopLifetimeKPIs(SHOP_ID, '2026'),
+      fetchYearTotalsUnfiltered(SHOP_ID, ['2026']),
+      fetchMonthTotalsUnfiltered(SHOP_ID, ['2026-06']),
+      fetchAllStockAdjustmentsForExport(SHOP_ID),
+    ]);
+
+    expect(countAdjQueries()).toBe(1);
+    expect(kpis.totalDamagedExpiredMissingCost).toBe(100);
+    expect(yearTotals[0].writeOffs).toBe(100);
+    expect(monthTotals[0].writeOffs).toBe(100);
+    expect(directExport).toHaveLength(1);
+
+    // Subsequent call returns cached list with 0 additional Firestore scans
+    const cachedAgain = await fetchAllStockAdjustmentsForExport(SHOP_ID);
+    expect(cachedAgain).toHaveLength(1);
+    expect(countAdjQueries()).toBe(1);
+
+    // Invalidation mid-flight prevents stale pre-invalidation snapshot from poisoning cache
+    invalidateStockAdjustmentsCache(SHOP_ID);
+    let releaseFirst!: () => void;
+    mockState.stockAdjustmentsGate = {
+      promise: new Promise<void>((res) => {
+        releaseFirst = res;
+      }),
+    };
+    const inFlightStale = fetchAllStockAdjustmentsForExport(SHOP_ID);
+    await Promise.resolve();
+
+    // New adjustment written and cache invalidated while first read is still paused
+    setDoc('stockAdjustments', 'adj2', {
+      adjustmentType: 'expired',
+      adjustmentDate: '2026-06-12',
+      quantity: 1,
+      totalCost: 50,
+      createdAt: '2026-06-12T10:00:00Z',
+    });
+    invalidateStockAdjustmentsCache(SHOP_ID);
+    mockState.stockAdjustmentsGate = null;
+    releaseFirst();
+
+    await inFlightStale;
+    const freshAfterInvalidation = await fetchAllStockAdjustmentsForExport(SHOP_ID);
+    expect(freshAfterInvalidation).toHaveLength(2);
+    expect(countAdjQueries()).toBe(3);
+  });
+
+  it('starts per-year aggregate queries in parallel with stockAdjustments scan in fetchYearTotalsUnfiltered', async () => {
+    setDoc('sales', 's_2025', { saleDate: '2025-05-01', status: 'completed', totalAmount: 500, totalCost: 300, totalQuantity: 2 });
+    setDoc('sales', 's_2026', { saleDate: '2026-05-01', status: 'completed', totalAmount: 800, totalCost: 400, totalQuantity: 4 });
+    setDoc('expenses', 'e_2025', { expenseDate: '2025-05-02', amount: 50 });
+    setDoc('stockAdjustments', 'adj_2025', {
+      adjustmentType: 'missing',
+      adjustmentDate: '2025-05-03',
+      quantity: 1,
+      totalCost: 25,
+      createdAt: '2025-05-03T10:00:00Z',
+    });
+
+    let releaseAdj!: () => void;
+    mockState.stockAdjustmentsGate = {
+      promise: new Promise<void>((res) => {
+        releaseAdj = res;
+      }),
+    };
+
+    const yearPromise = fetchYearTotalsUnfiltered(SHOP_ID, ['2025', '2026']);
+    await Promise.resolve();
+    await Promise.resolve();
+
+    // While stockAdjustments scan is still blocked, year aggregate queries have already fired concurrently
+    expect(mockState.aggregateQueryPaths.some((p) => p.endsWith('/sales'))).toBe(true);
+    expect(mockState.aggregateQueryPaths.some((p) => p.endsWith('/expenses'))).toBe(true);
+    expect(mockState.aggregateQueryPaths.some((p) => p.endsWith('/purchases'))).toBe(true);
+
+    mockState.stockAdjustmentsGate = null;
+    releaseAdj();
+    const rows = await yearPromise;
+    expect(rows).toHaveLength(2);
+    expect(rows[0]).toMatchObject({ period: '2025', writeOffs: 25, netProfit: 125 });
+    expect(rows[1]).toMatchObject({ period: '2026', writeOffs: 0, netProfit: 400 });
   });
 });

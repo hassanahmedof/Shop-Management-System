@@ -69,6 +69,7 @@ import {
   AUDIT_LOGS_LIVE_LIMIT,
   BACKUPS_LIVE_LIMIT,
   fetchAllStockAdjustmentsForExport,
+  invalidateStockAdjustmentsCache,
   STAFF_SALES_LIVE_LIMIT,
   STOCK_ADJUSTMENTS_LIVE_LIMIT,
 } from '../services/historyPaginationService';
@@ -470,7 +471,22 @@ function isStaffCatalogSameForIntelligence(
   >([]);
   const inFlightRangesRef = useRef<Map<string, Promise<void>>>(new Map());
   const allStockAdjustmentsLoadedShopRef = useRef<string>('');
-  const allStockAdjustmentsInFlightRef = useRef<Promise<void> | null>(null);
+  const allStockAdjustmentsInFlightRef = useRef<{
+    shopId: string;
+    generation: number;
+    promise: Promise<void>;
+  } | null>(null);
+  const activeOwnerScopeRef = useRef<{
+    shopId: string;
+    sessionRole: string | null;
+    generation: number;
+  }>({
+    shopId: shopId || '',
+    sessionRole,
+    generation: 0,
+  });
+  activeOwnerScopeRef.current.shopId = shopId || '';
+  activeOwnerScopeRef.current.sessionRole = sessionRole;
   const settledShopBootstrapRef = useRef<string>('');
   const prevLiveLedgerRef = useRef<{
     shopId: string;
@@ -547,6 +563,8 @@ function isStaffCatalogSameForIntelligence(
     inFlightRangesRef.current.clear();
     allStockAdjustmentsLoadedShopRef.current = '';
     allStockAdjustmentsInFlightRef.current = null;
+    activeOwnerScopeRef.current.generation += 1;
+    invalidateStockAdjustmentsCache();
     settledShopBootstrapRef.current = '';
     prevLiveLedgerRef.current = null;
     if (kpiRefreshTimerRef.current !== null) {
@@ -1313,42 +1331,80 @@ function isStaffCatalogSameForIntelligence(
 
   const refreshLifetimeKPIs = useCallback(async () => {
     if (!ENABLE_GROUP2_WINDOWING || sessionRole !== 'owner' || !shopId) return;
+    const targetShopId = shopId;
+    const requestGen = activeOwnerScopeRef.current.generation;
+    const isCurrentScope = () =>
+      activeOwnerScopeRef.current.shopId === targetShopId &&
+      activeOwnerScopeRef.current.sessionRole === 'owner' &&
+      activeOwnerScopeRef.current.generation === requestGen;
+
     setLifetimeKPIsLoading(true);
     try {
-      const kpis = await fetchShopLifetimeKPIs(shopId);
+      const kpis = await fetchShopLifetimeKPIs(targetShopId);
+      if (!isCurrentScope()) return;
       setLifetimeKPIs(kpis);
     } catch (err) {
+      if (!isCurrentScope()) return;
       console.warn('Failed to refresh lifetime KPIs:', err);
     } finally {
-      setLifetimeKPIsLoading(false);
+      if (isCurrentScope()) {
+        setLifetimeKPIsLoading(false);
+      }
     }
   }, [sessionRole, shopId]);
 
   const ensureAllStockAdjustmentsLoaded = useCallback(async (): Promise<void> => {
     if (sessionRole !== 'owner' || !shopId || !stockAdjustmentsHasMore) return;
-    if (allStockAdjustmentsLoadedShopRef.current === shopId) return;
-    if (allStockAdjustmentsInFlightRef.current) {
-      await allStockAdjustmentsInFlightRef.current;
+    const targetShopId = shopId;
+    const requestGen = activeOwnerScopeRef.current.generation;
+    const isCurrentScope = () =>
+      activeOwnerScopeRef.current.shopId === targetShopId &&
+      activeOwnerScopeRef.current.sessionRole === 'owner' &&
+      activeOwnerScopeRef.current.generation === requestGen;
+
+    if (allStockAdjustmentsLoadedShopRef.current === targetShopId) return;
+    const activeFlight = allStockAdjustmentsInFlightRef.current;
+    if (
+      activeFlight &&
+      activeFlight.shopId === targetShopId &&
+      activeFlight.generation === requestGen
+    ) {
+      await activeFlight.promise;
       return;
     }
 
+    const flightEntry: {
+      shopId: string;
+      generation: number;
+      promise: Promise<void>;
+    } = {
+      shopId: targetShopId,
+      generation: requestGen,
+      promise: Promise.resolve(),
+    };
+
     const task = (async () => {
       try {
-        const allAdjustments = await fetchAllStockAdjustmentsForExport(shopId);
+        const allAdjustments = await fetchAllStockAdjustmentsForExport(targetShopId);
+        if (!isCurrentScope()) return;
         setHistoricalStockAdjustments(allAdjustments);
-        allStockAdjustmentsLoadedShopRef.current = shopId;
+        allStockAdjustmentsLoadedShopRef.current = targetShopId;
       } catch (err) {
+        if (!isCurrentScope()) return;
         if (isNetworkOrOfflineError(err)) {
           console.warn('Full stockAdjustments load skipped while offline/unavailable:', err);
           return;
         }
         throw err;
       } finally {
-        allStockAdjustmentsInFlightRef.current = null;
+        if (allStockAdjustmentsInFlightRef.current === flightEntry) {
+          allStockAdjustmentsInFlightRef.current = null;
+        }
       }
     })();
 
-    allStockAdjustmentsInFlightRef.current = task;
+    flightEntry.promise = task;
+    allStockAdjustmentsInFlightRef.current = flightEntry;
     await task;
   }, [sessionRole, shopId, stockAdjustmentsHasMore]);
 
@@ -1360,6 +1416,13 @@ function isStaffCatalogSameForIntelligence(
     ): Promise<void> => {
       if (!ENABLE_GROUP2_WINDOWING || sessionRole !== 'owner' || !shopId) return;
       if (!fromDate || !toDate) return;
+
+      const targetShopId = shopId;
+      const requestGen = activeOwnerScopeRef.current.generation;
+      const isCurrentScope = () =>
+        activeOwnerScopeRef.current.shopId === targetShopId &&
+        activeOwnerScopeRef.current.sessionRole === 'owner' &&
+        activeOwnerScopeRef.current.generation === requestGen;
 
       const uniqueCols = Array.from(new Set(collections));
       const pendingTasks: Promise<void>[] = [];
@@ -1377,22 +1440,32 @@ function isStaffCatalogSameForIntelligence(
           for (const col of uniqueCols) {
             if (col === 'stockAdjustments') continue;
             const covered = loadedRangesRef.current.some(
-              (r) => r.shopId === shopId && r.col === col && r.start <= start && r.end >= fetchEnd
+              (r) =>
+                r.shopId === targetShopId &&
+                r.col === col &&
+                r.start <= start &&
+                r.end >= fetchEnd
             );
             if (covered) continue;
 
-            const flightKey = `${shopId}:${col}:${start}:${fetchEnd}`;
+            const flightKey = `${targetShopId}:${requestGen}:${col}:${start}:${fetchEnd}`;
             let task = inFlightRangesRef.current.get(flightKey);
             if (!task) {
               task = (async () => {
                 if (col === 'supplierCredits') {
                   const rows = await fetchSupplierCreditsInRangeByStatus(
-                    shopId,
+                    targetShopId,
                     'exhausted',
                     start,
                     fetchEnd
                   );
-                  loadedRangesRef.current.push({ shopId, col, start, end: fetchEnd });
+                  if (!isCurrentScope()) return;
+                  loadedRangesRef.current.push({
+                    shopId: targetShopId,
+                    col,
+                    start,
+                    end: fetchEnd,
+                  });
                   if (rows.length > 0) {
                     setHistoricalSupplierCredits((prev) =>
                       mergeLedgerCollections(rows, prev).slice(0, RANGE_CACHE_MAX_DOCS)
@@ -1408,13 +1481,19 @@ function isStaffCatalogSameForIntelligence(
                       ? 'withdrawalDate'
                       : HISTORICAL_LEDGER_DATE_FIELDS[col];
                 const rows = await fetchDateRangeCollection<{ id: string }>(
-                  shopId,
+                  targetShopId,
                   col,
                   dateField,
                   start,
                   fetchEnd
                 );
-                loadedRangesRef.current.push({ shopId, col, start, end: fetchEnd });
+                if (!isCurrentScope()) return;
+                loadedRangesRef.current.push({
+                  shopId: targetShopId,
+                  col,
+                  start,
+                  end: fetchEnd,
+                });
                 if (rows.length > 0) {
                   if (col === 'sales') {
                     setHistoricalSales((prev) =>
@@ -2125,6 +2204,7 @@ function isStaffCatalogSameForIntelligence(
     );
     if (changedSet.has('stockAdjustments')) {
       allStockAdjustmentsLoadedShopRef.current = '';
+      invalidateStockAdjustmentsCache(shopId);
     }
 
     const kpiAffected = changedCols.some(

@@ -430,10 +430,9 @@ export function AnalyticsPage() {
         filteredPurchases,
         filteredExpenses,
         selectedMonth,
-        filteredStockAdjustments,
-        products
+        filteredStockAdjustments
       ),
-    [filteredSales, filteredPurchases, filteredExpenses, selectedMonth, filteredStockAdjustments, products]
+    [filteredSales, filteredPurchases, filteredExpenses, selectedMonth, filteredStockAdjustments]
   );
 
   const localYearlyComp = useMemo(
@@ -443,10 +442,9 @@ export function AnalyticsPage() {
         filteredPurchases,
         filteredExpenses,
         selectedYear,
-        filteredStockAdjustments,
-        products
+        filteredStockAdjustments
       ),
-    [filteredSales, filteredPurchases, filteredExpenses, selectedYear, filteredStockAdjustments, products]
+    [filteredSales, filteredPurchases, filteredExpenses, selectedYear, filteredStockAdjustments]
   );
 
   const yearlyComp = isComparisonUnfiltered && serverYearlyComp ? serverYearlyComp : localYearlyComp;
@@ -461,7 +459,6 @@ export function AnalyticsPage() {
     const periodExp = filteredExpenses.filter(
       (e) => e.expenseDate >= fromDate && e.expenseDate <= toDate
     );
-    const productById = new Map(products.map((p) => [p.id, p]));
     const periodWriteOffs = filteredStockAdjustments.filter(
       (a) => a.adjustmentDate >= fromDate && a.adjustmentDate <= toDate
     );
@@ -471,7 +468,7 @@ export function AnalyticsPage() {
     const grossProfit = roundMoney(revenue - cogs);
     const totalExpenses = periodExp.reduce((acc, e) => roundMoney(acc + e.amount), 0);
     const writeOffLoss = periodWriteOffs.reduce(
-      (acc, a) => roundMoney(acc + getStockAdjustmentWriteOffCost(a, productById)),
+      (acc, a) => roundMoney(acc + getStockAdjustmentWriteOffCost(a)),
       0
     );
     const netProfit = roundMoney(grossProfit - totalExpenses - writeOffLoss);
@@ -488,7 +485,7 @@ export function AnalyticsPage() {
       grossMargin,
       netMargin,
     };
-  }, [filteredSales, filteredSaleItems, filteredExpenses, filteredStockAdjustments, products, fromDate, toDate]);
+  }, [filteredSales, filteredSaleItems, filteredExpenses, filteredStockAdjustments, fromDate, toDate]);
 
   const profitTrendSeries = useMemo(
     () =>
@@ -498,10 +495,9 @@ export function AnalyticsPage() {
         profitGranularity,
         fromDate,
         toDate,
-        filteredStockAdjustments,
-        products
+        filteredStockAdjustments
       ),
-    [filteredSales, filteredExpenses, profitGranularity, fromDate, toDate, filteredStockAdjustments, products]
+    [filteredSales, filteredExpenses, profitGranularity, fromDate, toDate, filteredStockAdjustments]
   );
 
   const profitTrendSummary = useMemo(() => {

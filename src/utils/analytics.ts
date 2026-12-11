@@ -69,7 +69,7 @@ export function isWriteOffAdjustmentType(type: StockAdjustment['adjustmentType']
 
 export function getStockAdjustmentWriteOffCost(
   adj: StockAdjustment,
-  productById?: Map<string, Product>
+  _productById?: Map<string, Product>
 ): number {
   if (!isWriteOffAdjustmentType(adj.adjustmentType)) return 0;
 
@@ -94,8 +94,7 @@ export function getStockAdjustmentWriteOffCost(
     return roundMoney(baseQty * historicalUnit);
   }
 
-  const fallbackUnit = productById?.get(adj.productId)?.purchasePrice ?? 0;
-  return roundMoney(baseQty * fallbackUnit);
+  return 0;
 }
 
 export interface DashboardSummaryOptions {
@@ -219,11 +218,10 @@ export function computeDashboardSummary(
     }
   }
 
-  const productById = new Map(products.map((p) => [p.id, p]));
   let monthlyDamagedExpiredMissingCost = 0;
   let totalDamagedExpiredMissingCost = 0;
   for (const adj of stockAdjustments) {
-    const writeOffCost = getStockAdjustmentWriteOffCost(adj, productById);
+    const writeOffCost = getStockAdjustmentWriteOffCost(adj);
     if (writeOffCost <= 0) continue;
     totalDamagedExpiredMissingCost = roundMoney(totalDamagedExpiredMissingCost + writeOffCost);
     if (getMonthKey(adj.adjustmentDate) === currentMonth) {
@@ -323,7 +321,7 @@ export function buildSalesAndPnLSeries(
   fromDate: string,
   toDate: string,
   stockAdjustments: StockAdjustment[] = [],
-  products?: Product[]
+  _products?: Product[]
 ): SalesChartPoint[] {
   const activeSales = sales.filter(
     (s) => s.status !== 'cancelled' && (!fromDate || s.saleDate >= fromDate) && (!toDate || s.saleDate <= toDate)
@@ -337,7 +335,6 @@ export function buildSalesAndPnLSeries(
       (!fromDate || a.adjustmentDate >= fromDate) &&
       (!toDate || a.adjustmentDate <= toDate)
   );
-  const productById = products ? new Map(products.map((p) => [p.id, p])) : undefined;
 
   const buckets = new Map<string, SalesChartPoint>();
 
@@ -392,7 +389,7 @@ export function buildSalesAndPnLSeries(
   }
 
   for (const adj of filteredWriteOffs) {
-    const cost = getStockAdjustmentWriteOffCost(adj, productById);
+    const cost = getStockAdjustmentWriteOffCost(adj);
     if (cost <= 0) continue;
     const { key, label } = getKeyAndLabel(adj.adjustmentDate);
     const cur = buckets.get(key) || {
@@ -418,7 +415,7 @@ export function buildProfitTrendSeries(
   fromDate: string,
   toDate: string,
   stockAdjustments: StockAdjustment[] = [],
-  products?: Product[]
+  _products?: Product[]
 ): SalesChartPoint[] {
   const todayIso = getKarachiDateIso();
   let start = fromDate && /^\d{4}-\d{2}-\d{2}$/.test(fromDate) ? fromDate : addDaysToIso(todayIso, -29);
@@ -426,7 +423,6 @@ export function buildProfitTrendSeries(
   if (start > end) {
     [start, end] = [end, start];
   }
-  const productById = products ? new Map(products.map((p) => [p.id, p])) : undefined;
 
   if (granularity === 'daily') {
     const minStart = addDaysToIso(end, -365);
@@ -481,7 +477,7 @@ export function buildProfitTrendSeries(
     }
 
     for (const adj of filteredWriteOffs) {
-      const cost = getStockAdjustmentWriteOffCost(adj, productById);
+      const cost = getStockAdjustmentWriteOffCost(adj);
       if (cost <= 0) continue;
       const pt = buckets.get(adj.adjustmentDate);
       if (!pt) continue;
@@ -560,7 +556,7 @@ export function buildProfitTrendSeries(
   }
 
   for (const adj of filteredWriteOffs) {
-    const cost = getStockAdjustmentWriteOffCost(adj, productById);
+    const cost = getStockAdjustmentWriteOffCost(adj);
     if (cost <= 0) continue;
     const pt = buckets.get(getMonthKey(adj.adjustmentDate));
     if (!pt) continue;
@@ -603,14 +599,13 @@ export function computeMonthlyComparison(
   expenses: Expense[],
   monthKey?: string,
   stockAdjustments: StockAdjustment[] = [],
-  products?: Product[]
+  _products?: Product[]
 ): PeriodComparison {
   const curMonth = monthKey || getMonthKey(getKarachiDateIso());
   const prevMonth = getPreviousMonthKey(curMonth);
 
   const activeSales = sales.filter((s) => s.status !== 'cancelled');
   const activePurchases = purchases.filter((p) => p.status !== 'cancelled');
-  const productById = products ? new Map(products.map((p) => [p.id, p])) : undefined;
 
   const sumForMonth = (mk: string) => {
     let totalSales = 0;
@@ -638,7 +633,7 @@ export function computeMonthlyComparison(
     let totalWriteOffs = 0;
     for (const adj of stockAdjustments) {
       if (getMonthKey(adj.adjustmentDate) === mk) {
-        totalWriteOffs = roundMoney(totalWriteOffs + getStockAdjustmentWriteOffCost(adj, productById));
+        totalWriteOffs = roundMoney(totalWriteOffs + getStockAdjustmentWriteOffCost(adj));
       }
     }
     const grossProfit = roundMoney(totalSales - totalCogs);
@@ -676,14 +671,13 @@ export function computeYearlyComparison(
   expenses: Expense[],
   yearStr?: string,
   stockAdjustments: StockAdjustment[] = [],
-  products?: Product[]
+  _products?: Product[]
 ): PeriodComparison {
   const curYear = yearStr || getKarachiDateIso().slice(0, 4);
   const prevYear = String(Number(curYear) - 1);
 
   const activeSales = sales.filter((s) => s.status !== 'cancelled');
   const activePurchases = purchases.filter((p) => p.status !== 'cancelled');
-  const productById = products ? new Map(products.map((p) => [p.id, p])) : undefined;
 
   const sumForYear = (yr: string) => {
     let totalSales = 0;
@@ -711,7 +705,7 @@ export function computeYearlyComparison(
     let totalWriteOffs = 0;
     for (const adj of stockAdjustments) {
       if (adj.adjustmentDate.slice(0, 4) === yr) {
-        totalWriteOffs = roundMoney(totalWriteOffs + getStockAdjustmentWriteOffCost(adj, productById));
+        totalWriteOffs = roundMoney(totalWriteOffs + getStockAdjustmentWriteOffCost(adj));
       }
     }
     const grossProfit = roundMoney(totalSales - totalCogs);

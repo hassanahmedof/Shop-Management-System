@@ -69,6 +69,12 @@ export function PurchasesPage() {
     loadOlderPurchases,
     hasOlderPurchases,
     loadingOlderPurchases,
+    loadOlderPurchaseReturns,
+    hasOlderPurchaseReturns,
+    loadingOlderPurchaseReturns,
+    loadOlderSupplierCredits,
+    hasOlderSupplierCredits,
+    loadingOlderSupplierCredits,
     syncHistoricalPurchaseRecord,
   } = useShopData();
   const { showToast } = useToast();
@@ -142,6 +148,8 @@ export function PurchasesPage() {
   const returnLockRef = useRef(false);
   const [returnsTab, setReturnsTab] = useState<'returns' | 'credits'>('returns');
   const [expandedReturnId, setExpandedReturnId] = useState<string | null>(null);
+  const [returnRenderLimit, setReturnRenderLimit] = useState(50);
+  const [creditRenderLimit, setCreditRenderLimit] = useState(100);
 
   const [dbFallbackProducts, setDbFallbackProducts] = useState<Product[] | null>(null);
   const [dbFallbackSuppliers, setDbFallbackSuppliers] = useState<Supplier[] | null>(null);
@@ -986,6 +994,16 @@ export function PurchasesPage() {
   const renderedPurchases = useMemo(
     () => visiblePurchases.slice(0, purchaseRenderLimit),
     [visiblePurchases, purchaseRenderLimit]
+  );
+
+  const renderedPurchaseReturns = useMemo(
+    () => purchaseReturns.slice(0, returnRenderLimit),
+    [purchaseReturns, returnRenderLimit]
+  );
+
+  const renderedSupplierCredits = useMemo(
+    () => supplierCredits.slice(0, creditRenderLimit),
+    [supplierCredits, creditRenderLimit]
   );
 
   return (
@@ -2312,7 +2330,10 @@ export function PurchasesPage() {
       </CompactSection>
 
       {/* Purchase Returns & Supplier Credits History */}
-      {(purchaseReturns.length > 0 || supplierCredits.length > 0) && (
+      {(purchaseReturns.length > 0 ||
+        supplierCredits.length > 0 ||
+        hasOlderPurchaseReturns ||
+        hasOlderSupplierCredits) && (
         <CompactSection
           title="Purchase Returns & Supplier Credits"
           subtitle="Supplier return audit trail and reusable credit balances"
@@ -2331,7 +2352,8 @@ export function PurchasesPage() {
                     : 'text-[var(--cm-text-secondary)]'
                 }`}
               >
-                Returns ({formatNumber(purchaseReturns.length)})
+                Returns ({formatNumber(purchaseReturns.length)}
+                {hasOlderPurchaseReturns ? '+' : ''})
               </button>
               <button
                 type="button"
@@ -2342,20 +2364,35 @@ export function PurchasesPage() {
                     : 'text-[var(--cm-text-secondary)]'
                 }`}
               >
-                Credits ({formatNumber(supplierCredits.length)})
+                Credits ({formatNumber(supplierCredits.length)}
+                {hasOlderSupplierCredits ? '+' : ''})
               </button>
             </div>
           }
         >
           {returnsTab === 'returns' ? (
             purchaseReturns.length === 0 ? (
-              <div className="p-6 text-center text-xs text-[var(--cm-text-muted)]">
-                No purchase returns recorded yet.
+              <div className="p-6 text-center space-y-2.5">
+                <p className="text-xs text-[var(--cm-text-muted)]">
+                  {hasOlderPurchaseReturns
+                    ? 'No purchase returns in the last 90 days.'
+                    : 'No purchase returns recorded yet.'}
+                </p>
+                {hasOlderPurchaseReturns && (
+                  <button
+                    type="button"
+                    disabled={loadingOlderPurchaseReturns}
+                    onClick={() => void loadOlderPurchaseReturns()}
+                    className="min-h-[36px] px-3.5 py-1.5 text-xs font-medium text-[var(--cm-text-primary)] cm-surface border hover:bg-[var(--cm-bg-hover)] rounded-lg disabled:opacity-50 cursor-pointer"
+                  >
+                    {loadingOlderPurchaseReturns ? 'Loading older returns…' : 'Load Older Returns'}
+                  </button>
+                )}
               </div>
             ) : (
               <>
                 <div className="md:hidden divide-y divide-[var(--cm-border)]">
-                  {purchaseReturns.slice(0, 50).map((ret) => (
+                  {renderedPurchaseReturns.map((ret) => (
                     <CompactExpandableRow
                       key={ret.id}
                       title={`${ret.returnNumber} · ${ret.purchaseNumber}`}
@@ -2402,7 +2439,7 @@ export function PurchasesPage() {
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-[var(--cm-border)] text-xs sm:text-sm">
-                      {purchaseReturns.slice(0, 50).map((ret) => (
+                      {renderedPurchaseReturns.map((ret) => (
                         <tr key={ret.id} className="hover:bg-[var(--cm-bg-hover)]">
                           <td className="py-2 px-3 font-mono-num text-xs text-[var(--cm-text-secondary)] whitespace-nowrap">
                             {formatDateDDMMYYYY(ret.returnDate)}
@@ -2434,67 +2471,158 @@ export function PurchasesPage() {
                     </tbody>
                   </table>
                 </div>
+
+                {(purchaseReturns.length > renderedPurchaseReturns.length || hasOlderPurchaseReturns) && (
+                  <div className="px-4 py-3 border-t border-[var(--cm-border)] bg-[var(--cm-bg-subtle)] flex flex-wrap items-center justify-between gap-2 text-xs">
+                    <span className="text-[var(--cm-text-muted)] font-mono-num">
+                      Showing {formatNumber(renderedPurchaseReturns.length)} of {formatNumber(purchaseReturns.length)} loaded returns
+                    </span>
+                    <div className="flex flex-wrap items-center gap-2">
+                      {purchaseReturns.length > renderedPurchaseReturns.length && (
+                        <>
+                          <button
+                            type="button"
+                            onClick={() => setReturnRenderLimit((n) => n + 50)}
+                            className="min-h-[34px] px-3 py-1 font-medium text-[var(--cm-text-primary)] cm-surface border hover:bg-[var(--cm-bg-hover)] rounded-lg cursor-pointer"
+                          >
+                            Show {Math.min(50, purchaseReturns.length - renderedPurchaseReturns.length)} more
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setReturnRenderLimit(purchaseReturns.length)}
+                            className="min-h-[34px] px-3 py-1 font-medium text-[var(--cm-accent-text)] hover:underline cursor-pointer"
+                          >
+                            Show all ({formatNumber(purchaseReturns.length)})
+                          </button>
+                        </>
+                      )}
+                      {hasOlderPurchaseReturns && (
+                        <button
+                          type="button"
+                          disabled={loadingOlderPurchaseReturns}
+                          onClick={() => void loadOlderPurchaseReturns()}
+                          className="min-h-[36px] px-3.5 py-1.5 font-medium text-[var(--cm-text-primary)] cm-surface border hover:bg-[var(--cm-bg-hover)] rounded-lg disabled:opacity-50 cursor-pointer"
+                        >
+                          {loadingOlderPurchaseReturns ? 'Loading older returns…' : 'Load Older Returns'}
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                )}
               </>
             )
           ) : supplierCredits.length === 0 ? (
-            <div className="p-6 text-center text-xs text-[var(--cm-text-muted)]">
-              No supplier credits issued yet.
+            <div className="p-6 text-center space-y-2.5">
+              <p className="text-xs text-[var(--cm-text-muted)]">
+                {hasOlderSupplierCredits
+                  ? 'No open supplier credits. Exhausted credit history is available.'
+                  : 'No supplier credits issued yet.'}
+              </p>
+              {hasOlderSupplierCredits && (
+                <button
+                  type="button"
+                  disabled={loadingOlderSupplierCredits}
+                  onClick={() => void loadOlderSupplierCredits()}
+                  className="min-h-[36px] px-3.5 py-1.5 text-xs font-medium text-[var(--cm-text-primary)] cm-surface border hover:bg-[var(--cm-bg-hover)] rounded-lg disabled:opacity-50 cursor-pointer"
+                >
+                  {loadingOlderSupplierCredits ? 'Loading exhausted credits…' : 'Load Exhausted Credits'}
+                </button>
+              )}
             </div>
           ) : (
-            <div className="overflow-x-auto">
-              <table className="w-full text-left border-collapse">
-                <thead>
-                  <tr className="border-b border-[var(--cm-border)] bg-[var(--cm-bg-subtle)] text-xs font-semibold text-[var(--cm-text-secondary)]">
-                    <th className="py-2.5 px-3">Date</th>
-                    <th className="py-2.5 px-3">Credit #</th>
-                    <th className="py-2.5 px-3">Supplier</th>
-                    <th className="py-2.5 px-3">Source Return</th>
-                    <th className="py-2.5 px-3 text-right">Original</th>
-                    <th className="py-2.5 px-3 text-right">Used</th>
-                    <th className="py-2.5 px-3 text-right">Remaining</th>
-                    <th className="py-2.5 px-3">Status</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-[var(--cm-border)] text-xs sm:text-sm">
-                  {supplierCredits.slice(0, 100).map((cr) => (
-                    <tr key={cr.id} className="hover:bg-[var(--cm-bg-hover)]">
-                      <td className="py-2 px-3 font-mono-num text-xs text-[var(--cm-text-secondary)] whitespace-nowrap">
-                        {formatDateDDMMYYYY(cr.creditDate)}
-                      </td>
-                      <td className="py-2 px-3 font-mono-num text-xs font-medium text-[var(--cm-text-primary)]">
-                        {cr.creditNumber}
-                      </td>
-                      <td className="py-2 px-3 text-[var(--cm-text-primary)]">{cr.supplierName}</td>
-                      <td className="py-2 px-3 font-mono-num text-xs text-[var(--cm-text-secondary)]">
-                        {cr.sourceReturnNumber} ({cr.sourcePurchaseNumber})
-                      </td>
-                      <td className="py-2 px-3 text-right font-mono-num text-[var(--cm-text-secondary)]">
-                        {formatPKR(cr.originalAmount)}
-                      </td>
-                      <td className="py-2 px-3 text-right font-mono-num text-[var(--cm-text-muted)]">
-                        {formatPKR(cr.usedAmount)}
-                      </td>
-                      <td className="py-2 px-3 text-right font-mono-num font-semibold text-[var(--cm-info)]">
-                        {formatPKR(cr.remainingAmount)}
-                      </td>
-                      <td className="py-2 px-3 text-xs font-semibold capitalize">
-                        <span
-                          className={
-                            cr.status === 'available'
-                              ? 'text-[var(--cm-success)]'
-                              : cr.status === 'partial'
-                                ? 'text-[var(--cm-warning)]'
-                                : 'text-[var(--cm-text-muted)]'
-                          }
-                        >
-                          {cr.status}
-                        </span>
-                      </td>
+            <>
+              <div className="overflow-x-auto">
+                <table className="w-full text-left border-collapse">
+                  <thead>
+                    <tr className="border-b border-[var(--cm-border)] bg-[var(--cm-bg-subtle)] text-xs font-semibold text-[var(--cm-text-secondary)]">
+                      <th className="py-2.5 px-3">Date</th>
+                      <th className="py-2.5 px-3">Credit #</th>
+                      <th className="py-2.5 px-3">Supplier</th>
+                      <th className="py-2.5 px-3">Source Return</th>
+                      <th className="py-2.5 px-3 text-right">Original</th>
+                      <th className="py-2.5 px-3 text-right">Used</th>
+                      <th className="py-2.5 px-3 text-right">Remaining</th>
+                      <th className="py-2.5 px-3">Status</th>
                     </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
+                  </thead>
+                  <tbody className="divide-y divide-[var(--cm-border)] text-xs sm:text-sm">
+                    {renderedSupplierCredits.map((cr) => (
+                      <tr key={cr.id} className="hover:bg-[var(--cm-bg-hover)]">
+                        <td className="py-2 px-3 font-mono-num text-xs text-[var(--cm-text-secondary)] whitespace-nowrap">
+                          {formatDateDDMMYYYY(cr.creditDate)}
+                        </td>
+                        <td className="py-2 px-3 font-mono-num text-xs font-medium text-[var(--cm-text-primary)]">
+                          {cr.creditNumber}
+                        </td>
+                        <td className="py-2 px-3 text-[var(--cm-text-primary)]">{cr.supplierName}</td>
+                        <td className="py-2 px-3 font-mono-num text-xs text-[var(--cm-text-secondary)]">
+                          {cr.sourceReturnNumber} ({cr.sourcePurchaseNumber})
+                        </td>
+                        <td className="py-2 px-3 text-right font-mono-num text-[var(--cm-text-secondary)]">
+                          {formatPKR(cr.originalAmount)}
+                        </td>
+                        <td className="py-2 px-3 text-right font-mono-num text-[var(--cm-text-muted)]">
+                          {formatPKR(cr.usedAmount)}
+                        </td>
+                        <td className="py-2 px-3 text-right font-mono-num font-semibold text-[var(--cm-info)]">
+                          {formatPKR(cr.remainingAmount)}
+                        </td>
+                        <td className="py-2 px-3 text-xs font-semibold capitalize">
+                          <span
+                            className={
+                              cr.status === 'available'
+                                ? 'text-[var(--cm-success)]'
+                                : cr.status === 'partial'
+                                  ? 'text-[var(--cm-warning)]'
+                                  : 'text-[var(--cm-text-muted)]'
+                            }
+                          >
+                            {cr.status}
+                          </span>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+              {(supplierCredits.length > renderedSupplierCredits.length || hasOlderSupplierCredits) && (
+                <div className="px-4 py-3 border-t border-[var(--cm-border)] bg-[var(--cm-bg-subtle)] flex flex-wrap items-center justify-between gap-2 text-xs">
+                  <span className="text-[var(--cm-text-muted)] font-mono-num">
+                    Showing {formatNumber(renderedSupplierCredits.length)} of {formatNumber(supplierCredits.length)} loaded credits
+                  </span>
+                  <div className="flex flex-wrap items-center gap-2">
+                    {supplierCredits.length > renderedSupplierCredits.length && (
+                      <>
+                        <button
+                          type="button"
+                          onClick={() => setCreditRenderLimit((n) => n + 100)}
+                          className="min-h-[34px] px-3 py-1 font-medium text-[var(--cm-text-primary)] cm-surface border hover:bg-[var(--cm-bg-hover)] rounded-lg cursor-pointer"
+                        >
+                          Show {Math.min(100, supplierCredits.length - renderedSupplierCredits.length)} more
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setCreditRenderLimit(supplierCredits.length)}
+                          className="min-h-[34px] px-3 py-1 font-medium text-[var(--cm-accent-text)] hover:underline cursor-pointer"
+                        >
+                          Show all ({formatNumber(supplierCredits.length)})
+                        </button>
+                      </>
+                    )}
+                    {hasOlderSupplierCredits && (
+                      <button
+                        type="button"
+                        disabled={loadingOlderSupplierCredits}
+                        onClick={() => void loadOlderSupplierCredits()}
+                        className="min-h-[36px] px-3.5 py-1.5 font-medium text-[var(--cm-text-primary)] cm-surface border hover:bg-[var(--cm-bg-hover)] rounded-lg disabled:opacity-50 cursor-pointer"
+                      >
+                        {loadingOlderSupplierCredits ? 'Loading exhausted credits…' : 'Load Exhausted Credits'}
+                      </button>
+                    )}
+                  </div>
+                </div>
+              )}
+            </>
           )}
         </CompactSection>
       )}

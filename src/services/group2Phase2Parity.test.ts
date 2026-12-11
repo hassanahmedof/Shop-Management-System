@@ -177,7 +177,7 @@ vi.mock('firebase/firestore', () => {
   };
 });
 
-import type { Expense, Product, Purchase, Sale, SaleItem } from '../types/shop';
+import type { Expense, Product, Purchase, Sale, SaleItem, StockAdjustment } from '../types/shop';
 import {
   calcGrowthPct,
   computeDashboardSummary,
@@ -193,6 +193,7 @@ import {
   fetchExpenseCategoryTotals,
   fetchMonthTotalsUnfiltered,
   fetchShopLifetimeKPIs,
+  fetchSupplierCreditsInRangeByStatus,
   fetchYearTotalsUnfiltered,
   invalidateRangeCache,
   mergeLedgerCollections,
@@ -377,10 +378,44 @@ describe('Group 2 Phase 2 accuracy & parity checks', () => {
       },
     ];
 
+    const adjustmentList: StockAdjustment[] = [
+      {
+        id: 'adj_2025_dmg',
+        ownerUid: SHOP_ID,
+        productId: 'p1',
+        productName: 'Item A',
+        adjustmentType: 'damaged',
+        quantity: 1,
+        previousStock: 10,
+        newStock: 9,
+        unitCost: 110,
+        totalCost: 110,
+        adjustmentDate: '2025-05-20',
+        reason: 'Torn box',
+        notes: '',
+      },
+      {
+        id: 'adj_2026_exp',
+        ownerUid: SHOP_ID,
+        productId: 'p1',
+        productName: 'Item A',
+        adjustmentType: 'expired',
+        quantity: 1,
+        previousStock: 9,
+        newStock: 8,
+        unitCost: 90,
+        totalCost: 90,
+        adjustmentDate: '2026-01-20',
+        reason: 'Expired',
+        notes: '',
+      },
+    ];
+
     for (const s of salesList) setDoc('sales', s.id, s as unknown as Record<string, unknown>);
     for (const si of saleItemList) setDoc('saleItems', si.id, si as unknown as Record<string, unknown>);
     for (const p of purchaseList) setDoc('purchases', p.id, p as unknown as Record<string, unknown>);
     for (const e of expenseList) setDoc('expenses', e.id, e as unknown as Record<string, unknown>);
+    for (const a of adjustmentList) setDoc('stockAdjustments', a.id, a as unknown as Record<string, unknown>);
 
     const products: Product[] = [];
     const fullSummary = computeDashboardSummary(
@@ -389,7 +424,8 @@ describe('Group 2 Phase 2 accuracy & parity checks', () => {
       saleItemList,
       purchaseList,
       expenseList,
-      null
+      null,
+      { stockAdjustments: adjustmentList }
     );
 
     // Hot-window client state only contains cancelled recent doc + excluded cancelled PO
@@ -401,6 +437,7 @@ describe('Group 2 Phase 2 accuracy & parity checks', () => {
       overallGrossProfit: kpis.overallGrossProfit,
       totalExpenses: kpis.totalExpenses,
       totalPurchases: kpis.totalPurchases,
+      totalDamagedExpiredMissingCost: kpis.totalDamagedExpiredMissingCost,
       overallNetProfit: kpis.overallNetProfit,
     };
 
@@ -409,10 +446,18 @@ describe('Group 2 Phase 2 accuracy & parity checks', () => {
     expect(windowedSummary.overallGrossProfit).toBe(fullSummary.overallGrossProfit);
     expect(windowedSummary.totalExpenses).toBe(fullSummary.totalExpenses);
     expect(windowedSummary.totalPurchases).toBe(fullSummary.totalPurchases);
+    expect(windowedSummary.totalDamagedExpiredMissingCost).toBe(200);
     expect(windowedSummary.overallNetProfit).toBe(fullSummary.overallNetProfit);
 
     // Analytics yearly comparison parity
-    const fullYearly = computeYearlyComparison(salesList, purchaseList, expenseList, '2026');
+    const fullYearly = computeYearlyComparison(
+      salesList,
+      purchaseList,
+      expenseList,
+      '2026',
+      adjustmentList,
+      products
+    );
     const yrRows = await fetchYearTotalsUnfiltered(SHOP_ID, ['2025', '2026']);
     const yrMap = new Map(yrRows.map((r) => [r.period, r]));
     const cur = yrMap.get('2026')!;
@@ -458,14 +503,15 @@ describe('Group 2 Phase 2 accuracy & parity checks', () => {
       purchases: purchaseList,
       expenses: expenseList,
       stockMovements: [],
+      stockAdjustments: adjustmentList,
     });
     const bounds = await discoverFiscalYearBounds(SHOP_ID);
     const serverYearRows = await fetchYearTotalsUnfiltered(SHOP_ID, bounds.years);
     const builtServerYearlyRows = serverYearRows
-      .filter((b) => b.sales || b.cogs || b.expenses || b.purchases || b.units)
+      .filter((b) => b.sales || b.cogs || b.expenses || (b.writeOffs ?? 0) || b.purchases || b.units)
       .map((b) => {
         const gp = roundMoney(b.sales - b.cogs);
-        const np = roundMoney(gp - b.expenses);
+        const np = roundMoney(b.netProfit);
         return [b.period, b.units, b.sales, b.cogs, gp, b.expenses, np, b.purchases];
       });
     expect(builtServerYearlyRows).toEqual(fullYearlyReport.rows);
@@ -480,14 +526,15 @@ describe('Group 2 Phase 2 accuracy & parity checks', () => {
       purchases: purchaseList,
       expenses: expenseList,
       stockMovements: [],
+      stockAdjustments: adjustmentList,
     });
     const months = buildMonthRangeList('2025-04-01', '2026-02-28');
     const serverMonthRows = await fetchMonthTotalsUnfiltered(SHOP_ID, months);
     const builtServerMonthlyRows = serverMonthRows
-      .filter((b) => b.sales || b.cogs || b.expenses || b.purchases || b.units)
+      .filter((b) => b.sales || b.cogs || b.expenses || (b.writeOffs ?? 0) || b.purchases || b.units)
       .map((b) => {
         const gp = roundMoney(b.sales - b.cogs);
-        const np = roundMoney(gp - b.expenses);
+        const np = roundMoney(b.netProfit);
         return [
           formatMonthLabel(b.period),
           b.units,
@@ -556,5 +603,14 @@ describe('Group 2 Phase 2 accuracy & parity checks', () => {
     expect(coOccBlock).toContain('liveSales');
     expect(coOccBlock).not.toContain('historicalSales');
     expect(coOccBlock).not.toContain('historicalSaleItems');
+  });
+
+  it('fetches exhausted supplier credits in date range without touching active/partial credits', async () => {
+    setDoc('supplierCredits', 'sc_avail', { status: 'available', creditDate: '2025-06-01', remainingAmount: 200 });
+    setDoc('supplierCredits', 'sc_exh_in', { status: 'exhausted', creditDate: '2025-06-15', remainingAmount: 0 });
+    setDoc('supplierCredits', 'sc_exh_out', { status: 'exhausted', creditDate: '2024-01-01', remainingAmount: 0 });
+
+    const res = await fetchSupplierCreditsInRangeByStatus(SHOP_ID, 'exhausted', '2025-01-01', '2025-12-31');
+    expect(res.map((c) => c.id)).toEqual(['sc_exh_in']);
   });
 });

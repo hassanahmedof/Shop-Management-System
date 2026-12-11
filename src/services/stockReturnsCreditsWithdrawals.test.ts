@@ -20,6 +20,8 @@ import type {
 const state = vi.hoisted(() => ({
   docs: new Map<string, Record<string, unknown>>(),
   autoIdSeq: 1,
+  txAttempt: 0,
+  onBeforeTransactionStart: null as null | ((attempt: number) => void),
 }));
 
 vi.mock('../lib/firebase', () => ({
@@ -157,6 +159,10 @@ vi.mock('firebase/firestore', () => {
       delete: (ref: { path: string }) => void;
     }) => Promise<unknown>
   ) => {
+    state.txAttempt += 1;
+    if (state.onBeforeTransactionStart) {
+      state.onBeforeTransactionStart(state.txAttempt);
+    }
     const staged = new Map(state.docs);
     const tx = {
       get: async (ref: { path: string }) => makeSnap(ref.path, staged.get(ref.path)),
@@ -191,10 +197,25 @@ vi.mock('firebase/firestore', () => {
   };
 });
 
-import { computeDashboardSummary } from '../utils/analytics';
+import {
+  buildProfitTrendSeries,
+  buildSalesAndPnLSeries,
+  computeDashboardSummary,
+  computeMonthlyComparison,
+  computeYearlyComparison,
+  getStockAdjustmentWriteOffCost,
+} from '../utils/analytics';
 import { getKarachiDateIso } from '../utils/formatters';
 import { computeInventoryValuationSummary } from '../utils/packaging';
 import { buildReportData } from '../utils/reports';
+import {
+  buildDeltaDailySummaryRows,
+  buildSheetSyncPayload,
+  countSheetSyncRecords,
+  mapDailySummaryRows,
+  mapMonthlySummaryRows,
+  type ShopSnapshotData,
+} from './googleSheetsMapper';
 import { createOwnerWithdrawal } from './ownerWithdrawalService';
 import {
   computePurchaseBatchRemainingSummary,
@@ -284,6 +305,8 @@ describe('Stock, Purchase Returns, Supplier Credits, Withdrawals & Reporting Sui
   beforeEach(() => {
     state.docs.clear();
     state.autoIdSeq = 1;
+    state.txAttempt = 0;
+    state.onBeforeTransactionStart = null;
   });
 
   it('1. Computes purchased, sold/adjusted, returned & returnable quantities per batch', () => {
@@ -875,7 +898,7 @@ describe('Stock, Purchase Returns, Supplier Credits, Withdrawals & Reporting Sui
     expect(dash.totalOwnerWithdrawalsCost).toBe(80);
     expect(dash.totalDamagedExpiredMissingCost).toBe(80);
     expect(dash.overallRevenue).toBe(450); // Owner drawings NOT added to sales
-    expect(dash.overallNetProfit).toBe(160); // 210 gross profit - 50 expenses (Owner drawings NOT in expenses)
+    expect(dash.overallNetProfit).toBe(80); // 210 gross profit - 50 expenses - 80 damaged stock loss (Owner drawings NOT in expenses)
 
     const pnl = buildReportData('profit_loss', {
       fromDate: today,
@@ -1005,5 +1028,557 @@ describe('Stock, Purchase Returns, Supplier Credits, Withdrawals & Reporting Sui
     const groups = new Set(indexes.indexes.map((i) => i.collectionGroup));
     expect(groups.has('purchaseReturns')).toBe(true);
     expect(groups.has('ownerWithdrawals')).toBe(true);
+  });
+
+  it('16. Fix #1: Deducts damaged/expired/missing FIFO write-offs across P&L, Analytics series, Reports & Google Sheets using historical cost only once', () => {
+    const today = getKarachiDateIso();
+    const monthKey = today.slice(0, 7);
+    const yearKey = today.slice(0, 4);
+    // Intentionally set current product.purchasePrice to 500 to verify historical FIFO cost (60/unit) is used
+    const prod = seedProduct('p_wo', { currentStock: 4, purchasePrice: 500, salePrice: 150 });
+    const sales: Sale[] = [
+      {
+        id: 's_wo',
+        ownerUid: SHOP_ID,
+        saleNumber: 'SL-WO1',
+        saleDate: today,
+        paymentMethod: 'Cash',
+        itemCount: 1,
+        totalQuantity: 4,
+        totalAmount: 600,
+        totalCost: 240,
+        totalProfit: 360,
+        notes: '',
+        status: 'completed',
+      },
+    ];
+    const saleItems: SaleItem[] = [
+      {
+        id: 'si_wo',
+        ownerUid: SHOP_ID,
+        saleId: 's_wo',
+        saleDate: today,
+        productId: 'p_wo',
+        productName: prod.name,
+        categoryId: 'cat_1',
+        categoryName: 'Beverages',
+        brandId: 'brand_1',
+        brandName: 'CareBrand',
+        quantity: 4,
+        salePricePerUnit: 150,
+        purchasePriceAtSale: 60,
+        lineTotal: 600,
+        lineCost: 240,
+        lineProfit: 360,
+        status: 'completed',
+      },
+    ];
+    const expenses: Expense[] = [
+      {
+        id: 'exp_wo',
+        ownerUid: SHOP_ID,
+        title: 'Power',
+        expenseDate: today,
+        categoryId: 'ec1',
+        categoryName: 'Utilities',
+        amount: 50,
+        paymentMethod: 'Cash',
+        notes: '',
+      },
+    ];
+    const ownerWithdrawals: OwnerWithdrawal[] = [
+      {
+        id: 'ow_wo',
+        ownerUid: SHOP_ID,
+        withdrawalNumber: 'OW-WO1',
+        withdrawalDate: today,
+        productId: 'p_wo',
+        productName: prod.name,
+        quantity: 2,
+        unitName: 'Bottle',
+        unitQuantity: 2,
+        conversionFactor: 1,
+        baseQuantity: 2,
+        unitCost: 60,
+        totalCost: 120,
+        batchAllocations: [{ batchId: 'b1', consumedBaseQty: 2, unitCostInBase: 60 }],
+        withdrawnBy: 'Owner',
+        reason: 'Home use',
+        notes: '',
+        previousStock: 8,
+        newStock: 6,
+      },
+    ];
+    const stockAdjustments: StockAdjustment[] = [
+      {
+        id: 'adj_dmg',
+        ownerUid: SHOP_ID,
+        productId: 'p_wo',
+        productName: prod.name,
+        adjustmentType: 'damaged',
+        quantity: 1,
+        previousStock: 6,
+        newStock: 5,
+        unitCost: 60,
+        totalCost: 60,
+        adjustmentDate: today,
+        reason: 'Damaged',
+        notes: '',
+      },
+      {
+        id: 'adj_exp',
+        ownerUid: SHOP_ID,
+        productId: 'p_wo',
+        productName: prod.name,
+        adjustmentType: 'expired',
+        quantity: 1,
+        previousStock: 5,
+        newStock: 4,
+        batchAllocations: [{ batchId: 'b1', consumedBaseQty: 1, unitCostInBase: 60 }],
+        adjustmentDate: today,
+        reason: 'Expired',
+        notes: '',
+      },
+      {
+        id: 'adj_add',
+        ownerUid: SHOP_ID,
+        productId: 'p_wo',
+        productName: prod.name,
+        adjustmentType: 'add',
+        quantity: 2,
+        previousStock: 2,
+        newStock: 4,
+        adjustmentDate: today,
+        reason: 'Found extra',
+        notes: '',
+      },
+      {
+        id: 'adj_red',
+        ownerUid: SHOP_ID,
+        productId: 'p_wo',
+        productName: prod.name,
+        adjustmentType: 'reduce',
+        quantity: 1,
+        previousStock: 5,
+        newStock: 4,
+        unitCost: 60,
+        totalCost: 60,
+        adjustmentDate: today,
+        reason: 'Manual recount correction',
+        notes: '',
+      },
+    ];
+
+    // Historical FIFO write-off cost = 60 (damaged) + 60 (expired via batchAllocations) = 120
+    expect(getStockAdjustmentWriteOffCost(stockAdjustments[0], new Map([[prod.id, prod]]))).toBe(60);
+    expect(getStockAdjustmentWriteOffCost(stockAdjustments[1], new Map([[prod.id, prod]]))).toBe(60);
+    expect(getStockAdjustmentWriteOffCost(stockAdjustments[2], new Map([[prod.id, prod]]))).toBe(0);
+    expect(getStockAdjustmentWriteOffCost(stockAdjustments[3], new Map([[prod.id, prod]]))).toBe(0);
+
+    // Expected net profit: 360 GP - 50 expenses - 120 write-offs = 190 (owner withdrawal 120 & manual add/reduce excluded)
+    const dash = computeDashboardSummary([prod], sales, saleItems, [], expenses, null, {
+      ownerWithdrawals,
+      stockAdjustments,
+    });
+    expect(dash.monthlyDamagedExpiredMissingCost).toBe(120);
+    expect(dash.totalDamagedExpiredMissingCost).toBe(120);
+    expect(dash.monthlyNetProfit).toBe(190);
+    expect(dash.overallNetProfit).toBe(190);
+
+    const pnlSeries = buildSalesAndPnLSeries(sales, expenses, 'daily', today, today, stockAdjustments, [prod]);
+    expect(pnlSeries).toHaveLength(1);
+    expect(pnlSeries[0].expenses).toBe(50);
+    expect(pnlSeries[0].netProfit).toBe(190);
+
+    const trendSeries = buildProfitTrendSeries(sales, expenses, 'daily', today, today, stockAdjustments, [prod]);
+    expect(trendSeries.find((p) => p.key === today)?.netProfit).toBe(190);
+
+    const mComp = computeMonthlyComparison(sales, [], expenses, monthKey, stockAdjustments, [prod]);
+    expect(mComp.currentExpenses).toBe(50);
+    expect(mComp.currentProfit).toBe(190);
+
+    const yComp = computeYearlyComparison(sales, [], expenses, yearKey, stockAdjustments, [prod]);
+    expect(yComp.currentExpenses).toBe(50);
+    expect(yComp.currentProfit).toBe(190);
+
+    const pnlReport = buildReportData('profit_loss', {
+      fromDate: today,
+      toDate: today,
+      settings: null,
+      products: [prod],
+      sales,
+      saleItems,
+      purchases: [],
+      expenses,
+      stockMovements: [],
+      ownerWithdrawals,
+      stockAdjustments,
+    });
+    const writeOffRows = pnlReport.rows.filter((r) => String(r[0]).includes('Damaged / Expired / Missing'));
+    expect(writeOffRows).toHaveLength(1); // Not double-counted
+    const netProfitRow = pnlReport.rows.find((r) => r[0] === 'Net Profit / (Loss)');
+    expect(netProfitRow?.[1]).toBe('PKR 190');
+
+    const monthlyRpt = buildReportData('monthly_business', {
+      fromDate: `${monthKey}-01`,
+      toDate: today,
+      settings: null,
+      products: [prod],
+      sales,
+      saleItems,
+      purchases: [],
+      expenses,
+      stockMovements: [],
+      stockAdjustments,
+    });
+    expect(monthlyRpt.rows[0][6]).toBe(190);
+
+    // Google Sheets parity (plus write-off-only historical date with zero sales/expenses)
+    const oldWriteOffDate = '2025-11-10';
+    const snapshot: ShopSnapshotData = {
+      products: [prod],
+      sales,
+      saleItems,
+      purchases: [],
+      purchaseItems: [],
+      expenses,
+      stockMovements: [],
+      stockAdjustments: [
+        ...stockAdjustments,
+        {
+          id: 'adj_old_only',
+          ownerUid: SHOP_ID,
+          productId: 'p_wo',
+          productName: prod.name,
+          adjustmentType: 'missing',
+          quantity: 1,
+          previousStock: 7,
+          newStock: 6,
+          unitCost: 45,
+          totalCost: 45,
+          adjustmentDate: oldWriteOffDate,
+          reason: 'Shrinkage',
+          notes: '',
+        },
+      ],
+      suppliers: [],
+      categories: [],
+      brands: [],
+      staffMembers: [],
+    };
+    const dailyRows = mapDailySummaryRows(snapshot);
+    const todayDailyRow = dailyRows[dailyRows.length - 1];
+    expect(todayDailyRow[7]).toBe(190);
+    const oldDailyRow = dailyRows[0];
+    expect(oldDailyRow[7]).toBe(-45);
+    const monthlySheetRows = mapMonthlySummaryRows(snapshot);
+    const [curYearStr, curMonthStr] = monthKey.split('-');
+    const curMonthNames = [
+      'January',
+      'February',
+      'March',
+      'April',
+      'May',
+      'June',
+      'July',
+      'August',
+      'September',
+      'October',
+      'November',
+      'December',
+    ];
+    const curMonthLabel = curMonthNames[Number(curMonthStr) - 1] || curMonthStr;
+    expect(monthlySheetRows.find((r) => r[0] === 'November' && r[1] === 2025)?.[6]).toBe(-45);
+    expect(
+      monthlySheetRows.find((r) => r[0] === curMonthLabel && r[1] === Number(curYearStr))?.[6]
+    ).toBe(190);
+    const deltaDaily = buildDeltaDailySummaryRows({
+      products: snapshot.products,
+      sales: snapshot.sales,
+      purchases: snapshot.purchases,
+      expenses: snapshot.expenses,
+      stockMovements: snapshot.stockMovements,
+      stockAdjustments: snapshot.stockAdjustments,
+      targetDates: [oldWriteOffDate, today],
+      todayIso: today,
+    });
+    expect(deltaDaily[0][7]).toBe(-45);
+    expect(deltaDaily[1][7]).toBe(190);
+
+    const payloadCounts = buildSheetSyncPayload(snapshot, ['Daily Summary', 'Monthly Summary']);
+    expect(countSheetSyncRecords(snapshot, ['Daily Summary'])).toBe(payloadCounts['Daily Summary']?.length);
+    expect(countSheetSyncRecords(snapshot, ['Monthly Summary'])).toBe(payloadCounts['Monthly Summary']?.length);
+  });
+
+  it('17. Fix #2: Uses exact FIFO cost for purchase return stockMovements.totalCost while keeping supplier settlement lineTotal', async () => {
+    seedSupplier('sup_1');
+    seedProduct('prod_round', { currentStock: 0, purchasePrice: 33, salePrice: 50 });
+
+    // Pack of 3 for PKR 100 -> unitCostInBase = 33.3333...
+    const poId = await createPurchase(SHOP_ID, {
+      purchaseDate: '2026-04-01',
+      supplierId: 'sup_1',
+      paymentMethod: 'Cash',
+      amountPaid: 100,
+      notes: '',
+      items: [
+        {
+          productId: 'prod_round',
+          unitName: 'Pack3',
+          conversionFactor: 3,
+          quantity: 1,
+          purchasePricePerUnit: 100,
+        },
+      ],
+    });
+
+    const poItems = colDocs<PurchaseItem>('purchaseItems');
+    const batches = colDocs<InventoryBatch>('inventoryBatches');
+
+    const ret = await createPurchaseReturn(SHOP_ID, {
+      purchaseId: poId,
+      returnDate: '2026-04-02',
+      paymentMethod: 'Cash',
+      payableReductionAmount: 0,
+      cashRefundAmount: 33,
+      supplierCreditAmount: 0,
+      notes: '',
+      items: [
+        {
+          purchaseItemId: poItems[0].id,
+          batchId: batches[0].id,
+          quantity: 1,
+          reason: 'Damaged bottle',
+        },
+      ],
+    });
+
+    expect(ret.totalReturnAmount).toBe(33);
+    const prDoc = colDocs<PurchaseReturn>('purchaseReturns')[0];
+    expect(prDoc.items[0].lineTotal).toBe(33);
+
+    const retMove = colDocs<Record<string, unknown>>('stockMovements').find(
+      (m) => m.movementType === 'purchase_return'
+    );
+    expect(retMove?.totalCost).toBeCloseTo(33.33, 2);
+  });
+
+  it('18. Fix #3: Detects concurrent purchase/stock changes before withdrawal tx, retries cleanly, and throws explicit retry error when exhausted', async () => {
+    seedSupplier('sup_1');
+    seedProduct('prod_race', { currentStock: 0, purchasePrice: 100, salePrice: 150 });
+
+    await createPurchase(SHOP_ID, {
+      purchaseDate: '2026-04-01',
+      supplierId: 'sup_1',
+      paymentMethod: 'Cash',
+      amountPaid: 500,
+      notes: '',
+      items: [{ productId: 'prod_race', quantity: 5, purchasePricePerUnit: 100 }],
+    });
+
+    // Inject a concurrent batch + stock mutation between attempt 1's pre-tx batch read and runTransaction
+    state.txAttempt = 0;
+    state.onBeforeTransactionStart = (attempt) => {
+      if (attempt === 1) {
+        const prodKey = `shops/${SHOP_ID}/products/prod_race`;
+        const prod = state.docs.get(prodKey)!;
+        state.docs.set(prodKey, {
+          ...prod,
+          currentStock: 8,
+          updatedAt: { seconds: 1700000999, nanoseconds: 0 },
+        });
+        state.docs.set(`shops/${SHOP_ID}/inventoryBatches/bat_concurrent`, {
+          ownerUid: SHOP_ID,
+          productId: 'prod_race',
+          productName: prod.name,
+          purchaseId: 'po_race_2',
+          purchaseNumber: 'PO-RACE-2',
+          supplierId: 'sup_1',
+          supplierName: 'Supplier sup_1',
+          purchaseDate: '2026-04-02',
+          expiryDate: '',
+          initialBaseQty: 3,
+          remainingBaseQty: 3,
+          unitCostInBase: 120,
+          status: 'active',
+        });
+      }
+    };
+
+    // Attempt 1 sees stale snapshot and retries; Attempt 2 re-discovers both batches and deducts 6 units (5*100 + 1*120 = 620)
+    const res = await createOwnerWithdrawal(SHOP_ID, {
+      productId: 'prod_race',
+      quantity: 6,
+      withdrawalDate: '2026-04-03',
+      withdrawnBy: 'Owner',
+      reason: 'Home use',
+      notes: '',
+    });
+
+    expect(state.txAttempt).toBe(2);
+    expect(res.totalCost).toBe(620);
+    const updatedProd = state.docs.get(`shops/${SHOP_ID}/products/prod_race`) as unknown as Product;
+    expect(updatedProd.currentStock).toBe(2);
+    expect(colDocs<OwnerWithdrawal>('ownerWithdrawals')).toHaveLength(1);
+
+    // Exhaustion guard: continuous concurrent mutations every attempt -> explicit retry error, no corrupted write
+    state.txAttempt = 0;
+    state.onBeforeTransactionStart = (attempt) => {
+      const prodKey = `shops/${SHOP_ID}/products/prod_race`;
+      const prod = state.docs.get(prodKey)!;
+      state.docs.set(prodKey, {
+        ...prod,
+        updatedAt: { seconds: 1700001000 + attempt, nanoseconds: 0 },
+      });
+    };
+
+    await expect(
+      createOwnerWithdrawal(SHOP_ID, {
+        productId: 'prod_race',
+        quantity: 1,
+        withdrawalDate: '2026-04-04',
+        withdrawnBy: 'Owner',
+        reason: 'Home use',
+        notes: '',
+      })
+    ).rejects.toThrow(/changed concurrently while recording the withdrawal\. Please retry\./i);
+    expect(updatedProd.currentStock).toBe(2);
+  });
+
+  it('19 & 20. Fix #5A & #5B: Prevents duplicate PO lines from double-binding the same batch and preloads return products in parallel', async () => {
+    seedSupplier('sup_1');
+    const prodA = seedProduct('prod_dup', { currentStock: 0, purchasePrice: 100, salePrice: 140 });
+    const prodB = seedProduct('prod_b', { currentStock: 0, purchasePrice: 50, salePrice: 80 });
+
+    const legacyItems: PurchaseItem[] = [
+      {
+        id: 'pi_dup_1',
+        ownerUid: SHOP_ID,
+        purchaseId: 'po_dup',
+        purchaseDate: '2026-04-01',
+        supplierId: 'sup_1',
+        productId: prodA.id,
+        productName: prodA.name,
+        unitName: 'Bottle',
+        unitQuantity: 5,
+        conversionFactor: 1,
+        baseQuantity: 5,
+        quantity: 5,
+        purchasePricePerUnit: 100,
+        lineTotal: 500,
+        status: 'completed',
+      },
+      {
+        id: 'pi_dup_2',
+        ownerUid: SHOP_ID,
+        purchaseId: 'po_dup',
+        purchaseDate: '2026-04-01',
+        supplierId: 'sup_1',
+        productId: prodA.id,
+        productName: prodA.name,
+        unitName: 'Bottle',
+        unitQuantity: 5,
+        conversionFactor: 1,
+        baseQuantity: 5,
+        quantity: 5,
+        purchasePricePerUnit: 100,
+        lineTotal: 500,
+        status: 'completed',
+      },
+    ];
+    // Legacy batches without purchaseItemId field: must bind distinctly via usedBatchIds!
+    const legacyBatches: InventoryBatch[] = [
+      {
+        id: 'bat_dup_1',
+        ownerUid: SHOP_ID,
+        productId: prodA.id,
+        productName: prodA.name,
+        purchaseId: 'po_dup',
+        purchaseNumber: 'PO-DUP',
+        supplierId: 'sup_1',
+        supplierName: 'Metro',
+        purchaseDate: '2026-04-01',
+        expiryDate: '',
+        initialBaseQty: 5,
+        remainingBaseQty: 5,
+        unitCostInBase: 100,
+        status: 'active',
+      },
+      {
+        id: 'bat_dup_2',
+        ownerUid: SHOP_ID,
+        productId: prodA.id,
+        productName: prodA.name,
+        purchaseId: 'po_dup',
+        purchaseNumber: 'PO-DUP',
+        supplierId: 'sup_1',
+        supplierName: 'Metro',
+        purchaseDate: '2026-04-01',
+        expiryDate: '',
+        initialBaseQty: 5,
+        remainingBaseQty: 5,
+        unitCostInBase: 100,
+        status: 'active',
+      },
+    ];
+
+    const summary = computePurchaseBatchRemainingSummary(
+      legacyItems,
+      legacyBatches,
+      new Map([[prodA.id, prodA]])
+    );
+    expect(summary[0].batch?.id).toBe('bat_dup_1');
+    expect(summary[1].batch?.id).toBe('bat_dup_2');
+    expect(summary[0].batch?.id).not.toBe(summary[1].batch?.id);
+
+    // Fix #5B: Multi-product return creates transaction with preloaded product snapshots cleanly
+    const poMulti = await createPurchase(SHOP_ID, {
+      purchaseDate: '2026-04-01',
+      supplierId: 'sup_1',
+      paymentMethod: 'Cash',
+      amountPaid: 150,
+      notes: '',
+      items: [
+        { productId: prodA.id, quantity: 1, purchasePricePerUnit: 100 },
+        { productId: prodB.id, quantity: 1, purchasePricePerUnit: 50 },
+      ],
+    });
+    const multiPoItems = colDocs<PurchaseItem>('purchaseItems').filter((i) => i.purchaseId === poMulti);
+    const multiBatches = colDocs<InventoryBatch>('inventoryBatches').filter((b) => b.purchaseId === poMulti);
+
+    const multiRet = await createPurchaseReturn(SHOP_ID, {
+      purchaseId: poMulti,
+      returnDate: '2026-04-02',
+      paymentMethod: 'Cash',
+      payableReductionAmount: 0,
+      cashRefundAmount: 150,
+      supplierCreditAmount: 0,
+      notes: '',
+      items: multiPoItems.map((pi) => ({
+        purchaseItemId: pi.id,
+        batchId: multiBatches.find((b) => b.productId === pi.productId)!.id,
+        quantity: 1,
+        reason: 'Damaged',
+      })),
+    });
+    expect(multiRet.totalReturnAmount).toBe(150);
+    expect((state.docs.get(`shops/${SHOP_ID}/products/${prodA.id}`) as unknown as Product).currentStock).toBe(0);
+    expect((state.docs.get(`shops/${SHOP_ID}/products/${prodB.id}`) as unknown as Product).currentStock).toBe(0);
+  });
+
+  it('21. Fix #4: Keeps supplierCredits bounded to open statuses and wires historical pagination/dependencies cleanly in ShopDataContext', () => {
+    const ctxSource = readFileSync(resolve(process.cwd(), 'src/contexts/ShopDataContext.tsx'), 'utf8');
+    expect(ctxSource).toContain("where('status', 'in', ['available', 'partial'])");
+    expect(ctxSource).toContain('ensureAllStockAdjustmentsLoaded');
+    expect(ctxSource).toContain('loadOlderOwnerWithdrawals');
+    expect(ctxSource).toContain('loadOlderPurchaseReturns');
+    expect(ctxSource).toContain('loadOlderSupplierCredits');
+    expect(ctxSource).toContain('livePurchaseReturns,');
+    expect(ctxSource).toContain('liveOwnerWithdrawals,');
+    expect(ctxSource).toContain('liveSupplierCredits,');
+    expect(ctxSource).toContain('liveStockAdjustments,');
+    expect(ctxSource).toContain("'purchaseReturns'");
+    expect(ctxSource).toContain("'ownerWithdrawals'");
+    expect(ctxSource).toContain("'stockAdjustments'");
   });
 });

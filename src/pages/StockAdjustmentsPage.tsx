@@ -74,6 +74,10 @@ export function StockAdjustmentsPage() {
     stockAdjustmentsHasMore,
     stockAdjustmentsLastDoc,
     ownerWithdrawals = [],
+    loadOlderOwnerWithdrawals,
+    hasOlderOwnerWithdrawals,
+    loadingOlderOwnerWithdrawals,
+    lifetimeKPIs,
     settings,
     saleItems,
   } = useShopData();
@@ -101,6 +105,7 @@ export function StockAdjustmentsPage() {
   const [expandedAdjId, setExpandedAdjId] = useState<string | null>(null);
   const [expandedWithdrawalId, setExpandedWithdrawalId] = useState<string | null>(null);
   const [renderLimit, setRenderLimit] = useState(50);
+  const [withdrawalRenderLimit, setWithdrawalRenderLimit] = useState(50);
 
   useEffect(() => {
     setRenderLimit(50);
@@ -383,6 +388,26 @@ export function StockAdjustmentsPage() {
     [ownerWithdrawals]
   );
 
+  const visibleOwnerWithdrawals = useMemo(
+    () => ownerWithdrawals.slice(0, withdrawalRenderLimit),
+    [ownerWithdrawals, withdrawalRenderLimit]
+  );
+
+  const displayOwnerDrawingsCount =
+    hasOlderOwnerWithdrawals && lifetimeKPIs
+      ? Math.max(ownerWithdrawals.length, lifetimeKPIs.ownerWithdrawalsCount)
+      : ownerWithdrawals.length;
+
+  const displayOwnerDrawingsCost =
+    hasOlderOwnerWithdrawals && lifetimeKPIs
+      ? Math.max(totalOwnerDrawingsCost, lifetimeKPIs.totalOwnerWithdrawalsCost)
+      : totalOwnerDrawingsCost;
+
+  const showOwnerWithdrawalsSection =
+    ownerWithdrawals.length > 0 ||
+    hasOlderOwnerWithdrawals ||
+    (lifetimeKPIs?.ownerWithdrawalsCount ?? 0) > 0;
+
   return (
     <div className="space-y-4">
       {/* Stock Adjustment & Owner Personal Use Entry Form */}
@@ -661,83 +686,144 @@ export function StockAdjustmentsPage() {
       </section>
 
       {/* Owner Personal Use Withdrawals History */}
-      {ownerWithdrawals.length > 0 && (
+      {showOwnerWithdrawalsSection && (
         <CompactSection
           title="Owner Personal Use Withdrawals"
           subtitle="Owner Drawings at FIFO cost — excluded from sales revenue & operating expenses"
           icon={<Home className="w-4 h-4 text-[var(--cm-accent-text)]" />}
-          summary={`${formatNumber(ownerWithdrawals.length)} entries · ${formatPKR(totalOwnerDrawingsCost)}`}
+          summary={`${formatNumber(displayOwnerDrawingsCount)} entries · ${formatPKR(displayOwnerDrawingsCost)}`}
           collapsible={true}
           defaultOpen={entryMode === 'owner_withdrawal'}
         >
-          <div className="md:hidden divide-y divide-[var(--cm-border)]">
-            {ownerWithdrawals.slice(0, 50).map((w) => (
-              <CompactExpandableRow
-                key={w.id}
-                title={w.productName}
-                subtitle={`${formatDateDDMMYYYY(w.withdrawalDate)} · ${w.withdrawalNumber}`}
-                rightPrimary={
-                  <span className="text-[var(--cm-warning)]">
-                    -{formatNumber(w.unitQuantity)} {w.unitName}
-                  </span>
-                }
-                rightSecondary={`Cost: ${formatPKR(w.totalCost)}`}
-                isExpanded={expandedWithdrawalId === w.id}
-                onToggle={() =>
-                  setExpandedWithdrawalId((cur) => (cur === w.id ? null : w.id))
-                }
-                expandedContent={
-                  <div className="text-xs text-[var(--cm-text-secondary)] space-y-1">
-                    <div>
-                      Withdrawn by: <strong className="text-[var(--cm-text-primary)]">{w.withdrawnBy}</strong>
-                    </div>
-                    <div>
-                      Reason: <strong className="text-[var(--cm-text-primary)]">{w.reason}</strong>
-                    </div>
-                    {w.notes && <div>Notes: {w.notes}</div>}
-                  </div>
-                }
-              />
-            ))}
-          </div>
-          <div className="hidden md:block overflow-x-auto">
-            <table className="w-full text-left border-collapse">
-              <thead>
-                <tr className="border-b border-[var(--cm-border)] bg-[var(--cm-bg-subtle)] text-xs font-semibold text-[var(--cm-text-secondary)]">
-                  <th className="py-2.5 px-3">Date</th>
-                  <th className="py-2.5 px-3">Ref #</th>
-                  <th className="py-2.5 px-3">Product</th>
-                  <th className="py-2.5 px-3 text-right">Qty</th>
-                  <th className="py-2.5 px-3 text-right">FIFO Cost</th>
-                  <th className="py-2.5 px-3">Withdrawn By</th>
-                  <th className="py-2.5 px-3">Reason</th>
-                  <th className="py-2.5 px-3">Notes</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-[var(--cm-border)] text-xs sm:text-sm">
-                {ownerWithdrawals.slice(0, 50).map((w) => (
-                  <tr key={w.id} className="hover:bg-[var(--cm-bg-hover)]">
-                    <td className="py-2 px-3 font-mono-num whitespace-nowrap text-xs text-[var(--cm-text-secondary)]">
-                      {formatDateDDMMYYYY(w.withdrawalDate)}
-                    </td>
-                    <td className="py-2 px-3 font-mono-num text-xs font-medium text-[var(--cm-text-primary)]">
-                      {w.withdrawalNumber}
-                    </td>
-                    <td className="py-2 px-3 font-medium text-[var(--cm-text-primary)]">{w.productName}</td>
-                    <td className="py-2 px-3 text-right font-mono-num font-semibold text-[var(--cm-warning)] whitespace-nowrap">
-                      -{formatNumber(w.unitQuantity)} {w.unitName}
-                    </td>
-                    <td className="py-2 px-3 text-right font-mono-num font-semibold text-[var(--cm-text-primary)] whitespace-nowrap">
-                      {formatPKR(w.totalCost)}
-                    </td>
-                    <td className="py-2 px-3 text-xs text-[var(--cm-text-secondary)]">{w.withdrawnBy}</td>
-                    <td className="py-2 px-3 text-[var(--cm-text-secondary)]">{w.reason}</td>
-                    <td className="py-2 px-3 text-xs text-[var(--cm-text-muted)]">{w.notes || '—'}</td>
-                  </tr>
+          {ownerWithdrawals.length === 0 ? (
+            <div className="p-5 text-center space-y-2.5">
+              <p className="text-xs sm:text-sm text-[var(--cm-text-muted)]">
+                No owner withdrawals in the last 90 days. Older historical withdrawals are available.
+              </p>
+              {hasOlderOwnerWithdrawals && (
+                <button
+                  type="button"
+                  disabled={loadingOlderOwnerWithdrawals}
+                  onClick={() => void loadOlderOwnerWithdrawals()}
+                  className="min-h-[36px] px-3.5 py-1.5 text-xs font-semibold text-[var(--cm-accent-text)] cm-surface border border-[var(--cm-border)] hover:bg-[var(--cm-bg-hover)] disabled:opacity-50 rounded-lg cursor-pointer"
+                >
+                  {loadingOlderOwnerWithdrawals ? 'Loading older withdrawals…' : 'Load Older Withdrawals'}
+                </button>
+              )}
+            </div>
+          ) : (
+            <>
+              <div className="md:hidden divide-y divide-[var(--cm-border)]">
+                {visibleOwnerWithdrawals.map((w) => (
+                  <CompactExpandableRow
+                    key={w.id}
+                    title={w.productName}
+                    subtitle={`${formatDateDDMMYYYY(w.withdrawalDate)} · ${w.withdrawalNumber}`}
+                    rightPrimary={
+                      <span className="text-[var(--cm-warning)]">
+                        -{formatNumber(w.unitQuantity)} {w.unitName}
+                      </span>
+                    }
+                    rightSecondary={`Cost: ${formatPKR(w.totalCost)}`}
+                    isExpanded={expandedWithdrawalId === w.id}
+                    onToggle={() =>
+                      setExpandedWithdrawalId((cur) => (cur === w.id ? null : w.id))
+                    }
+                    expandedContent={
+                      <div className="text-xs text-[var(--cm-text-secondary)] space-y-1">
+                        <div>
+                          Withdrawn by: <strong className="text-[var(--cm-text-primary)]">{w.withdrawnBy}</strong>
+                        </div>
+                        <div>
+                          Reason: <strong className="text-[var(--cm-text-primary)]">{w.reason}</strong>
+                        </div>
+                        {w.notes && <div>Notes: {w.notes}</div>}
+                      </div>
+                    }
+                  />
                 ))}
-              </tbody>
-            </table>
-          </div>
+              </div>
+              <div className="hidden md:block overflow-x-auto">
+                <table className="w-full text-left border-collapse">
+                  <thead>
+                    <tr className="border-b border-[var(--cm-border)] bg-[var(--cm-bg-subtle)] text-xs font-semibold text-[var(--cm-text-secondary)]">
+                      <th className="py-2.5 px-3">Date</th>
+                      <th className="py-2.5 px-3">Ref #</th>
+                      <th className="py-2.5 px-3">Product</th>
+                      <th className="py-2.5 px-3 text-right">Qty</th>
+                      <th className="py-2.5 px-3 text-right">FIFO Cost</th>
+                      <th className="py-2.5 px-3">Withdrawn By</th>
+                      <th className="py-2.5 px-3">Reason</th>
+                      <th className="py-2.5 px-3">Notes</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-[var(--cm-border)] text-xs sm:text-sm">
+                    {visibleOwnerWithdrawals.map((w) => (
+                      <tr key={w.id} className="hover:bg-[var(--cm-bg-hover)]">
+                        <td className="py-2 px-3 font-mono-num whitespace-nowrap text-xs text-[var(--cm-text-secondary)]">
+                          {formatDateDDMMYYYY(w.withdrawalDate)}
+                        </td>
+                        <td className="py-2 px-3 font-mono-num text-xs font-medium text-[var(--cm-text-primary)]">
+                          {w.withdrawalNumber}
+                        </td>
+                        <td className="py-2 px-3 font-medium text-[var(--cm-text-primary)]">{w.productName}</td>
+                        <td className="py-2 px-3 text-right font-mono-num font-semibold text-[var(--cm-warning)] whitespace-nowrap">
+                          -{formatNumber(w.unitQuantity)} {w.unitName}
+                        </td>
+                        <td className="py-2 px-3 text-right font-mono-num font-semibold text-[var(--cm-text-primary)] whitespace-nowrap">
+                          {formatPKR(w.totalCost)}
+                        </td>
+                        <td className="py-2 px-3 text-xs text-[var(--cm-text-secondary)]">{w.withdrawnBy}</td>
+                        <td className="py-2 px-3 text-[var(--cm-text-secondary)]">{w.reason}</td>
+                        <td className="py-2 px-3 text-xs text-[var(--cm-text-muted)]">{w.notes || '—'}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+
+              {(ownerWithdrawals.length > visibleOwnerWithdrawals.length || hasOlderOwnerWithdrawals) && (
+                <div className="px-4 py-3 border-t border-[var(--cm-border)] bg-[var(--cm-bg-subtle)] flex flex-wrap items-center justify-between gap-2 text-xs">
+                  <span className="text-[var(--cm-text-muted)] font-mono-num">
+                    Showing {formatNumber(visibleOwnerWithdrawals.length)} of {formatNumber(ownerWithdrawals.length)} loaded
+                    {displayOwnerDrawingsCount > ownerWithdrawals.length
+                      ? ` (${formatNumber(displayOwnerDrawingsCount)} total)`
+                      : ''}
+                  </span>
+                  <div className="flex flex-wrap items-center gap-2">
+                    {ownerWithdrawals.length > visibleOwnerWithdrawals.length && (
+                      <>
+                        <button
+                          type="button"
+                          onClick={() => setWithdrawalRenderLimit((n) => n + 50)}
+                          className="min-h-[34px] px-3 py-1 font-medium text-[var(--cm-text-primary)] cm-surface border hover:bg-[var(--cm-bg-hover)] rounded-lg cursor-pointer"
+                        >
+                          Show {Math.min(50, ownerWithdrawals.length - visibleOwnerWithdrawals.length)} more
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setWithdrawalRenderLimit(ownerWithdrawals.length)}
+                          className="min-h-[34px] px-3 py-1 font-medium text-[var(--cm-accent-text)] hover:underline cursor-pointer"
+                        >
+                          Show all ({formatNumber(ownerWithdrawals.length)})
+                        </button>
+                      </>
+                    )}
+                    {hasOlderOwnerWithdrawals && (
+                      <button
+                        type="button"
+                        disabled={loadingOlderOwnerWithdrawals}
+                        onClick={() => void loadOlderOwnerWithdrawals()}
+                        className="min-h-[34px] px-3 py-1 font-semibold text-[var(--cm-accent-text)] cm-surface border border-[var(--cm-border)] hover:bg-[var(--cm-bg-hover)] disabled:opacity-50 rounded-lg cursor-pointer"
+                      >
+                        {loadingOlderOwnerWithdrawals ? 'Loading...' : 'Load Older Withdrawals'}
+                      </button>
+                    )}
+                  </div>
+                </div>
+              )}
+            </>
+          )}
         </CompactSection>
       )}
 

@@ -88,9 +88,11 @@ export function computePurchaseBatchRemainingSummary(
             (b) =>
               b.purchaseId === item.purchaseId &&
               b.productId === item.productId &&
-              b.status !== 'cancelled'
+              b.status !== 'cancelled' &&
+              !usedBatchIds.has(b.id)
           ) || null;
-      } else {
+      }
+      if (matchedBatch) {
         usedBatchIds.add(matchedBatch.id);
       }
 
@@ -243,11 +245,13 @@ export async function createPurchaseReturn(
           supplierNameForLog = curP.supplierName;
 
           const supRef = shopDoc(uid, 'suppliers', curP.supplierId);
+          const preloadedProdSet = new Set(preloadedProductIds);
 
-          const [supSnap, itemSnaps, batchSnaps] = await Promise.all([
+          const [supSnap, itemSnaps, batchSnaps, preloadedProdSnaps] = await Promise.all([
             tx.get(supRef),
             Promise.all(allItemIds.map((id) => tx.get(shopDoc(uid, 'purchaseItems', id)))),
             Promise.all(allBatchIds.map((id) => tx.get(shopDoc(uid, 'inventoryBatches', id)))),
+            Promise.all(preloadedProductIds.map((pid) => tx.get(shopDoc(uid, 'products', pid)))),
           ]);
 
           if (!supSnap.exists()) throw new Error('Supplier not found.');
@@ -286,9 +290,12 @@ export async function createPurchaseReturn(
             }
           }
 
-          const productSnaps = await Promise.all(
-            Array.from(prodIdSet).map((pid) => tx.get(shopDoc(uid, 'products', pid)))
-          );
+          const missingProdIds = Array.from(prodIdSet).filter((pid) => !preloadedProdSet.has(pid));
+          const extraProdSnaps =
+            missingProdIds.length > 0
+              ? await Promise.all(missingProdIds.map((pid) => tx.get(shopDoc(uid, 'products', pid))))
+              : [];
+          const productSnaps = [...preloadedProdSnaps, ...extraProdSnaps];
           const productMap = new Map<string, Product>();
           const runningProductStock = new Map<string, number>();
           for (const snap of productSnaps) {
@@ -387,6 +394,7 @@ export async function createPurchaseReturn(
 
             const unitCostInBase = Math.max(0, roundMoney(batch.unitCostInBase));
             const unitCostPerSelectedUnit = roundMoney(unitCostInBase * conv);
+            const fifoInventoryCost = roundMoney(baseQty * unitCostInBase);
             const remainingItemMonetary = Math.max(
               0,
               Math.round(
@@ -439,7 +447,7 @@ export async function createPurchaseReturn(
               conversionFactor: conv,
               baseQuantity: baseQty,
               unitCost: unitCostInBase,
-              totalCost: computedLineTotal,
+              totalCost: fifoInventoryCost,
               notes: clip(
                 `Purchase Return ${returnNumber} on ${curP.purchaseNumber} (${unitQty} ${unitLabel}): ${line.reason}`,
                 500

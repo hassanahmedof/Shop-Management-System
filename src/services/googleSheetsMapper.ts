@@ -14,7 +14,11 @@ import type {
   StockMovement,
   Supplier,
 } from '../types/shop';
-import { calcGrowthPct } from '../utils/analytics';
+import {
+  calcGrowthPct,
+  getStockAdjustmentWriteOffCost,
+  isWriteOffAdjustmentType,
+} from '../utils/analytics';
 import {
   formatDateDDMMYYYY,
   formatDateTimeKarachi,
@@ -324,6 +328,9 @@ export function mapCategoriesAndBrandsRows(
 export function mapDailySummaryRows(data: ShopSnapshotData): SheetCellValue[][] {
   const activeSales = data.sales.filter((s) => s.status !== 'cancelled');
   const activePurchases = data.purchases.filter((p) => p.status !== 'cancelled');
+  const writeOffAdjustments = data.stockAdjustments.filter((a) =>
+    isWriteOffAdjustmentType(a.adjustmentType)
+  );
 
   const dateSet = new Set<string>();
   const todayIso = getKarachiDateIso();
@@ -331,6 +338,7 @@ export function mapDailySummaryRows(data: ShopSnapshotData): SheetCellValue[][] 
     activeSales.length > 0 ||
     activePurchases.length > 0 ||
     data.expenses.length > 0 ||
+    writeOffAdjustments.length > 0 ||
     data.products.length > 0
   ) {
     dateSet.add(todayIso);
@@ -338,12 +346,15 @@ export function mapDailySummaryRows(data: ShopSnapshotData): SheetCellValue[][] 
   for (const s of activeSales) dateSet.add(s.saleDate);
   for (const p of activePurchases) dateSet.add(p.purchaseDate);
   for (const e of data.expenses) dateSet.add(e.expenseDate);
+  for (const a of writeOffAdjustments) dateSet.add(a.adjustmentDate);
 
   if (dateSet.size === 0) return [];
 
+  const productById = new Map<string, Product>();
   const productCostMap = new Map<string, number>();
   let currentTotalInventoryValue = 0;
   for (const p of data.products) {
+    productById.set(p.id, p);
     productCostMap.set(p.id, p.purchasePrice);
     currentTotalInventoryValue = roundMoney(
       currentTotalInventoryValue + p.currentStock * p.purchasePrice
@@ -378,6 +389,7 @@ export function mapDailySummaryRows(data: ShopSnapshotData): SheetCellValue[][] 
       onlineSales: number;
       totalPurchases: number;
       totalExpenses: number;
+      totalWriteOffs: number;
       totalCost: number;
       productsSold: number;
     }
@@ -390,6 +402,7 @@ export function mapDailySummaryRows(data: ShopSnapshotData): SheetCellValue[][] 
       onlineSales: 0,
       totalPurchases: 0,
       totalExpenses: 0,
+      totalWriteOffs: 0,
       totalCost: 0,
       productsSold: 0,
     });
@@ -420,10 +433,18 @@ export function mapDailySummaryRows(data: ShopSnapshotData): SheetCellValue[][] 
     b.totalExpenses = roundMoney(b.totalExpenses + e.amount);
   }
 
+  for (const a of writeOffAdjustments) {
+    const b = dailyBuckets.get(a.adjustmentDate);
+    if (!b) continue;
+    b.totalWriteOffs = roundMoney(
+      b.totalWriteOffs + getStockAdjustmentWriteOffCost(a, productById)
+    );
+  }
+
   return datesAsc.map((dt) => {
     const b = dailyBuckets.get(dt)!;
     const grossProfit = roundMoney(b.totalSales - b.totalCost);
-    const netProfit = roundMoney(grossProfit - b.totalExpenses);
+    const netProfit = roundMoney(grossProfit - b.totalExpenses - b.totalWriteOffs);
     return [
       formatDateDDMMYYYY(dt),
       b.totalSales,
@@ -442,11 +463,16 @@ export function mapDailySummaryRows(data: ShopSnapshotData): SheetCellValue[][] 
 export function mapMonthlySummaryRows(data: ShopSnapshotData): SheetCellValue[][] {
   const activeSales = data.sales.filter((s) => s.status !== 'cancelled');
   const activePurchases = data.purchases.filter((p) => p.status !== 'cancelled');
+  const writeOffAdjustments = data.stockAdjustments.filter((a) =>
+    isWriteOffAdjustmentType(a.adjustmentType)
+  );
+  const productById = new Map(data.products.map((p) => [p.id, p]));
 
   const monthSet = new Set<string>();
   for (const s of activeSales) monthSet.add(getMonthKey(s.saleDate));
   for (const p of activePurchases) monthSet.add(getMonthKey(p.purchaseDate));
   for (const e of data.expenses) monthSet.add(getMonthKey(e.expenseDate));
+  for (const a of writeOffAdjustments) monthSet.add(getMonthKey(a.adjustmentDate));
 
   if (monthSet.size === 0) {
     monthSet.add(getMonthKey(getKarachiDateIso()));
@@ -460,6 +486,7 @@ export function mapMonthlySummaryRows(data: ShopSnapshotData): SheetCellValue[][
       totalSales: number;
       totalPurchases: number;
       totalExpenses: number;
+      totalWriteOffs: number;
       totalCost: number;
       grossProfit: number;
       netProfit: number;
@@ -472,6 +499,7 @@ export function mapMonthlySummaryRows(data: ShopSnapshotData): SheetCellValue[][
       totalSales: 0,
       totalPurchases: 0,
       totalExpenses: 0,
+      totalWriteOffs: 0,
       totalCost: 0,
       grossProfit: 0,
       netProfit: 0,
@@ -499,9 +527,17 @@ export function mapMonthlySummaryRows(data: ShopSnapshotData): SheetCellValue[][
     b.totalExpenses = roundMoney(b.totalExpenses + e.amount);
   }
 
+  for (const a of writeOffAdjustments) {
+    const b = totalsByMonth.get(getMonthKey(a.adjustmentDate));
+    if (!b) continue;
+    b.totalWriteOffs = roundMoney(
+      b.totalWriteOffs + getStockAdjustmentWriteOffCost(a, productById)
+    );
+  }
+
   for (const b of totalsByMonth.values()) {
     b.grossProfit = roundMoney(b.totalSales - b.totalCost);
-    b.netProfit = roundMoney(b.grossProfit - b.totalExpenses);
+    b.netProfit = roundMoney(b.grossProfit - b.totalExpenses - b.totalWriteOffs);
   }
 
   return monthsAsc.map((mk) => {
@@ -617,6 +653,7 @@ export function buildDeltaDailySummaryRows(params: {
   purchases: Purchase[];
   expenses: Expense[];
   stockMovements: StockMovement[];
+  stockAdjustments?: StockAdjustment[];
   targetDates: string[];
   todayIso?: string;
 }): SheetCellValue[][] {
@@ -628,6 +665,9 @@ export function buildDeltaDailySummaryRows(params: {
   const minTargetDate = cleanTargetDates[0];
   const activeSales = params.sales.filter((s) => s.status !== 'cancelled');
   const activePurchases = params.purchases.filter((p) => p.status !== 'cancelled');
+  const writeOffAdjustments = (params.stockAdjustments || []).filter((a) =>
+    isWriteOffAdjustmentType(a.adjustmentType)
+  );
   const todayIso = params.todayIso || getKarachiDateIso();
 
   const dateSet = new Set<string>(cleanTargetDates);
@@ -635,6 +675,7 @@ export function buildDeltaDailySummaryRows(params: {
     activeSales.length > 0 ||
     activePurchases.length > 0 ||
     params.expenses.length > 0 ||
+    writeOffAdjustments.length > 0 ||
     params.products.length > 0
   ) {
     dateSet.add(todayIso);
@@ -648,10 +689,15 @@ export function buildDeltaDailySummaryRows(params: {
   for (const e of params.expenses) {
     if (e.expenseDate >= minTargetDate) dateSet.add(e.expenseDate);
   }
+  for (const a of writeOffAdjustments) {
+    if (a.adjustmentDate >= minTargetDate) dateSet.add(a.adjustmentDate);
+  }
 
+  const productById = new Map<string, Product>();
   const productCostMap = new Map<string, number>();
   let currentTotalInventoryValue = 0;
   for (const p of params.products) {
+    productById.set(p.id, p);
     productCostMap.set(p.id, p.purchasePrice);
     currentTotalInventoryValue = roundMoney(
       currentTotalInventoryValue + p.currentStock * p.purchasePrice
@@ -685,6 +731,7 @@ export function buildDeltaDailySummaryRows(params: {
       onlineSales: number;
       totalPurchases: number;
       totalExpenses: number;
+      totalWriteOffs: number;
       totalCost: number;
       productsSold: number;
     }
@@ -697,6 +744,7 @@ export function buildDeltaDailySummaryRows(params: {
       onlineSales: 0,
       totalPurchases: 0,
       totalExpenses: 0,
+      totalWriteOffs: 0,
       totalCost: 0,
       productsSold: 0,
     });
@@ -727,10 +775,18 @@ export function buildDeltaDailySummaryRows(params: {
     b.totalExpenses = roundMoney(b.totalExpenses + e.amount);
   }
 
+  for (const a of writeOffAdjustments) {
+    if (!targetDateSet.has(a.adjustmentDate)) continue;
+    const b = dailyBuckets.get(a.adjustmentDate)!;
+    b.totalWriteOffs = roundMoney(
+      b.totalWriteOffs + getStockAdjustmentWriteOffCost(a, productById)
+    );
+  }
+
   return cleanTargetDates.map((dt) => {
     const b = dailyBuckets.get(dt)!;
     const grossProfit = roundMoney(b.totalSales - b.totalCost);
-    const netProfit = roundMoney(grossProfit - b.totalExpenses);
+    const netProfit = roundMoney(grossProfit - b.totalExpenses - b.totalWriteOffs);
     return [
       formatDateDDMMYYYY(dt),
       b.totalSales,
@@ -973,6 +1029,13 @@ export function countSheetSyncRecords(
       hasActiveDaily = true;
       if (dailyDates) dailyDates.add(e.expenseDate);
       if (monthlyKeys) monthlyKeys.add(getMonthKey(e.expenseDate));
+    }
+    for (let i = 0; i < data.stockAdjustments.length; i += 1) {
+      const a = data.stockAdjustments[i];
+      if (!isWriteOffAdjustmentType(a.adjustmentType)) continue;
+      hasActiveDaily = true;
+      if (dailyDates) dailyDates.add(a.adjustmentDate);
+      if (monthlyKeys) monthlyKeys.add(getMonthKey(a.adjustmentDate));
     }
   }
 

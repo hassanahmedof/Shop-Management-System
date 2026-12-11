@@ -77,6 +77,7 @@ export function DashboardPage({ onNavigate }: DashboardPageProps) {
     supplierCredits = [],
     ownerWithdrawals = [],
     stockAdjustments = [],
+    stockAdjustmentsHasMore,
     suppliers = [],
     auditLogs,
     settings,
@@ -84,6 +85,7 @@ export function DashboardPage({ onNavigate }: DashboardPageProps) {
     hotWindowCutoffIso,
     lifetimeKPIs,
     ensureDateRangeLoaded,
+    ensureAllStockAdjustmentsLoaded,
     rangeLoading,
   } = useShopData();
   const sheetsSync = useGoogleSheetsSync();
@@ -107,6 +109,12 @@ export function DashboardPage({ onNavigate }: DashboardPageProps) {
   const [expandedSaleId, setExpandedSaleId] = useState<string | null>(null);
 
   const safeThreshold = Math.max(1, Math.floor(Number(reorderThresholdInput) || 10));
+
+  useEffect(() => {
+    if (stockAdjustmentsHasMore) {
+      void ensureAllStockAdjustmentsLoaded();
+    }
+  }, [stockAdjustmentsHasMore, ensureAllStockAdjustmentsLoaded]);
 
   useEffect(() => {
     if (!fromDate || !toDate) return;
@@ -134,6 +142,12 @@ export function DashboardPage({ onNavigate }: DashboardPageProps) {
       suppliers,
     });
     if (!lifetimeKPIs) return base;
+    const netPurchases = roundMoney(
+      Math.max(0, lifetimeKPIs.totalPurchases - lifetimeKPIs.totalPurchaseReturns)
+    );
+    const monthlyNetPurchases = roundMoney(
+      Math.max(0, base.monthlyPurchases - lifetimeKPIs.monthlyPurchaseReturns)
+    );
     return {
       ...base,
       overallRevenue: lifetimeKPIs.overallRevenue,
@@ -141,6 +155,20 @@ export function DashboardPage({ onNavigate }: DashboardPageProps) {
       overallGrossProfit: lifetimeKPIs.overallGrossProfit,
       totalExpenses: lifetimeKPIs.totalExpenses,
       totalPurchases: lifetimeKPIs.totalPurchases,
+      monthlyDamagedExpiredMissingCost: lifetimeKPIs.monthlyDamagedExpiredMissingCost,
+      totalDamagedExpiredMissingCost: lifetimeKPIs.totalDamagedExpiredMissingCost,
+      monthlyNetProfit: roundMoney(
+        base.monthlyGrossProfit -
+          base.monthlyExpenses -
+          lifetimeKPIs.monthlyDamagedExpiredMissingCost
+      ),
+      totalPurchaseReturns: lifetimeKPIs.totalPurchaseReturns,
+      monthlyPurchaseReturns: lifetimeKPIs.monthlyPurchaseReturns,
+      netPurchases,
+      monthlyNetPurchases,
+      totalCashRefundsFromSuppliers: lifetimeKPIs.totalCashRefundsFromSuppliers,
+      totalOwnerWithdrawalsCost: lifetimeKPIs.totalOwnerWithdrawalsCost,
+      monthlyOwnerWithdrawalsCost: lifetimeKPIs.monthlyOwnerWithdrawalsCost,
       overallNetProfit: lifetimeKPIs.overallNetProfit,
     };
   }, [
@@ -160,8 +188,17 @@ export function DashboardPage({ onNavigate }: DashboardPageProps) {
   ]);
 
   const timeSeries = useMemo(
-    () => buildSalesAndPnLSeries(sales, expenses, salesGranularity, fromDate, toDate),
-    [sales, expenses, salesGranularity, fromDate, toDate]
+    () =>
+      buildSalesAndPnLSeries(
+        sales,
+        expenses,
+        salesGranularity,
+        fromDate,
+        toDate,
+        stockAdjustments,
+        products
+      ),
+    [sales, expenses, salesGranularity, fromDate, toDate, stockAdjustments, products]
   );
 
   const productPerf = useMemo(
@@ -170,8 +207,16 @@ export function DashboardPage({ onNavigate }: DashboardPageProps) {
   );
 
   const monthlyComp = useMemo(
-    () => computeMonthlyComparison(sales, purchases, expenses),
-    [sales, purchases, expenses]
+    () =>
+      computeMonthlyComparison(
+        sales,
+        purchases,
+        expenses,
+        undefined,
+        stockAdjustments,
+        products
+      ),
+    [sales, purchases, expenses, stockAdjustments, products]
   );
 
   const growthChartData = useMemo(

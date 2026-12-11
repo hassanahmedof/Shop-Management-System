@@ -23,8 +23,10 @@ import type {
   SaleItem,
   StockAdjustment,
   StockMovement,
+  SupplierCredit,
 } from '../types/shop';
-import { addDaysToIso, getKarachiDateIso, roundMoney } from '../utils/formatters';
+import { getStockAdjustmentWriteOffCost } from '../utils/analytics';
+import { addDaysToIso, getKarachiDateIso, getMonthKey, roundMoney } from '../utils/formatters';
 import { roundStockQty } from '../utils/packaging';
 import {
   fetchAllStockAdjustmentsForExport,
@@ -82,6 +84,14 @@ export interface ShopLifetimeKPIs {
   overallGrossProfit: number;
   totalExpenses: number;
   totalPurchases: number;
+  totalDamagedExpiredMissingCost: number;
+  monthlyDamagedExpiredMissingCost: number;
+  totalPurchaseReturns: number;
+  monthlyPurchaseReturns: number;
+  totalCashRefundsFromSuppliers: number;
+  ownerWithdrawalsCount: number;
+  totalOwnerWithdrawalsCost: number;
+  monthlyOwnerWithdrawalsCost: number;
   overallNetProfit: number;
   yearlySales: number;
   yearlyPurchases: number;
@@ -106,6 +116,7 @@ export interface FiscalPeriodServerTotals {
   cogs: number;
   grossProfit: number;
   expenses: number;
+  writeOffs?: number;
   netProfit: number;
   purchases: number;
   units: number;
@@ -303,8 +314,11 @@ export async function fetchShopLifetimeKPIs(
   shopId: string,
   yearStr?: string
 ): Promise<ShopLifetimeKPIs> {
-  const targetYear = yearStr || getKarachiDateIso().slice(0, 4);
+  const todayIso = getKarachiDateIso();
+  const targetYear = yearStr || todayIso.slice(0, 4);
+  const currentMonth = getMonthKey(todayIso);
   const { fromDate: yStart, toDate: yEnd } = getYearDateBounds(targetYear);
+  const { fromDate: mStart, toDate: mEnd } = getMonthDateBounds(currentMonth);
 
   const [
     salesLife,
@@ -314,6 +328,11 @@ export async function fetchShopLifetimeKPIs(
     salesYear,
     purchasesYear,
     expensesYear,
+    allAdjustments,
+    returnsLife,
+    returnsMonth,
+    withdrawalsLife,
+    withdrawalsMonth,
   ] = await Promise.all([
     fetchAggregateTotalMinusCancelled(shopId, 'sales', [where('ownerUid', '==', shopId)], {
       totalAmount: { type: 'sum', field: 'totalAmount', kind: 'money' },
@@ -365,14 +384,60 @@ export async function fetchShopLifetimeKPIs(
         amount: { type: 'sum', field: 'amount', kind: 'money' },
       }
     ),
+    fetchAllStockAdjustmentsForExport(shopId),
+    fetchSingleAggregate(shopId, 'purchaseReturns', [where('ownerUid', '==', shopId)], {
+      totalReturnAmount: { type: 'sum', field: 'totalReturnAmount', kind: 'money' },
+      cashRefundAmount: { type: 'sum', field: 'cashRefundAmount', kind: 'money' },
+    }),
+    fetchSingleAggregate(
+      shopId,
+      'purchaseReturns',
+      [
+        where('ownerUid', '==', shopId),
+        where('returnDate', '>=', mStart),
+        where('returnDate', '<=', mEnd),
+      ],
+      {
+        totalReturnAmount: { type: 'sum', field: 'totalReturnAmount', kind: 'money' },
+      }
+    ),
+    fetchSingleAggregate(shopId, 'ownerWithdrawals', [where('ownerUid', '==', shopId)], {
+      totalCount: { type: 'count' },
+      totalCost: { type: 'sum', field: 'totalCost', kind: 'money' },
+    }),
+    fetchSingleAggregate(
+      shopId,
+      'ownerWithdrawals',
+      [
+        where('ownerUid', '==', shopId),
+        where('withdrawalDate', '>=', mStart),
+        where('withdrawalDate', '<=', mEnd),
+      ],
+      {
+        totalCost: { type: 'sum', field: 'totalCost', kind: 'money' },
+      }
+    ),
   ]);
+
+  let totalDamagedExpiredMissingCost = 0;
+  let monthlyDamagedExpiredMissingCost = 0;
+  for (const adj of allAdjustments) {
+    const cost = getStockAdjustmentWriteOffCost(adj);
+    if (cost <= 0) continue;
+    totalDamagedExpiredMissingCost = roundMoney(totalDamagedExpiredMissingCost + cost);
+    if (getMonthKey(adj.adjustmentDate) === currentMonth) {
+      monthlyDamagedExpiredMissingCost = roundMoney(monthlyDamagedExpiredMissingCost + cost);
+    }
+  }
 
   const overallRevenue = roundMoney(salesLife.totalAmount);
   const overallCogs = roundMoney(saleItemsLife.lineCost);
   const overallGrossProfit = roundMoney(overallRevenue - overallCogs);
   const totalExpenses = roundMoney(expensesLife.amount);
   const totalPurchases = roundMoney(purchasesLife.totalAmount);
-  const overallNetProfit = roundMoney(overallGrossProfit - totalExpenses);
+  const overallNetProfit = roundMoney(
+    overallGrossProfit - totalExpenses - totalDamagedExpiredMissingCost
+  );
 
   return {
     overallRevenue,
@@ -380,6 +445,14 @@ export async function fetchShopLifetimeKPIs(
     overallGrossProfit,
     totalExpenses,
     totalPurchases,
+    totalDamagedExpiredMissingCost,
+    monthlyDamagedExpiredMissingCost,
+    totalPurchaseReturns: roundMoney(returnsLife.totalReturnAmount),
+    monthlyPurchaseReturns: roundMoney(returnsMonth.totalReturnAmount),
+    totalCashRefundsFromSuppliers: roundMoney(returnsLife.cashRefundAmount),
+    ownerWithdrawalsCount: withdrawalsLife.totalCount,
+    totalOwnerWithdrawalsCost: roundMoney(withdrawalsLife.totalCost),
+    monthlyOwnerWithdrawalsCost: roundMoney(withdrawalsMonth.totalCost),
     overallNetProfit,
     yearlySales: roundMoney(salesYear.totalAmount),
     yearlyPurchases: roundMoney(purchasesYear.totalAmount),
@@ -444,6 +517,18 @@ export async function fetchYearTotalsUnfiltered(
   years: string[]
 ): Promise<FiscalPeriodServerTotals[]> {
   const uniqueYears = Array.from(new Set(years.filter((y) => /^\d{4}$/.test(y)))).sort();
+  if (uniqueYears.length === 0) return [];
+
+  const allAdjustments = await fetchAllStockAdjustmentsForExport(shopId);
+  const writeOffsByYear = new Map<string, number>();
+  for (const adj of allAdjustments) {
+    const cost = getStockAdjustmentWriteOffCost(adj);
+    if (cost <= 0) continue;
+    const yr = (adj.adjustmentDate || '').slice(0, 4);
+    if (!yr) continue;
+    writeOffsByYear.set(yr, roundMoney((writeOffsByYear.get(yr) || 0) + cost));
+  }
+
   return Promise.all(
     uniqueYears.map(async (yr) => {
       const { fromDate, toDate } = getYearDateBounds(yr);
@@ -489,14 +574,16 @@ export async function fetchYearTotalsUnfiltered(
         ),
       ]);
 
+      const writeOffs = writeOffsByYear.get(yr) || 0;
       const grossProfit = roundMoney(salesAgg.totalAmount - salesAgg.totalCost);
-      const netProfit = roundMoney(grossProfit - expAgg.amount);
+      const netProfit = roundMoney(grossProfit - expAgg.amount - writeOffs);
       return {
         period: yr,
         sales: salesAgg.totalAmount,
         cogs: salesAgg.totalCost,
         grossProfit,
         expenses: expAgg.amount,
+        writeOffs,
         netProfit,
         purchases: purAgg.totalAmount,
         units: salesAgg.totalQuantity,
@@ -512,6 +599,18 @@ export async function fetchMonthTotalsUnfiltered(
   const uniqueMonths = Array.from(
     new Set(monthKeys.filter((mk) => /^\d{4}-\d{2}$/.test(mk)))
   ).sort();
+  if (uniqueMonths.length === 0) return [];
+
+  const allAdjustments = await fetchAllStockAdjustmentsForExport(shopId);
+  const writeOffsByMonth = new Map<string, number>();
+  for (const adj of allAdjustments) {
+    const cost = getStockAdjustmentWriteOffCost(adj);
+    if (cost <= 0) continue;
+    const mk = getMonthKey(adj.adjustmentDate);
+    if (!mk) continue;
+    writeOffsByMonth.set(mk, roundMoney((writeOffsByMonth.get(mk) || 0) + cost));
+  }
+
   return Promise.all(
     uniqueMonths.map(async (mk) => {
       const { fromDate, toDate } = getMonthDateBounds(mk);
@@ -557,14 +656,16 @@ export async function fetchMonthTotalsUnfiltered(
         ),
       ]);
 
+      const writeOffs = writeOffsByMonth.get(mk) || 0;
       const grossProfit = roundMoney(salesAgg.totalAmount - salesAgg.totalCost);
-      const netProfit = roundMoney(grossProfit - expAgg.amount);
+      const netProfit = roundMoney(grossProfit - expAgg.amount - writeOffs);
       return {
         period: mk,
         sales: salesAgg.totalAmount,
         cogs: salesAgg.totalCost,
         grossProfit,
         expenses: expAgg.amount,
+        writeOffs,
         netProfit,
         purchases: purAgg.totalAmount,
         units: salesAgg.totalQuantity,
@@ -806,6 +907,54 @@ export async function fetchDateRangeCollection<T extends { id: string }>(
         lastAccessedAt: Date.now(),
       });
       evictRangeCacheIfOversized(shopId);
+    }
+
+    return items;
+  } catch (err) {
+    if (isNetworkOrOfflineError(err)) throw err;
+    handleFirestoreError(err, OperationType.LIST, path);
+  }
+}
+
+export async function fetchSupplierCreditsInRangeByStatus(
+  shopId: string,
+  status: SupplierCredit['status'],
+  fromDate: string,
+  toDate: string
+): Promise<SupplierCredit[]> {
+  if (!shopId || !fromDate || !toDate) return [];
+  const start = fromDate <= toDate ? fromDate : toDate;
+  const end = fromDate <= toDate ? toDate : fromDate;
+  const path = `shops/${shopId}/supplierCredits`;
+  try {
+    const colRef = collection(db, 'shops', shopId, 'supplierCredits');
+    const items: SupplierCredit[] = [];
+    let cursor: QueryDocumentSnapshot | null = null;
+
+    while (true) {
+      const constraints: QueryConstraint[] = [
+        where('ownerUid', '==', shopId),
+        where('status', '==', status),
+        where('creditDate', '>=', start),
+        where('creditDate', '<=', end),
+        orderBy('creditDate', 'desc'),
+      ];
+      if (cursor) {
+        constraints.push(startAfter(cursor));
+      }
+      constraints.push(limit(RANGE_QUERY_PAGE_SIZE));
+
+      const snap = await getDocs(query(colRef, ...constraints));
+      for (const d of snap.docs) {
+        items.push({
+          id: d.id,
+          ...(d.data() as Omit<SupplierCredit, 'id'>),
+        });
+      }
+      if (snap.docs.length < RANGE_QUERY_PAGE_SIZE) {
+        break;
+      }
+      cursor = snap.docs[snap.docs.length - 1];
     }
 
     return items;

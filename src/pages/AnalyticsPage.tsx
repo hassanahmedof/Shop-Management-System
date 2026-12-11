@@ -26,6 +26,7 @@ import {
   computeMonthlyComparison,
   computeProductPerformance,
   computeYearlyComparison,
+  getStockAdjustmentWriteOffCost,
   type PeriodComparison,
 } from '../utils/analytics';
 import {
@@ -60,9 +61,12 @@ export function AnalyticsPage() {
     saleItems,
     purchases,
     expenses,
+    stockAdjustments = [],
+    stockAdjustmentsHasMore,
     settings,
     hotWindowCutoffIso,
     ensureDateRangeLoaded,
+    ensureAllStockAdjustmentsLoaded,
     rangeLoading,
   } = useShopData();
   const todayIso = getKarachiDateIso();
@@ -215,6 +219,25 @@ export function AnalyticsPage() {
     });
   }, [purchases, supplierId, paymentMethod]);
 
+  const matchingProductIds = useMemo(() => {
+    if (!productId && !categoryId && !brandId && !supplierId) return null;
+    const set = new Set<string>();
+    for (const p of products) {
+      if (productId && p.id !== productId) continue;
+      if (categoryId && p.categoryId !== categoryId) continue;
+      if (brandId && p.brandId !== brandId) continue;
+      if (supplierId && p.supplierId !== supplierId) continue;
+      set.add(p.id);
+    }
+    return set;
+  }, [products, productId, categoryId, brandId, supplierId]);
+
+  const filteredStockAdjustments = useMemo(() => {
+    if (staffId || paymentMethod) return [];
+    if (!matchingProductIds) return stockAdjustments;
+    return stockAdjustments.filter((a) => matchingProductIds.has(a.productId));
+  }, [stockAdjustments, staffId, paymentMethod, matchingProductIds]);
+
   const perf = useMemo(
     () =>
       computeProductPerformance(products, filteredSaleItems, {
@@ -283,6 +306,12 @@ export function AnalyticsPage() {
   }, [tab, fromDate, toDate, supplierId, hotWindowCutoffIso, ensureDateRangeLoaded]);
 
   useEffect(() => {
+    if (stockAdjustmentsHasMore) {
+      void ensureAllStockAdjustmentsLoaded();
+    }
+  }, [stockAdjustmentsHasMore, ensureAllStockAdjustmentsLoaded]);
+
+  useEffect(() => {
     if (tab !== 'comparison') return;
     if (selectedMonth) {
       const prevMonth = getPreviousMonthKey(selectedMonth);
@@ -297,7 +326,8 @@ export function AnalyticsPage() {
     }
   }, [tab, selectedMonth, hotWindowCutoffIso, ensureDateRangeLoaded]);
 
-  const isComparisonUnfiltered = !staffId && !paymentMethod && !supplierId;
+  const isComparisonUnfiltered =
+    !staffId && !paymentMethod && !supplierId && !productId && !categoryId && !brandId;
 
   useEffect(() => {
     if (tab !== 'comparison' || !selectedYear || !activeShopId) {
@@ -390,16 +420,33 @@ export function AnalyticsPage() {
     sales.length,
     purchases.length,
     expenses.length,
+    stockAdjustments.length,
   ]);
 
   const monthlyComp = useMemo(
-    () => computeMonthlyComparison(filteredSales, filteredPurchases, filteredExpenses, selectedMonth),
-    [filteredSales, filteredPurchases, filteredExpenses, selectedMonth]
+    () =>
+      computeMonthlyComparison(
+        filteredSales,
+        filteredPurchases,
+        filteredExpenses,
+        selectedMonth,
+        filteredStockAdjustments,
+        products
+      ),
+    [filteredSales, filteredPurchases, filteredExpenses, selectedMonth, filteredStockAdjustments, products]
   );
 
   const localYearlyComp = useMemo(
-    () => computeYearlyComparison(filteredSales, filteredPurchases, filteredExpenses, selectedYear),
-    [filteredSales, filteredPurchases, filteredExpenses, selectedYear]
+    () =>
+      computeYearlyComparison(
+        filteredSales,
+        filteredPurchases,
+        filteredExpenses,
+        selectedYear,
+        filteredStockAdjustments,
+        products
+      ),
+    [filteredSales, filteredPurchases, filteredExpenses, selectedYear, filteredStockAdjustments, products]
   );
 
   const yearlyComp = isComparisonUnfiltered && serverYearlyComp ? serverYearlyComp : localYearlyComp;
@@ -414,21 +461,47 @@ export function AnalyticsPage() {
     const periodExp = filteredExpenses.filter(
       (e) => e.expenseDate >= fromDate && e.expenseDate <= toDate
     );
+    const productById = new Map(products.map((p) => [p.id, p]));
+    const periodWriteOffs = filteredStockAdjustments.filter(
+      (a) => a.adjustmentDate >= fromDate && a.adjustmentDate <= toDate
+    );
 
     const revenue = activeSales.reduce((acc, s) => roundMoney(acc + s.totalAmount), 0);
     const cogs = activeItems.reduce((acc, i) => roundMoney(acc + i.lineCost), 0);
     const grossProfit = roundMoney(revenue - cogs);
     const totalExpenses = periodExp.reduce((acc, e) => roundMoney(acc + e.amount), 0);
-    const netProfit = roundMoney(grossProfit - totalExpenses);
+    const writeOffLoss = periodWriteOffs.reduce(
+      (acc, a) => roundMoney(acc + getStockAdjustmentWriteOffCost(a, productById)),
+      0
+    );
+    const netProfit = roundMoney(grossProfit - totalExpenses - writeOffLoss);
     const grossMargin = revenue > 0 ? Math.round((grossProfit / revenue) * 10000) / 100 : 0;
     const netMargin = revenue > 0 ? Math.round((netProfit / revenue) * 10000) / 100 : 0;
 
-    return { revenue, cogs, grossProfit, totalExpenses, netProfit, grossMargin, netMargin };
-  }, [filteredSales, filteredSaleItems, filteredExpenses, fromDate, toDate]);
+    return {
+      revenue,
+      cogs,
+      grossProfit,
+      totalExpenses,
+      writeOffLoss,
+      netProfit,
+      grossMargin,
+      netMargin,
+    };
+  }, [filteredSales, filteredSaleItems, filteredExpenses, filteredStockAdjustments, products, fromDate, toDate]);
 
   const profitTrendSeries = useMemo(
-    () => buildProfitTrendSeries(filteredSales, filteredExpenses, profitGranularity, fromDate, toDate),
-    [filteredSales, filteredExpenses, profitGranularity, fromDate, toDate]
+    () =>
+      buildProfitTrendSeries(
+        filteredSales,
+        filteredExpenses,
+        profitGranularity,
+        fromDate,
+        toDate,
+        filteredStockAdjustments,
+        products
+      ),
+    [filteredSales, filteredExpenses, profitGranularity, fromDate, toDate, filteredStockAdjustments, products]
   );
 
   const profitTrendSummary = useMemo(() => {
@@ -1423,7 +1496,7 @@ export function AnalyticsPage() {
               Profit & Loss Statement ({formatDateDDMMYYYY(fromDate)} – {formatDateDDMMYYYY(toDate)})
             </h2>
             <p className="text-[11px] sm:text-xs text-[var(--cm-text-muted)]">
-              Calculated from historical purchase cost of goods sold minus operating expenses.
+              Calculated from historical purchase cost of goods sold minus operating expenses and stock write-offs.
             </p>
           </div>
 
@@ -1452,6 +1525,16 @@ export function AnalyticsPage() {
               <span className="font-medium text-[var(--cm-text-secondary)]">Total Business Expenses</span>
               <span className="font-mono-num text-[var(--cm-danger)] whitespace-nowrap">− {formatPKR(pnlBreakdown.totalExpenses)}</span>
             </div>
+            {pnlBreakdown.writeOffLoss > 0 && (
+              <div className="p-3 sm:p-3.5 flex items-center justify-between gap-2 text-xs sm:text-sm">
+                <span className="font-medium text-[var(--cm-text-secondary)]">
+                  Damaged / Expired / Missing Stock Loss (FIFO)
+                </span>
+                <span className="font-mono-num text-[var(--cm-danger)] whitespace-nowrap">
+                  − {formatPKR(pnlBreakdown.writeOffLoss)}
+                </span>
+              </div>
+            )}
             <div className="p-3 sm:p-3.5 flex items-center justify-between gap-2 text-sm sm:text-base bg-[var(--cm-bg-subtle)]">
               <span className="font-bold text-[var(--cm-text-primary)]">
                 Net Profit ({pnlBreakdown.netMargin}% net)

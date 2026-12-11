@@ -15,7 +15,7 @@ import type {
   Supplier,
   SupplierCredit,
 } from '../types/shop';
-import { computeProductPerformance } from './analytics';
+import { computeProductPerformance, getStockAdjustmentWriteOffCost } from './analytics';
 import {
   formatDateDDMMYYYY,
   formatMonthLabel,
@@ -471,7 +471,6 @@ export function buildReportData(
       const cogs = activeItems.reduce((acc, i) => roundMoney(acc + i.lineCost), 0);
       const grossProfit = roundMoney(revenue - cogs);
       const totalExp = periodExpenses.reduce((acc, e) => roundMoney(acc + e.amount), 0);
-      const netProfit = roundMoney(grossProfit - totalExp);
 
       const grossPurchases = periodPurchases.reduce(
         (acc, p) => roundMoney(acc + p.totalAmount),
@@ -501,22 +500,11 @@ export function buildReportData(
       );
 
       const productById = new Map(products.map((p) => [p.id, p]));
-      const damagedExpiredMissingLoss = periodAdjustments.reduce((acc, a) => {
-        if (
-          a.adjustmentType !== 'damaged' &&
-          a.adjustmentType !== 'expired' &&
-          a.adjustmentType !== 'missing'
-        ) {
-          return acc;
-        }
-        const explicit = Number(a.totalCost);
-        if (Number.isFinite(explicit) && explicit >= 0) {
-          return roundMoney(acc + explicit);
-        }
-        const unitCost = productById.get(a.productId)?.purchasePrice ?? 0;
-        const qty = Number(a.baseQuantity ?? a.quantity) || 0;
-        return roundMoney(acc + qty * unitCost);
-      }, 0);
+      const damagedExpiredMissingLoss = periodAdjustments.reduce(
+        (acc, a) => roundMoney(acc + getStockAdjustmentWriteOffCost(a, productById)),
+        0
+      );
+      const netProfit = roundMoney(grossProfit - totalExp - damagedExpiredMissingLoss);
 
       const ownerPersonalUseCost = periodWithdrawals.reduce(
         (acc, w) => roundMoney(acc + (Number(w.totalCost) || 0)),
@@ -537,9 +525,10 @@ export function buildReportData(
         ['Less: Cost of Goods Sold (Historical Purchase Cost)', formatPKR(cogs)],
         ['Gross Profit', formatPKR(grossProfit)],
         ['Gross Profit Margin', revenue > 0 ? `${((grossProfit / revenue) * 100).toFixed(2)}%` : '0.00%'],
-        ['--- Operating Expenses Breakdown ---', ''],
+        ['--- Operating Expenses & Inventory Write-Offs ---', ''],
         ...Array.from(expByCat.entries()).map(([cat, amt]) => [`Expense: ${cat}`, formatPKR(amt)]),
         ['Total Business Expenses', formatPKR(totalExp)],
+        ['Less: Damaged / Expired / Missing Stock Loss (FIFO Cost)', formatPKR(damagedExpiredMissingLoss)],
         ['Net Profit / (Loss)', formatPKR(netProfit)],
         ['Net Profit Margin', revenue > 0 ? `${((netProfit / revenue) * 100).toFixed(2)}%` : '0.00%'],
         ['--- Purchases, Returns & Supplier Account (Non-P&L) ---', ''],
@@ -550,8 +539,7 @@ export function buildReportData(
         ['Supplier Credits Issued (Period)', formatPKR(creditsIssuedPeriod)],
         ['Supplier Credits Applied to Purchases', formatPKR(creditsAppliedPeriod)],
         ['Available Supplier Credits (Open Balance)', formatPKR(availableCreditsTotal)],
-        ['--- Inventory Shrinkage & Owner Drawings (Excluded from Sales & Expenses) ---', ''],
-        ['Damaged / Expired / Missing Stock Loss (FIFO Cost)', formatPKR(damagedExpiredMissingLoss)],
+        ['--- Owner Drawings & Inventory Valuation (Excluded from P&L Expenses) ---', ''],
         ['Owner Personal Use Withdrawals (Drawings @ FIFO Cost)', formatPKR(ownerPersonalUseCost)],
         ['Closing Inventory Value (Exact FIFO Cost)', formatPKR(closingFifoInventoryValue)],
       ];
@@ -565,6 +553,7 @@ export function buildReportData(
           { label: 'Revenue', value: formatPKR(revenue) },
           { label: 'COGS', value: formatPKR(cogs) },
           { label: 'Gross Profit', value: formatPKR(grossProfit) },
+          { label: 'Write-Off Loss', value: formatPKR(damagedExpiredMissingLoss) },
           { label: 'Net Profit', value: formatPKR(netProfit) },
           { label: 'Net Purchases', value: formatPKR(netPurchases) },
           { label: 'Owner Drawings (FIFO)', value: formatPKR(ownerPersonalUseCost) },
@@ -604,13 +593,14 @@ export function buildReportData(
     }
 
     case 'monthly_business': {
+      const productById = new Map(products.map((p) => [p.id, p]));
       const monthBuckets = new Map<
         string,
-        { sales: number; cogs: number; expenses: number; purchases: number; units: number }
+        { sales: number; cogs: number; expenses: number; writeOffs: number; purchases: number; units: number }
       >();
       const ensure = (mk: string) => {
         if (!monthBuckets.has(mk)) {
-          monthBuckets.set(mk, { sales: 0, cogs: 0, expenses: 0, purchases: 0, units: 0 });
+          monthBuckets.set(mk, { sales: 0, cogs: 0, expenses: 0, writeOffs: 0, purchases: 0, units: 0 });
         }
         return monthBuckets.get(mk)!;
       };
@@ -632,6 +622,13 @@ export function buildReportData(
         const b = ensure(getMonthKey(p.purchaseDate));
         b.purchases = roundMoney(b.purchases + p.totalAmount);
       }
+      for (const a of stockAdjustments) {
+        if (!inRange(a.adjustmentDate)) continue;
+        const cost = getStockAdjustmentWriteOffCost(a, productById);
+        if (cost <= 0) continue;
+        const b = ensure(getMonthKey(a.adjustmentDate));
+        b.writeOffs = roundMoney(b.writeOffs + cost);
+      }
 
       const sortedKeys = Array.from(monthBuckets.keys()).sort();
       return {
@@ -641,7 +638,7 @@ export function buildReportData(
         rows: sortedKeys.map((mk) => {
           const b = monthBuckets.get(mk)!;
           const gp = roundMoney(b.sales - b.cogs);
-          const np = roundMoney(gp - b.expenses);
+          const np = roundMoney(gp - b.expenses - b.writeOffs);
           return [
             formatMonthLabel(mk),
             b.units,
@@ -658,13 +655,14 @@ export function buildReportData(
     }
 
     case 'yearly_business': {
+      const productById = new Map(products.map((p) => [p.id, p]));
       const yearBuckets = new Map<
         string,
-        { sales: number; cogs: number; expenses: number; purchases: number; units: number }
+        { sales: number; cogs: number; expenses: number; writeOffs: number; purchases: number; units: number }
       >();
       const ensure = (yr: string) => {
         if (!yearBuckets.has(yr)) {
-          yearBuckets.set(yr, { sales: 0, cogs: 0, expenses: 0, purchases: 0, units: 0 });
+          yearBuckets.set(yr, { sales: 0, cogs: 0, expenses: 0, writeOffs: 0, purchases: 0, units: 0 });
         }
         return yearBuckets.get(yr)!;
       };
@@ -685,6 +683,12 @@ export function buildReportData(
         const b = ensure(p.purchaseDate.slice(0, 4));
         b.purchases = roundMoney(b.purchases + p.totalAmount);
       }
+      for (const a of stockAdjustments) {
+        const cost = getStockAdjustmentWriteOffCost(a, productById);
+        if (cost <= 0) continue;
+        const b = ensure(a.adjustmentDate.slice(0, 4));
+        b.writeOffs = roundMoney(b.writeOffs + cost);
+      }
 
       const sortedYears = Array.from(yearBuckets.keys()).sort();
       return {
@@ -694,7 +698,7 @@ export function buildReportData(
         rows: sortedYears.map((yr) => {
           const b = yearBuckets.get(yr)!;
           const gp = roundMoney(b.sales - b.cogs);
-          const np = roundMoney(gp - b.expenses);
+          const np = roundMoney(gp - b.expenses - b.writeOffs);
           return [yr, b.units, b.sales, b.cogs, gp, b.expenses, np, b.purchases];
         }),
         summaryLines: [{ label: 'Years Included', value: String(sortedYears.length) }],

@@ -1525,6 +1525,7 @@ export function GoogleSheetsSyncProvider({
               purchases: mergedPurchases,
               expenses: mergedExpenses,
               stockMovements: mergedMovements,
+              stockAdjustments: mergedAdjustments,
               targetDates: summaryTargetDates,
               todayIso,
             });
@@ -1562,7 +1563,12 @@ export function GoogleSheetsSyncProvider({
               if (directSet.has(mk)) return true;
               const tot = totalsMap.get(mk);
               return Boolean(
-                tot && (tot.sales > 0 || tot.purchases > 0 || tot.expenses > 0 || tot.units > 0)
+                tot &&
+                  (tot.sales > 0 ||
+                    tot.purchases > 0 ||
+                    tot.expenses > 0 ||
+                    (tot.writeOffs ?? 0) > 0 ||
+                    tot.units > 0)
               );
             });
 

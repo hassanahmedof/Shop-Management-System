@@ -70,12 +70,14 @@ export function ReportsPage() {
     supplierCredits = [],
     ownerWithdrawals = [],
     stockAdjustments = [],
+    stockAdjustmentsHasMore,
     inventoryBatches = [],
     expenses,
     stockMovements,
     settings,
     hotWindowCutoffIso,
     ensureDateRangeLoaded,
+    ensureAllStockAdjustmentsLoaded,
     rangeLoading,
   } = useShopData();
   const todayIso = getKarachiDateIso();
@@ -335,14 +337,32 @@ export function ReportsPage() {
   }, [ownerWithdrawals, hasProductDimensionFilter, matchingProductIds]);
 
   const filteredStockAdjustments = useMemo(() => {
+    if (filterStaffId || filterPaymentMethod) return [];
     if (!hasProductDimensionFilter) return stockAdjustments;
     return stockAdjustments.filter((a) => matchingProductIds.has(a.productId));
-  }, [stockAdjustments, hasProductDimensionFilter, matchingProductIds]);
+  }, [
+    stockAdjustments,
+    filterStaffId,
+    filterPaymentMethod,
+    hasProductDimensionFilter,
+    matchingProductIds,
+  ]);
 
   const filteredInventoryBatches = useMemo(() => {
     if (!hasProductDimensionFilter) return inventoryBatches;
     return inventoryBatches.filter((b) => matchingProductIds.has(b.productId));
   }, [inventoryBatches, hasProductDimensionFilter, matchingProductIds]);
+
+  useEffect(() => {
+    if (
+      stockAdjustmentsHasMore &&
+      (reportType === 'profit_loss' ||
+        reportType === 'monthly_business' ||
+        reportType === 'yearly_business')
+    ) {
+      void ensureAllStockAdjustmentsLoaded();
+    }
+  }, [reportType, stockAdjustmentsHasMore, ensureAllStockAdjustmentsLoaded]);
 
   useEffect(() => {
     if (!activeShopId) return;
@@ -387,13 +407,14 @@ export function ReportsPage() {
               b.sales === 0 &&
               b.cogs === 0 &&
               b.expenses === 0 &&
+              (b.writeOffs ?? 0) === 0 &&
               b.purchases === 0 &&
               b.units === 0
             ) {
               continue;
             }
             const gp = roundMoney(b.sales - b.cogs);
-            const np = roundMoney(gp - b.expenses);
+            const np = roundMoney(b.netProfit);
             rows.push([yr, b.units, b.sales, b.cogs, gp, b.expenses, np, b.purchases]);
           }
           setServerFiscalReport({
@@ -444,13 +465,14 @@ export function ReportsPage() {
                 b.sales === 0 &&
                 b.cogs === 0 &&
                 b.expenses === 0 &&
+                (b.writeOffs ?? 0) === 0 &&
                 b.purchases === 0 &&
                 b.units === 0
               ) {
                 continue;
               }
               const gp = roundMoney(b.sales - b.cogs);
-              const np = roundMoney(gp - b.expenses);
+              const np = roundMoney(b.netProfit);
               rows.push([
                 formatMonthLabel(mk),
                 b.units,
@@ -530,7 +552,15 @@ export function ReportsPage() {
     } else if (reportType === 'stock_movements') {
       cols = ['stockMovements'];
     } else if (reportType === 'profit_loss') {
-      cols = ['sales', 'saleItems', 'expenses', 'purchases', 'purchaseReturns', 'ownerWithdrawals'];
+      cols = [
+        'sales',
+        'saleItems',
+        'expenses',
+        'purchases',
+        'purchaseReturns',
+        'ownerWithdrawals',
+        'supplierCredits',
+      ];
     } else if (reportType === 'product_performance') {
       cols = ['sales', 'saleItems', 'expenses'];
     } else if (reportType === 'monthly_business') {
@@ -554,6 +584,7 @@ export function ReportsPage() {
     sales.length,
     purchases.length,
     expenses.length,
+    stockAdjustments.length,
   ]);
 
   const localReport = useMemo(

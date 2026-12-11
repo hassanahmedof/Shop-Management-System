@@ -1,5 +1,6 @@
 import {
   doc,
+  getDoc,
   getDocs,
   query,
   runTransaction,
@@ -42,6 +43,87 @@ export interface CreateOwnerWithdrawalResult {
   totalCost: number;
 }
 
+const MAX_WITHDRAWAL_CONCURRENCY_RETRIES = 4;
+
+class ConcurrentWithdrawalRetryError extends Error {
+  constructor() {
+    super('Concurrent inventory change detected during owner withdrawal.');
+    this.name = 'ConcurrentWithdrawalRetryError';
+  }
+}
+
+function serializeUpdatedAtToken(value: unknown): string {
+  if (value == null) return '';
+  if (typeof value === 'string' || typeof value === 'number') return String(value);
+  if (typeof value === 'object') {
+    const obj = value as { toMillis?: () => number; seconds?: number; nanoseconds?: number };
+    if (typeof obj.toMillis === 'function') {
+      return `ms:${obj.toMillis()}`;
+    }
+    if (typeof obj.seconds === 'number') {
+      return `ts:${obj.seconds}:${Number(obj.nanoseconds) || 0}`;
+    }
+  }
+  return '';
+}
+
+interface DiscoveredWithdrawalState {
+  activeBatchIds: string[];
+  expectedStock: number | null;
+  expectedUpdatedAtToken: string;
+  expectedBatchTotal: number;
+}
+
+async function discoverWithdrawalBatchSnapshot(
+  uid: string,
+  productId: string
+): Promise<DiscoveredWithdrawalState> {
+  let prodSnap;
+  try {
+    prodSnap = await getDoc(shopDoc(uid, 'products', productId));
+  } catch (err) {
+    handleFirestoreError(err, OperationType.GET, `shops/${uid}/products/${productId}`);
+  }
+
+  let batchSnap;
+  try {
+    batchSnap = await getDocs(
+      query(
+        shopCol(uid, 'inventoryBatches'),
+        where('ownerUid', '==', uid),
+        where('productId', '==', productId),
+        where('status', '==', 'active')
+      )
+    );
+  } catch (err) {
+    handleFirestoreError(err, OperationType.LIST, `shops/${uid}/inventoryBatches`);
+  }
+
+  const expectedStock = prodSnap.exists()
+    ? roundStockQty(Number((prodSnap.data() as Omit<Product, 'id'>).currentStock) || 0)
+    : null;
+  const expectedUpdatedAtToken = prodSnap.exists()
+    ? serializeUpdatedAtToken((prodSnap.data() as Omit<Product, 'id'>).updatedAt)
+    : '';
+
+  const activeBatchIds: string[] = [];
+  let expectedBatchTotal = 0;
+  for (const d of batchSnap.docs) {
+    const rem = roundStockQty(Number((d.data() as InventoryBatch).remainingBaseQty) || 0);
+    if (rem > 0) {
+      activeBatchIds.push(d.id);
+      expectedBatchTotal = roundStockQty(expectedBatchTotal + rem);
+    }
+  }
+
+  return {
+    activeBatchIds,
+    expectedStock,
+    expectedUpdatedAtToken,
+    expectedBatchTotal,
+  };
+}
+
 export async function createOwnerWithdrawal(
   uid: string,
   input: CreateOwnerWithdrawalInput
@@ -60,145 +142,179 @@ export async function createOwnerWithdrawal(
   const withdrawalRef = doc(shopCol(uid, 'ownerWithdrawals'));
   const withdrawalNumber = generateTxnNumber('OW');
 
-  let activeBatchIds: string[] = [];
-  try {
-    const snap = await getDocs(
-      query(
-        shopCol(uid, 'inventoryBatches'),
-        where('ownerUid', '==', uid),
-        where('productId', '==', input.productId),
-        where('status', '==', 'active')
-      )
-    );
-    activeBatchIds = snap.docs
-      .filter((d) => Number((d.data() as InventoryBatch).remainingBaseQty) > 0)
-      .map((d) => d.id);
-  } catch (err) {
-    handleFirestoreError(err, OperationType.LIST, `shops/${uid}/inventoryBatches`);
-  }
-
   let computedUnitCost = 0;
   let computedTotalCost = 0;
   let productNameForLog = '';
 
   try {
-    let missingActiveProductIds: string[] = [];
-    await runTxWithLegacyProductActiveHeal(
-      uid,
-      () => missingActiveProductIds,
-      () =>
-        runTransaction(db, async (tx) => {
-          missingActiveProductIds = [];
-          const pRef = shopDoc(uid, 'products', input.productId);
-          const [pSnap, batchSnaps] = await Promise.all([
-            tx.get(pRef),
-            Promise.all(activeBatchIds.map((bId) => tx.get(shopDoc(uid, 'inventoryBatches', bId)))),
-          ]);
-          if (!pSnap.exists()) throw new Error('Product not found.');
-          const rawProd = pSnap.data() as Omit<Product, 'id'>;
-          if (rawProd.isActive === undefined) {
-            missingActiveProductIds.push(input.productId);
-          }
-          const product = { id: pSnap.id, ...rawProd };
-          productNameForLog = product.name;
+    let completed = false;
+    for (let attempt = 0; attempt < MAX_WITHDRAWAL_CONCURRENCY_RETRIES; attempt += 1) {
+      // Firestore Client SDK transactions only support tx.get(docRef) and cannot execute
+      // queries inside runTransaction. Because every stock/batch writer atomically reads and
+      // updates shops/{uid}/products/{productId} (currentStock & updatedAt), we re-verify
+      // the locked product snapshot and discovered batch totals inside tx before any write.
+      const discovered = await discoverWithdrawalBatchSnapshot(uid, input.productId);
+      let missingActiveProductIds: string[] = [];
 
-          const batchDocs: InventoryBatch[] = [];
-          for (const bSnap of batchSnaps) {
-            if (bSnap.exists()) {
-              batchDocs.push({ id: bSnap.id, ...(bSnap.data() as Omit<InventoryBatch, 'id'>) });
-            }
-          }
+      try {
+        await runTxWithLegacyProductActiveHeal(
+          uid,
+          () => missingActiveProductIds,
+          () =>
+            runTransaction(db, async (tx) => {
+              missingActiveProductIds = [];
+              const pRef = shopDoc(uid, 'products', input.productId);
+              const [pSnap, batchSnaps] = await Promise.all([
+                tx.get(pRef),
+                Promise.all(
+                  discovered.activeBatchIds.map((bId) =>
+                    tx.get(shopDoc(uid, 'inventoryBatches', bId))
+                  )
+                ),
+              ]);
+              if (!pSnap.exists()) throw new Error('Product not found.');
+              const rawProd = pSnap.data() as Omit<Product, 'id'>;
+              if (rawProd.isActive === undefined) {
+                missingActiveProductIds.push(input.productId);
+              }
+              const product = { id: pSnap.id, ...rawProd };
+              productNameForLog = product.name;
 
-          const baseUnit = getEffectiveBaseUnit(product);
-          const unitLabel = clip(input.unitName || baseUnit, 40) || baseUnit;
-          const previousStock = roundStockQty(product.currentStock);
-          const newStock = roundStockQty(previousStock - baseQuantity);
+              const batchDocs: InventoryBatch[] = [];
+              let txBatchAvail = 0;
+              for (const bSnap of batchSnaps) {
+                if (bSnap.exists()) {
+                  const batchDoc = {
+                    id: bSnap.id,
+                    ...(bSnap.data() as Omit<InventoryBatch, 'id'>),
+                  };
+                  batchDocs.push(batchDoc);
+                  if (batchDoc.status === 'active') {
+                    txBatchAvail = roundStockQty(
+                      txBatchAvail + Math.max(0, Number(batchDoc.remainingBaseQty) || 0)
+                    );
+                  }
+                }
+              }
 
-          if (newStock < 0) {
-            throw new Error(
-              `Cannot withdraw ${unitQty} ${unitLabel} (${baseQuantity} ${baseUnit}) of "${product.name}" (current stock: ${previousStock} ${baseUnit}).`
-            );
-          }
+              const previousStock = roundStockQty(product.currentStock);
+              const txUpdatedAtToken = serializeUpdatedAtToken(rawProd.updatedAt);
 
-          const fifo = allocateFifoFromBatches(batchDocs, baseQuantity, product.purchasePrice);
-          computedUnitCost = roundMoney(fifo.weightedBaseUnitCost);
-          computedTotalCost = roundMoney(fifo.totalCost);
+              if (
+                discovered.expectedStock === null ||
+                previousStock !== discovered.expectedStock ||
+                txUpdatedAtToken !== discovered.expectedUpdatedAtToken ||
+                txBatchAvail !== discovered.expectedBatchTotal
+              ) {
+                throw new ConcurrentWithdrawalRetryError();
+              }
 
-          tx.update(pRef, {
-            currentStock: newStock,
-            updatedAt: serverTimestamp(),
-          });
+              const baseUnit = getEffectiveBaseUnit(product);
+              const unitLabel = clip(input.unitName || baseUnit, 40) || baseUnit;
+              const newStock = roundStockQty(previousStock - baseQuantity);
 
-          for (const mut of fifo.updatedBatches) {
-            tx.update(shopDoc(uid, 'inventoryBatches', mut.batchId), {
-              remainingBaseQty: mut.nextRemainingBaseQty,
-              status: mut.nextStatus,
-              updatedAt: serverTimestamp(),
-            });
-          }
+              if (newStock < 0) {
+                throw new Error(
+                  `Cannot withdraw ${unitQty} ${unitLabel} (${baseQuantity} ${baseUnit}) of "${product.name}" (current stock: ${previousStock} ${baseUnit}).`
+                );
+              }
 
-          tx.set(withdrawalRef, {
-            ownerUid: uid,
-            withdrawalNumber,
-            withdrawalDate: input.withdrawalDate,
-            productId: product.id,
-            productName: clip(product.name, 180),
-            quantity: unitQty,
-            unitName: unitLabel,
-            unitQuantity: unitQty,
-            conversionFactor: conv,
-            baseQuantity,
-            unitCost: computedUnitCost,
-            totalCost: computedTotalCost,
-            batchAllocations: fifo.allocations,
-            withdrawnBy: clip(input.withdrawnBy || 'Owner', 120),
-            reason: cleanReason,
-            notes: clip(input.notes, 500),
-            previousStock,
-            newStock,
-            createdAt: serverTimestamp(),
-          });
+              const fifo = allocateFifoFromBatches(batchDocs, baseQuantity, product.purchasePrice);
+              computedUnitCost = roundMoney(fifo.weightedBaseUnitCost);
+              computedTotalCost = roundMoney(fifo.totalCost);
 
-          tx.set(doc(shopCol(uid, 'stockMovements')), {
-            ownerUid: uid,
-            productId: product.id,
-            productName: clip(product.name, 180),
-            movementDate: input.withdrawalDate,
-            movementType: 'owner_withdrawal',
-            quantityChange: -baseQuantity,
-            previousStock,
-            newStock,
-            unitName: unitLabel,
-            unitQuantity: unitQty,
-            conversionFactor: conv,
-            baseQuantity,
-            unitCost: computedUnitCost,
-            totalCost: computedTotalCost,
-            referenceId: withdrawalRef.id,
-            notes: clip(
-              `Owner Personal Use ${withdrawalNumber} (${unitQty} ${unitLabel}): ${cleanReason}`,
-              500
-            ),
-            createdAt: serverTimestamp(),
-          });
+              tx.update(pRef, {
+                currentStock: newStock,
+                updatedAt: serverTimestamp(),
+              });
 
-          tx.set(doc(shopCol(uid, 'auditLogs')), {
-            ownerUid: uid,
-            action: 'owner_withdrawal',
-            entityType: 'ownerWithdrawal',
-            entityId: withdrawalRef.id,
-            summary: clip(
-              `Owner withdrawal ${withdrawalNumber}: ${product.name} -${unitQty} ${unitLabel} (FIFO cost PKR ${computedTotalCost})`,
-              400
-            ),
-            createdAt: serverTimestamp(),
-          });
-        })
-    );
+              for (const mut of fifo.updatedBatches) {
+                tx.update(shopDoc(uid, 'inventoryBatches', mut.batchId), {
+                  remainingBaseQty: mut.nextRemainingBaseQty,
+                  status: mut.nextStatus,
+                  updatedAt: serverTimestamp(),
+                });
+              }
+
+              tx.set(withdrawalRef, {
+                ownerUid: uid,
+                withdrawalNumber,
+                withdrawalDate: input.withdrawalDate,
+                productId: product.id,
+                productName: clip(product.name, 180),
+                quantity: unitQty,
+                unitName: unitLabel,
+                unitQuantity: unitQty,
+                conversionFactor: conv,
+                baseQuantity,
+                unitCost: computedUnitCost,
+                totalCost: computedTotalCost,
+                batchAllocations: fifo.allocations,
+                withdrawnBy: clip(input.withdrawnBy || 'Owner', 120),
+                reason: cleanReason,
+                notes: clip(input.notes, 500),
+                previousStock,
+                newStock,
+                createdAt: serverTimestamp(),
+              });
+
+              tx.set(doc(shopCol(uid, 'stockMovements')), {
+                ownerUid: uid,
+                productId: product.id,
+                productName: clip(product.name, 180),
+                movementDate: input.withdrawalDate,
+                movementType: 'owner_withdrawal',
+                quantityChange: -baseQuantity,
+                previousStock,
+                newStock,
+                unitName: unitLabel,
+                unitQuantity: unitQty,
+                conversionFactor: conv,
+                baseQuantity,
+                unitCost: computedUnitCost,
+                totalCost: computedTotalCost,
+                referenceId: withdrawalRef.id,
+                notes: clip(
+                  `Owner Personal Use ${withdrawalNumber} (${unitQty} ${unitLabel}): ${cleanReason}`,
+                  500
+                ),
+                createdAt: serverTimestamp(),
+              });
+
+              tx.set(doc(shopCol(uid, 'auditLogs')), {
+                ownerUid: uid,
+                action: 'owner_withdrawal',
+                entityType: 'ownerWithdrawal',
+                entityId: withdrawalRef.id,
+                summary: clip(
+                  `Owner withdrawal ${withdrawalNumber}: ${product.name} -${unitQty} ${unitLabel} (FIFO cost PKR ${computedTotalCost})`,
+                  400
+                ),
+                createdAt: serverTimestamp(),
+              });
+            })
+        );
+        completed = true;
+        break;
+      } catch (innerErr) {
+        if (innerErr instanceof ConcurrentWithdrawalRetryError) {
+          continue;
+        }
+        throw innerErr;
+      }
+    }
+
+    if (!completed) {
+      throw new Error(
+        `Inventory for "${productNameForLog || 'this product'}" changed concurrently while recording the withdrawal. Please retry.`
+      );
+    }
   } catch (err) {
     if (
       err instanceof Error &&
-      /not found|cannot withdraw|must be|enter a reason|select a valid/i.test(err.message)
+      /not found|cannot withdraw|must be|enter a reason|select a valid|changed concurrently/i.test(
+        err.message
+      )
     ) {
       throw err;
     }

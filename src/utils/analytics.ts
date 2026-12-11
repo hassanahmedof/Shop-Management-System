@@ -55,11 +55,47 @@ export interface DashboardSummary {
   totalSupplierPayables: number;
   monthlyOwnerWithdrawalsCost: number;
   totalOwnerWithdrawalsCost: number;
+  monthlyDamagedExpiredMissingCost: number;
   totalDamagedExpiredMissingCost: number;
   overallRevenue: number;
   overallCogs: number;
   overallGrossProfit: number;
   overallNetProfit: number;
+}
+
+export function isWriteOffAdjustmentType(type: StockAdjustment['adjustmentType']): boolean {
+  return type === 'damaged' || type === 'expired' || type === 'missing';
+}
+
+export function getStockAdjustmentWriteOffCost(
+  adj: StockAdjustment,
+  productById?: Map<string, Product>
+): number {
+  if (!isWriteOffAdjustmentType(adj.adjustmentType)) return 0;
+
+  const explicit = Number(adj.totalCost);
+  if (Number.isFinite(explicit) && explicit >= 0) {
+    return roundMoney(explicit);
+  }
+
+  if (Array.isArray(adj.batchAllocations) && adj.batchAllocations.length > 0) {
+    let allocTotal = 0;
+    for (const alloc of adj.batchAllocations) {
+      const qty = Math.max(0, Number(alloc.consumedBaseQty) || 0);
+      const unit = Math.max(0, Number(alloc.unitCostInBase) || 0);
+      allocTotal = roundMoney(allocTotal + qty * unit);
+    }
+    if (allocTotal > 0) return allocTotal;
+  }
+
+  const baseQty = Math.max(0, Number(adj.baseQuantity ?? adj.quantity) || 0);
+  const historicalUnit = Number(adj.unitCost);
+  if (Number.isFinite(historicalUnit) && historicalUnit >= 0) {
+    return roundMoney(baseQty * historicalUnit);
+  }
+
+  const fallbackUnit = productById?.get(adj.productId)?.purchasePrice ?? 0;
+  return roundMoney(baseQty * fallbackUnit);
 }
 
 export interface DashboardSummaryOptions {
@@ -184,30 +220,27 @@ export function computeDashboardSummary(
   }
 
   const productById = new Map(products.map((p) => [p.id, p]));
+  let monthlyDamagedExpiredMissingCost = 0;
   let totalDamagedExpiredMissingCost = 0;
   for (const adj of stockAdjustments) {
-    if (
-      adj.adjustmentType === 'damaged' ||
-      adj.adjustmentType === 'expired' ||
-      adj.adjustmentType === 'missing'
-    ) {
-      const explicit = Number(adj.totalCost);
-      if (Number.isFinite(explicit) && explicit >= 0) {
-        totalDamagedExpiredMissingCost = roundMoney(totalDamagedExpiredMissingCost + explicit);
-      } else {
-        const fallbackUnit = productById.get(adj.productId)?.purchasePrice ?? 0;
-        const qty = Number(adj.baseQuantity ?? adj.quantity) || 0;
-        totalDamagedExpiredMissingCost = roundMoney(
-          totalDamagedExpiredMissingCost + qty * fallbackUnit
-        );
-      }
+    const writeOffCost = getStockAdjustmentWriteOffCost(adj, productById);
+    if (writeOffCost <= 0) continue;
+    totalDamagedExpiredMissingCost = roundMoney(totalDamagedExpiredMissingCost + writeOffCost);
+    if (getMonthKey(adj.adjustmentDate) === currentMonth) {
+      monthlyDamagedExpiredMissingCost = roundMoney(
+        monthlyDamagedExpiredMissingCost + writeOffCost
+      );
     }
   }
 
   const monthlyGrossProfit = roundMoney(monthlySales - monthlyCogs);
-  const monthlyNetProfit = roundMoney(monthlyGrossProfit - monthlyExpenses);
+  const monthlyNetProfit = roundMoney(
+    monthlyGrossProfit - monthlyExpenses - monthlyDamagedExpiredMissingCost
+  );
   const overallGrossProfit = roundMoney(overallRevenue - overallCogs);
-  const overallNetProfit = roundMoney(overallGrossProfit - totalExpenses);
+  const overallNetProfit = roundMoney(
+    overallGrossProfit - totalExpenses - totalDamagedExpiredMissingCost
+  );
 
   const valuation = computeInventoryValuationSummary(products, inventoryBatches);
   const totalStockQuantity = valuation.totalBaseUnits;
@@ -253,6 +286,7 @@ export function computeDashboardSummary(
     totalSupplierPayables,
     monthlyOwnerWithdrawalsCost,
     totalOwnerWithdrawalsCost,
+    monthlyDamagedExpiredMissingCost,
     totalDamagedExpiredMissingCost,
     overallRevenue,
     overallCogs,
@@ -287,7 +321,9 @@ export function buildSalesAndPnLSeries(
   expenses: Expense[],
   granularity: SalesGranularity,
   fromDate: string,
-  toDate: string
+  toDate: string,
+  stockAdjustments: StockAdjustment[] = [],
+  products?: Product[]
 ): SalesChartPoint[] {
   const activeSales = sales.filter(
     (s) => s.status !== 'cancelled' && (!fromDate || s.saleDate >= fromDate) && (!toDate || s.saleDate <= toDate)
@@ -295,6 +331,13 @@ export function buildSalesAndPnLSeries(
   const filteredExpenses = expenses.filter(
     (e) => (!fromDate || e.expenseDate >= fromDate) && (!toDate || e.expenseDate <= toDate)
   );
+  const filteredWriteOffs = stockAdjustments.filter(
+    (a) =>
+      isWriteOffAdjustmentType(a.adjustmentType) &&
+      (!fromDate || a.adjustmentDate >= fromDate) &&
+      (!toDate || a.adjustmentDate <= toDate)
+  );
+  const productById = products ? new Map(products.map((p) => [p.id, p])) : undefined;
 
   const buckets = new Map<string, SalesChartPoint>();
 
@@ -348,6 +391,23 @@ export function buildSalesAndPnLSeries(
     buckets.set(key, cur);
   }
 
+  for (const adj of filteredWriteOffs) {
+    const cost = getStockAdjustmentWriteOffCost(adj, productById);
+    if (cost <= 0) continue;
+    const { key, label } = getKeyAndLabel(adj.adjustmentDate);
+    const cur = buckets.get(key) || {
+      key,
+      label,
+      sales: 0,
+      cogs: 0,
+      grossProfit: 0,
+      expenses: 0,
+      netProfit: 0,
+    };
+    cur.netProfit = roundMoney(cur.netProfit - cost);
+    buckets.set(key, cur);
+  }
+
   return Array.from(buckets.values()).sort((a, b) => a.key.localeCompare(b.key));
 }
 
@@ -356,7 +416,9 @@ export function buildProfitTrendSeries(
   expenses: Expense[],
   granularity: 'daily' | 'monthly',
   fromDate: string,
-  toDate: string
+  toDate: string,
+  stockAdjustments: StockAdjustment[] = [],
+  products?: Product[]
 ): SalesChartPoint[] {
   const todayIso = getKarachiDateIso();
   let start = fromDate && /^\d{4}-\d{2}-\d{2}$/.test(fromDate) ? fromDate : addDaysToIso(todayIso, -29);
@@ -364,6 +426,7 @@ export function buildProfitTrendSeries(
   if (start > end) {
     [start, end] = [end, start];
   }
+  const productById = products ? new Map(products.map((p) => [p.id, p])) : undefined;
 
   if (granularity === 'daily') {
     const minStart = addDaysToIso(end, -365);
@@ -375,8 +438,14 @@ export function buildProfitTrendSeries(
     const filteredExpenses = expenses.filter(
       (e) => e.expenseDate >= start && e.expenseDate <= end
     );
+    const filteredWriteOffs = stockAdjustments.filter(
+      (a) =>
+        isWriteOffAdjustmentType(a.adjustmentType) &&
+        a.adjustmentDate >= start &&
+        a.adjustmentDate <= end
+    );
 
-    if (activeSales.length === 0 && filteredExpenses.length === 0) {
+    if (activeSales.length === 0 && filteredExpenses.length === 0 && filteredWriteOffs.length === 0) {
       return [];
     }
 
@@ -411,6 +480,14 @@ export function buildProfitTrendSeries(
       pt.netProfit = roundMoney(pt.grossProfit - pt.expenses);
     }
 
+    for (const adj of filteredWriteOffs) {
+      const cost = getStockAdjustmentWriteOffCost(adj, productById);
+      if (cost <= 0) continue;
+      const pt = buckets.get(adj.adjustmentDate);
+      if (!pt) continue;
+      pt.netProfit = roundMoney(pt.netProfit - cost);
+    }
+
     return Array.from(buckets.values());
   }
 
@@ -435,8 +512,13 @@ export function buildProfitTrendSeries(
     const mk = getMonthKey(e.expenseDate);
     return mk >= startMonth && mk <= endMonth;
   });
+  const filteredWriteOffs = stockAdjustments.filter((a) => {
+    if (!isWriteOffAdjustmentType(a.adjustmentType)) return false;
+    const mk = getMonthKey(a.adjustmentDate);
+    return mk >= startMonth && mk <= endMonth;
+  });
 
-  if (activeSales.length === 0 && filteredExpenses.length === 0) {
+  if (activeSales.length === 0 && filteredExpenses.length === 0 && filteredWriteOffs.length === 0) {
     return [];
   }
 
@@ -477,6 +559,14 @@ export function buildProfitTrendSeries(
     pt.netProfit = roundMoney(pt.grossProfit - pt.expenses);
   }
 
+  for (const adj of filteredWriteOffs) {
+    const cost = getStockAdjustmentWriteOffCost(adj, productById);
+    if (cost <= 0) continue;
+    const pt = buckets.get(getMonthKey(adj.adjustmentDate));
+    if (!pt) continue;
+    pt.netProfit = roundMoney(pt.netProfit - cost);
+  }
+
   return Array.from(buckets.values());
 }
 
@@ -511,13 +601,16 @@ export function computeMonthlyComparison(
   sales: Sale[],
   purchases: Purchase[],
   expenses: Expense[],
-  monthKey?: string
+  monthKey?: string,
+  stockAdjustments: StockAdjustment[] = [],
+  products?: Product[]
 ): PeriodComparison {
   const curMonth = monthKey || getMonthKey(getKarachiDateIso());
   const prevMonth = getPreviousMonthKey(curMonth);
 
   const activeSales = sales.filter((s) => s.status !== 'cancelled');
   const activePurchases = purchases.filter((p) => p.status !== 'cancelled');
+  const productById = products ? new Map(products.map((p) => [p.id, p])) : undefined;
 
   const sumForMonth = (mk: string) => {
     let totalSales = 0;
@@ -542,8 +635,14 @@ export function computeMonthlyComparison(
         totalPurchases = roundMoney(totalPurchases + p.totalAmount);
       }
     }
+    let totalWriteOffs = 0;
+    for (const adj of stockAdjustments) {
+      if (getMonthKey(adj.adjustmentDate) === mk) {
+        totalWriteOffs = roundMoney(totalWriteOffs + getStockAdjustmentWriteOffCost(adj, productById));
+      }
+    }
     const grossProfit = roundMoney(totalSales - totalCogs);
-    const netProfit = roundMoney(grossProfit - totalExpenses);
+    const netProfit = roundMoney(grossProfit - totalExpenses - totalWriteOffs);
     return { totalSales, grossProfit, netProfit, totalExpenses, totalPurchases, unitsSold };
   };
 
@@ -575,13 +674,16 @@ export function computeYearlyComparison(
   sales: Sale[],
   purchases: Purchase[],
   expenses: Expense[],
-  yearStr?: string
+  yearStr?: string,
+  stockAdjustments: StockAdjustment[] = [],
+  products?: Product[]
 ): PeriodComparison {
   const curYear = yearStr || getKarachiDateIso().slice(0, 4);
   const prevYear = String(Number(curYear) - 1);
 
   const activeSales = sales.filter((s) => s.status !== 'cancelled');
   const activePurchases = purchases.filter((p) => p.status !== 'cancelled');
+  const productById = products ? new Map(products.map((p) => [p.id, p])) : undefined;
 
   const sumForYear = (yr: string) => {
     let totalSales = 0;
@@ -606,8 +708,14 @@ export function computeYearlyComparison(
         totalPurchases = roundMoney(totalPurchases + p.totalAmount);
       }
     }
+    let totalWriteOffs = 0;
+    for (const adj of stockAdjustments) {
+      if (adj.adjustmentDate.slice(0, 4) === yr) {
+        totalWriteOffs = roundMoney(totalWriteOffs + getStockAdjustmentWriteOffCost(adj, productById));
+      }
+    }
     const grossProfit = roundMoney(totalSales - totalCogs);
-    const netProfit = roundMoney(grossProfit - totalExpenses);
+    const netProfit = roundMoney(grossProfit - totalExpenses - totalWriteOffs);
     return { totalSales, grossProfit, netProfit, totalExpenses, totalPurchases, unitsSold };
   };
 

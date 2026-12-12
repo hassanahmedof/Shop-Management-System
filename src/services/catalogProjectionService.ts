@@ -28,6 +28,7 @@ import { roundMoneyUp } from '../utils/formatters';
 import {
   getEffectiveBaseUnit,
   roundStockQty,
+  sanitizePositiveRuleQty,
   toStaffPackagingUnits,
   toStorefrontPackagingUnits,
 } from '../utils/packaging';
@@ -399,6 +400,8 @@ export function buildStaffCatalogDocPayload(
   allowedStaffUids: string[]
 ): Omit<StaffCatalogItem, 'id' | 'updatedAt'> {
   const baseUnit = clip(getEffectiveBaseUnit(product), 40) || 'Piece';
+  const wholesaleMinQty = sanitizePositiveRuleQty(product.wholesaleMinQty);
+  const wholesaleMultipleQty = sanitizePositiveRuleQty(product.wholesaleMultipleQty);
   return {
     ownerUid: shopId,
     productId: product.id,
@@ -407,6 +410,8 @@ export function buildStaffCatalogDocPayload(
     brandName: clip(product.brandName, 100),
     salePrice: Math.max(0, roundMoneyUp(product.salePrice)),
     wholesalePrice: Math.max(0, roundMoneyUp(product.wholesalePrice || 0)),
+    ...(wholesaleMinQty !== undefined ? { wholesaleMinQty } : {}),
+    ...(wholesaleMultipleQty !== undefined ? { wholesaleMultipleQty } : {}),
     currentStock: Math.max(0, roundStockQty(product.currentStock)),
     unit: baseUnit,
     baseUnit,

@@ -219,8 +219,15 @@ vi.mock('firebase/firestore', () => {
       },
       update(ref: DocRef, data: Record<string, unknown>) {
         queuedOps.push(() => {
-          const existing = state.docs.get(ref.path) || {};
-          state.docs.set(ref.path, { ...existing, ...data });
+          const existing = { ...(state.docs.get(ref.path) || {}) };
+          for (const [k, v] of Object.entries(data)) {
+            if (v && typeof v === 'object' && '__deleteField' in v) {
+              delete existing[k];
+            } else {
+              existing[k] = v;
+            }
+          }
+          state.docs.set(ref.path, existing);
         });
       },
       delete(ref: DocRef) {
@@ -253,6 +260,7 @@ vi.mock('firebase/firestore', () => {
 
   return {
     collection,
+    deleteField: () => ({ __deleteField: true }),
     doc,
     documentId,
     getCountFromServer,

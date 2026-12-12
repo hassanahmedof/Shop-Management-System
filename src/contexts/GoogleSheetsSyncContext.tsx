@@ -38,6 +38,8 @@ import {
   countSheetSyncRecords,
   getNextMonthKey,
   mapCategoriesAndBrandsRows,
+  mapCustomerPaymentsRows,
+  mapCustomersRows,
   mapExpensesRows,
   mapInventoryRows,
   mapProductsRows,
@@ -56,6 +58,7 @@ import {
 import {
   ENABLE_GROUP2_SHEETS_DELTA,
   EXPORT_PAGINATION_SIZE,
+  fetchAllDocsPaginated,
   fetchDateRangeCollection,
   fetchDocsByIds,
   fetchFullShopSnapshotPaginated,
@@ -72,6 +75,8 @@ import {
   enqueueOrUpdateSyncJob,
 } from '../services/sheetsQueueService';
 import type {
+  Customer,
+  CustomerPayment,
   Expense,
   GoogleSheetsIntegration,
   Purchase,
@@ -114,6 +119,8 @@ export interface ModuleSignatures {
   stockMovements: string;
   stockAdjustments: string;
   suppliers: string;
+  customers: string;
+  customerPayments: string;
   categoriesBrands: string;
   staffMembers: string;
 }
@@ -161,6 +168,10 @@ export function filterSnapshotForHotSignatures(
       (a) => !a.adjustmentDate || a.adjustmentDate >= hotCutoffIso
     ),
     suppliers: data.suppliers,
+    customers: data.customers || [],
+    customerPayments: (data.customerPayments || []).filter(
+      (cp) => !cp.paymentDate || cp.paymentDate >= hotCutoffIso
+    ),
     categories: data.categories,
     brands: data.brands,
     staffMembers: data.staffMembers,
@@ -172,6 +183,11 @@ export function computeSignaturesIncremental(
   prevData: ShopSnapshotData | null,
   prevSigs: ModuleSignatures | null
 ): ModuleSignatures {
+  const customers = data.customers || [];
+  const prevCustomers = prevData?.customers || [];
+  const customerPayments = data.customerPayments || [];
+  const prevCustomerPayments = prevData?.customerPayments || [];
+
   return {
     products:
       prevData && prevSigs && prevData.products === data.products
@@ -188,7 +204,7 @@ export function computeSignaturesIncremental(
         : data.sales
             .map(
               (s) =>
-                `${s.id}:${s.saleDate}:${s.totalAmount}:${s.paymentMethod}:${s.status}:${s.customerWhatsapp || ''}:${s.notes}:${tsKey(s.updatedAt)}`
+                `${s.id}:${s.saleDate}:${s.saleType || 'retail'}:${s.customerId || ''}:${s.totalAmount}:${s.amountPaid ?? ''}:${s.balanceDue ?? ''}:${s.paymentStatus || ''}:${s.paymentMethod}:${s.status}:${s.customerWhatsapp || ''}:${s.notes}:${tsKey(s.updatedAt)}`
             )
             .join('|'),
     saleItems:
@@ -197,7 +213,7 @@ export function computeSignaturesIncremental(
         : data.saleItems
             .map(
               (i) =>
-                `${i.id}:${i.saleId}:${i.quantity}:${i.lineTotal}:${i.purchasePriceAtSale}:${i.status}:${tsKey(i.updatedAt)}`
+                `${i.id}:${i.saleId}:${i.saleType || 'retail'}:${i.quantity}:${i.lineTotal}:${i.purchasePriceAtSale}:${i.status}:${tsKey(i.updatedAt)}`
             )
             .join('|'),
     purchases:
@@ -246,6 +262,24 @@ export function computeSignaturesIncremental(
             .map(
               (s) =>
                 `${s.id}:${s.name}:${s.phone}:${s.totalPurchased}:${s.totalPaid}:${s.outstandingBalance}:${tsKey(s.updatedAt)}`
+            )
+            .join('|'),
+    customers:
+      prevData && prevSigs && prevCustomers === customers
+        ? prevSigs.customers
+        : customers
+            .map(
+              (c) =>
+                `${c.id}:${c.name}:${c.phone}:${c.creditLimit ?? ''}:${c.totalBilled}:${c.totalPaid}:${c.outstandingBalance}:${c.isActive !== false}:${tsKey(c.updatedAt)}`
+            )
+            .join('|'),
+    customerPayments:
+      prevData && prevSigs && prevCustomerPayments === customerPayments
+        ? prevSigs.customerPayments
+        : customerPayments
+            .map(
+              (cp) =>
+                `${cp.id}:${cp.paymentDate}:${cp.customerId}:${cp.amount}:${cp.paymentMethod}`
             )
             .join('|'),
     categoriesBrands:
@@ -304,6 +338,14 @@ export function getDirtyTabsFromSigDiff(
   }
   if (prev.suppliers !== next.suppliers) {
     dirty.add('Suppliers');
+  }
+  if (prev.customers !== next.customers) {
+    dirty.add('Customers');
+  }
+  if (prev.customerPayments !== next.customerPayments) {
+    dirty.add('Customer Payments');
+    dirty.add('Customers');
+    dirty.add('Sales');
   }
   if (prev.categoriesBrands !== next.categoriesBrands) {
     dirty.add('Categories & Brands');
@@ -407,7 +449,7 @@ export function detectHotWindowDelta(
     prevHot.sales,
     nextHot.sales,
     (s) =>
-      `${s.saleDate}:${s.totalAmount}:${s.paymentMethod}:${s.status}:${s.customerWhatsapp || ''}:${s.notes}:${tsKey(s.updatedAt)}`,
+      `${s.saleDate}:${s.saleType || 'retail'}:${s.customerId || ''}:${s.totalAmount}:${s.amountPaid ?? ''}:${s.balanceDue ?? ''}:${s.paymentStatus || ''}:${s.paymentMethod}:${s.status}:${s.customerWhatsapp || ''}:${s.notes}:${tsKey(s.updatedAt)}`,
     (s, prev) => {
       addId('sale', s.id);
       if (s.saleDate) dates.add(s.saleDate);
@@ -427,7 +469,7 @@ export function detectHotWindowDelta(
     prevHot.saleItems,
     nextHot.saleItems,
     (i) =>
-      `${i.saleId}:${i.saleDate}:${i.quantity}:${i.lineTotal}:${i.purchasePriceAtSale}:${i.status}:${tsKey(i.updatedAt)}`,
+      `${i.saleId}:${i.saleDate}:${i.saleType || 'retail'}:${i.quantity}:${i.lineTotal}:${i.purchasePriceAtSale}:${i.status}:${tsKey(i.updatedAt)}`,
     (i, prev) => {
       if (i.saleId) addId('sale', i.saleId);
       if (i.saleDate) dates.add(i.saleDate);
@@ -539,6 +581,30 @@ export function detectHotWindowDelta(
       `${s.name}:${s.phone}:${s.totalPurchased}:${s.totalPaid}:${s.outstandingBalance}:${tsKey(s.updatedAt)}`,
     (s) => addId('supplier', s.id),
     (prev) => addDel('Suppliers', prev.id)
+  );
+
+  diffCollection(
+    prevHot.customers || [],
+    nextHot.customers || [],
+    (c) =>
+      `${c.name}:${c.phone}:${c.creditLimit ?? ''}:${c.totalBilled}:${c.totalPaid}:${c.outstandingBalance}:${c.isActive !== false}:${tsKey(c.updatedAt)}`,
+    (c) => addId('customer', c.id),
+    (prev) => addDel('Customers', prev.id)
+  );
+
+  diffCollection(
+    prevHot.customerPayments || [],
+    nextHot.customerPayments || [],
+    (cp) => `${cp.paymentDate}:${cp.customerId}:${cp.amount}:${cp.paymentMethod}`,
+    (cp) => {
+      addId('customer_payment', cp.id);
+      if (cp.customerId) addId('customer', cp.customerId);
+    },
+    (prev) => {
+      if (!hotCutoffIso || prev.paymentDate >= hotCutoffIso) {
+        addDel('Customer Payments', prev.id);
+      }
+    }
   );
 
   diffCollection(
@@ -780,6 +846,8 @@ export function GoogleSheetsSyncProvider({
     stockMovements: [],
     stockAdjustments: [],
     suppliers: [],
+    customers: [],
+    customerPayments: [],
     categories: [],
     brands: [],
     staffMembers: [],
@@ -794,6 +862,8 @@ export function GoogleSheetsSyncProvider({
     stockMovements: shopData.stockMovements,
     stockAdjustments: shopData.stockAdjustments,
     suppliers: shopData.suppliers,
+    customers: shopData.customers,
+    customerPayments: shopData.customerPayments,
     categories: shopData.categories,
     brands: shopData.brands,
     staffMembers: shopData.staffMembers,
@@ -1217,6 +1287,10 @@ export function GoogleSheetsSyncProvider({
           const deletedExpensesSet = new Set(mergedDeltaMeta.deletedIds['Expenses'] || []);
           const deletedProductsSet = new Set(mergedDeltaMeta.deletedIds['Products'] || []);
           const deletedSuppliersSet = new Set(mergedDeltaMeta.deletedIds['Suppliers'] || []);
+          const deletedCustomersSet = new Set(mergedDeltaMeta.deletedIds['Customers'] || []);
+          const deletedCustomerPaymentsSet = new Set(
+            mergedDeltaMeta.deletedIds['Customer Payments'] || []
+          );
           const deletedAdjustmentsSet = new Set(
             mergedDeltaMeta.deletedIds['Stock Adjustments'] || []
           );
@@ -1236,6 +1310,12 @@ export function GoogleSheetsSyncProvider({
           const dirtySupplierIds = Array.from(
             new Set(mergedDeltaMeta.entityIdsByType.supplier || [])
           ).filter((id) => !deletedSuppliersSet.has(id));
+          const dirtyCustomerIds = Array.from(
+            new Set(mergedDeltaMeta.entityIdsByType.customer || [])
+          ).filter((id) => !deletedCustomersSet.has(id));
+          const dirtyCustomerPaymentIds = Array.from(
+            new Set(mergedDeltaMeta.entityIdsByType.customer_payment || [])
+          ).filter((id) => !deletedCustomerPaymentsSet.has(id));
           const dirtyAdjustmentIds = Array.from(
             new Set(mergedDeltaMeta.entityIdsByType.stock_adjustment || [])
           ).filter((id) => !deletedAdjustmentsSet.has(id));
@@ -1250,6 +1330,8 @@ export function GoogleSheetsSyncProvider({
           let mergedExpenses = snapshot.expenses;
           let mergedMovements = snapshot.stockMovements;
           let mergedAdjustments = snapshot.stockAdjustments;
+          let mergedCustomers = snapshot.customers || [];
+          let mergedCustomerPayments = snapshot.customerPayments || [];
 
           const missingSaleIds = dirtySaleIds.filter(
             (id) => !mergedSales.some((s) => s.id === id)
@@ -1311,6 +1393,33 @@ export function GoogleSheetsSyncProvider({
               missingAdjustmentIds
             ).catch(() => []);
             mergedAdjustments = mergeByIdKeepingPrimary(mergedAdjustments, fetchedAdjustments);
+          }
+
+          const missingCustomerIds = dirtyCustomerIds.filter(
+            (id) => !mergedCustomers.some((c) => c.id === id)
+          );
+          if (missingCustomerIds.length > 0) {
+            const fetchedCustomers = await fetchDocsByIds<Customer>(
+              shopId,
+              'customers',
+              missingCustomerIds
+            ).catch(() => []);
+            mergedCustomers = mergeByIdKeepingPrimary(mergedCustomers, fetchedCustomers);
+          }
+
+          const missingCustomerPaymentIds = dirtyCustomerPaymentIds.filter(
+            (id) => !mergedCustomerPayments.some((cp) => cp.id === id)
+          );
+          if (missingCustomerPaymentIds.length > 0) {
+            const fetchedPayments = await fetchDocsByIds<CustomerPayment>(
+              shopId,
+              'customerPayments',
+              missingCustomerPaymentIds
+            ).catch(() => []);
+            mergedCustomerPayments = mergeByIdKeepingPrimary(
+              mergedCustomerPayments,
+              fetchedPayments
+            );
           }
 
           const allAffectedDatesSet = new Set<string>(mergedDeltaMeta.affectedDates);
@@ -1502,6 +1611,36 @@ export function GoogleSheetsSyncProvider({
                 : snapshot.suppliers;
             deltaPayload['Suppliers'] = mapSuppliersRows(rows);
           }
+          if (syncedTabSet.has('Customers')) {
+            const affectedCustIds = new Set<string>(dirtyCustomerIds);
+            for (const cp of mergedCustomerPayments) {
+              if (dirtyCustomerPaymentIds.includes(cp.id) && cp.customerId) {
+                affectedCustIds.add(cp.customerId);
+              }
+            }
+            const rows =
+              affectedCustIds.size > 0
+                ? mergedCustomers.filter(
+                    (c) => !deletedCustomersSet.has(c.id) && affectedCustIds.has(c.id)
+                  )
+                : deletedCustomersSet.size > 0
+                ? []
+                : mergedCustomers;
+            deltaPayload['Customers'] = mapCustomersRows(rows, mergedSales, mergedCustomerPayments);
+          }
+          if (syncedTabSet.has('Customer Payments')) {
+            const rows =
+              dirtyCustomerPaymentIds.length > 0
+                ? mergedCustomerPayments.filter(
+                    (cp) =>
+                      !deletedCustomerPaymentsSet.has(cp.id) &&
+                      dirtyCustomerPaymentIds.includes(cp.id)
+                  )
+                : deletedCustomerPaymentsSet.size > 0
+                ? []
+                : (hotSnap.customerPayments || []);
+            deltaPayload['Customer Payments'] = mapCustomerPaymentsRows(rows);
+          }
           if (syncedTabSet.has('Categories & Brands')) {
             if (dirtyCatBrandIds.length > 0) {
               const dirtySet = new Set(dirtyCatBrandIds);
@@ -1653,6 +1792,35 @@ export function GoogleSheetsSyncProvider({
                 expenses: fullLedger.collections.expenses,
                 stockMovements: fullLedger.collections.stockMovements,
                 stockAdjustments: fullLedger.collections.stockAdjustments,
+              };
+            } catch {
+              // Fall back cleanly to loaded window if offline or unavailable
+            }
+          }
+
+          if (
+            tabsToSync.some(
+              (t) => t === 'Customers' || t === 'Customer Payments' || t === 'Sales'
+            )
+          ) {
+            try {
+              const [custRes, payRes] = await Promise.all([
+                fetchAllDocsPaginated<Customer>(shopId, 'customers', undefined, {
+                  pageSize: EXPORT_PAGINATION_SIZE,
+                  verifyCount: false,
+                }),
+                fetchAllDocsPaginated<CustomerPayment>(shopId, 'customerPayments', undefined, {
+                  pageSize: EXPORT_PAGINATION_SIZE,
+                  verifyCount: false,
+                }),
+              ]);
+              fullSnapshot = {
+                ...fullSnapshot,
+                customers: mergeByIdKeepingPrimary(baseSnapshot.customers || [], custRes.items),
+                customerPayments: mergeByIdKeepingPrimary(
+                  baseSnapshot.customerPayments || [],
+                  payRes.items
+                ),
               };
             } catch {
               // Fall back cleanly to loaded window if offline or unavailable
@@ -2305,6 +2473,24 @@ export function GoogleSheetsSyncProvider({
             'Export verification failed because some historical records were modified or unreachable while paginating. Please try again.'
           );
         }
+        let allCustomers = snapshot.customers || [];
+        let allCustomerPayments = snapshot.customerPayments || [];
+        try {
+          const [custRes, payRes] = await Promise.all([
+            fetchAllDocsPaginated<Customer>(shopId, 'customers', undefined, {
+              pageSize: EXPORT_PAGINATION_SIZE,
+              verifyCount: false,
+            }),
+            fetchAllDocsPaginated<CustomerPayment>(shopId, 'customerPayments', undefined, {
+              pageSize: EXPORT_PAGINATION_SIZE,
+              verifyCount: false,
+            }),
+          ]);
+          allCustomers = mergeByIdKeepingPrimary(allCustomers, custRes.items);
+          allCustomerPayments = mergeByIdKeepingPrimary(allCustomerPayments, payRes.items);
+        } catch {
+          // Keep live loaded customers/payments if paginated fetch unavailable
+        }
         snapshot = {
           ...snapshot,
           sales: fullLedger.collections.sales,
@@ -2314,6 +2500,8 @@ export function GoogleSheetsSyncProvider({
           expenses: fullLedger.collections.expenses,
           stockMovements: fullLedger.collections.stockMovements,
           stockAdjustments: fullLedger.collections.stockAdjustments,
+          customers: allCustomers,
+          customerPayments: allCustomerPayments,
         };
       }
       return exportAllTabsWorkbook(snapshot);
@@ -2494,6 +2682,8 @@ export function GoogleSheetsSyncProvider({
     shopData.stockMovements,
     shopData.stockAdjustments,
     shopData.suppliers,
+    shopData.customers,
+    shopData.customerPayments,
     shopData.categories,
     shopData.brands,
     shopData.staffMembers,

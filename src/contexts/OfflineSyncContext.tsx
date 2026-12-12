@@ -19,7 +19,7 @@ import {
   type DisplayStaffSale,
   type OfflineQueuedSale,
 } from '../services/offlineSyncService';
-import type { PaymentMethod, StaffCatalogItem } from '../types/shop';
+import type { PaymentMethod, SaleType, StaffCatalogItem } from '../types/shop';
 import { useAuth } from './AuthContext';
 import { useShopData } from './ShopDataContext';
 
@@ -40,6 +40,7 @@ interface OfflineSyncContextValue {
     catalogMap: Map<string, StaffCatalogItem>,
     input: {
       saleDate: string;
+      saleType?: SaleType;
       paymentMethod: PaymentMethod;
       customerWhatsapp?: string;
       notes: string;
@@ -211,6 +212,7 @@ export function OfflineSyncProvider({ children }: { children: ReactNode }) {
       catalogMap: Map<string, StaffCatalogItem>,
       input: {
         saleDate: string;
+        saleType?: SaleType;
         paymentMethod: PaymentMethod;
         customerWhatsapp?: string;
         notes: string;

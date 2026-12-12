@@ -51,6 +51,16 @@ export {
 } from './supplierService';
 
 export {
+  createCustomer,
+  type CustomerInput,
+  deleteCustomer,
+  recordCustomerPayment,
+  type RecordCustomerPaymentInput,
+  toDeterministicCustomerPaymentId,
+  updateCustomer,
+} from './customerService';
+
+export {
   createExpense,
   createExpenseCategory,
   deleteExpense,

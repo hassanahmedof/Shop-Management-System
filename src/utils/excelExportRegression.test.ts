@@ -29,7 +29,7 @@ describe('Excel export compatibility regression (real xlsx serialization)', () =
     capture.written = [];
   });
 
-  it('exports all 14 workbook tabs with exact headers, column widths, and readable xlsx bytes', async () => {
+  it('exports all 16 workbook tabs with exact headers, column widths, and readable xlsx bytes', async () => {
     const XLSX = await import('xlsx');
     const snapshot: ShopSnapshotData = {
       products: [
@@ -107,7 +107,7 @@ describe('Excel export compatibility regression (real xlsx serialization)', () =
 
     const result = await exportAllTabsWorkbook(snapshot);
 
-    expect(result.tabCount).toBe(14);
+    expect(result.tabCount).toBe(16);
     expect(result.filename).toMatch(/^CareMart_Business_Records_\d{2}-\d{2}-\d{4}\.xlsx$/);
     expect(capture.written).toHaveLength(1);
 
@@ -173,6 +173,6 @@ describe('Excel export compatibility regression (real xlsx serialization)', () =
     expect(rows[0]?.[0]).toBe('CareMart Test Shop');
     expect(rows[1]?.[0]).toBe('Sales Report');
     expect(rows.some((r) => r[0] === 'Total Revenue')).toBe(true);
-    expect(rows.some((r) => r[1] === 'SL-500' && r[6] === 1250)).toBe(true);
+    expect(rows.some((r) => r[1] === 'SL-500' && r[2] === 'Retail' && r[8] === 1250)).toBe(true);
   });
 });

@@ -128,6 +128,14 @@ service cloud.firestore {
       return m is string && m in ['Cash', 'Online'];
     }
 
+    function isValidSaleType(t) {
+      return t is string && t in ['retail', 'wholesale'];
+    }
+
+    function isValidSalePaymentStatus(s) {
+      return s is string && s in ['paid', 'partial', 'unpaid'];
+    }
+
     function isWholeMoney(v) {
       return v is number && v >= 0 && v < 1000000000 && (v is int || math.floor(v) == v);
     }
@@ -318,7 +326,8 @@ service cloud.firestore {
         ])
         && data.keys().hasOnly([
           'ownerUid', 'productId', 'name', 'categoryName', 'brandName',
-          'salePrice', 'wholesalePrice', 'currentStock', 'unit', 'baseUnit', 'packagingUnits',
+          'salePrice', 'wholesalePrice', 'wholesaleMinQty', 'wholesaleMultipleQty',
+          'currentStock', 'unit', 'baseUnit', 'packagingUnits',
           'originType', 'bottleSize', 'storageLocation', 'isReturnable', 'returnableUnitName', 'depositPerReturnable',
           'isActive', 'allowedStaffUids', 'updatedAt'
         ])
@@ -329,6 +338,8 @@ service cloud.firestore {
         && data.brandName is string && data.brandName.size() <= 100
         && data.salePrice is number && data.salePrice >= 0
         && (!('wholesalePrice' in data) || (data.wholesalePrice is number && data.wholesalePrice >= 0))
+        && (!('wholesaleMinQty' in data) || (data.wholesaleMinQty is number && data.wholesaleMinQty > 0))
+        && (!('wholesaleMultipleQty' in data) || (data.wholesaleMultipleQty is number && data.wholesaleMultipleQty > 0))
         && data.currentStock is number && data.currentStock >= 0
         && data.unit is string && data.unit.size() >= 1 && data.unit.size() <= 40
         && (!('baseUnit' in data) || (data.baseUnit is string && data.baseUnit.size() >= 1 && data.baseUnit.size() <= 40))
@@ -352,7 +363,7 @@ service cloud.firestore {
           'staffName', 'staffUsername', 'notes', 'status', 'syncedToLedger', 'createdAt', 'updatedAt'
         ])
         && data.keys().hasOnly([
-          'ownerUid', 'shopId', 'saleNumber', 'saleDate', 'saleDateTime', 'paymentMethod',
+          'ownerUid', 'shopId', 'saleNumber', 'saleDate', 'saleDateTime', 'saleType', 'paymentMethod',
           'totalAmount', 'totalQuantity', 'itemCount', 'items', 'staffId', 'staffAuthUid',
           'staffName', 'staffUsername', 'customerWhatsapp', 'notes', 'status', 'syncedToLedger', 'createdAt', 'updatedAt'
         ])
@@ -361,6 +372,7 @@ service cloud.firestore {
         && data.saleNumber is string && data.saleNumber.size() >= 1 && data.saleNumber.size() <= 40
         && isValidDateStr(data.saleDate)
         && data.saleDateTime is string && data.saleDateTime.size() >= 10 && data.saleDateTime.size() <= 30
+        && (!('saleType' in data) || isValidSaleType(data.saleType))
         && isValidPaymentMethod(data.paymentMethod)
         && data.totalAmount is number && data.totalAmount >= 0
         && data.totalQuantity is number && data.totalQuantity > 0
@@ -440,7 +452,7 @@ service cloud.firestore {
         ])
         && data.keys().hasOnly([
           'ownerUid', 'name', 'categoryId', 'categoryName', 'brandId', 'brandName',
-          'purchasePrice', 'salePrice', 'wholesalePrice',
+          'purchasePrice', 'salePrice', 'wholesalePrice', 'wholesaleMinQty', 'wholesaleMultipleQty',
           'currentStock', 'minStockLevel', 'maxStockLevel',
           'unit', 'baseUnit', 'packagingUnits', 'originType', 'bottleSize', 'storageLocation',
           'isReturnable', 'returnableUnitName', 'depositPerReturnable', 'emptyContainersOnHand',
@@ -456,6 +468,8 @@ service cloud.firestore {
         && data.purchasePrice is number && data.purchasePrice >= 0
         && data.salePrice is number && data.salePrice >= 0
         && data.wholesalePrice is number && data.wholesalePrice >= 0
+        && (!('wholesaleMinQty' in data) || (data.wholesaleMinQty is number && data.wholesaleMinQty > 0))
+        && (!('wholesaleMultipleQty' in data) || (data.wholesaleMultipleQty is number && data.wholesaleMultipleQty > 0))
         && data.currentStock is number && data.currentStock >= 0
         && data.minStockLevel is number && data.minStockLevel >= 0
         && data.maxStockLevel is number && data.maxStockLevel >= 0
@@ -523,6 +537,57 @@ service cloud.firestore {
         && data.updatedAt is timestamp;
     }
 
+    function isValidCustomer(data, shopId) {
+      return data.keys().hasAll([
+          'ownerUid', 'name', 'phone', 'address',
+          'totalBilled', 'totalPaid', 'outstandingBalance',
+          'notes', 'isActive', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerUid', 'name', 'phone', 'address', 'creditLimit',
+          'totalBilled', 'totalPaid', 'outstandingBalance',
+          'notes', 'isActive', 'createdAt', 'updatedAt'
+        ])
+        && data.ownerUid is string && data.ownerUid == shopId && data.ownerUid.size() <= 128
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 150
+        && data.phone is string && data.phone.size() <= 40
+        && data.address is string && data.address.size() <= 300
+        && (!('creditLimit' in data) || (isWholeMoney(data.creditLimit) && data.creditLimit > 0))
+        && isWholeMoney(data.totalBilled)
+        && isWholeMoney(data.totalPaid)
+        && isWholeMoney(data.outstandingBalance)
+        && data.notes is string && data.notes.size() <= 500
+        && data.isActive is bool
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidCustomerPayment(data, shopId) {
+      return data.keys().hasAll([
+          'ownerUid', 'paymentNumber', 'paymentDate', 'customerId', 'customerName',
+          'amount', 'paymentMethod', 'notes', 'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerUid', 'paymentNumber', 'paymentDate', 'customerId', 'customerName',
+          'amount', 'paymentMethod', 'saleId', 'saleNumber', 'allocations',
+          'notes', 'clientRequestId', 'recordedBy', 'createdAt'
+        ])
+        && data.ownerUid is string && data.ownerUid == shopId && data.ownerUid.size() <= 128
+        && data.paymentNumber is string && data.paymentNumber.size() >= 1 && data.paymentNumber.size() <= 40
+        && isValidDateStr(data.paymentDate)
+        && data.customerId is string && isValidId(data.customerId)
+        && data.customerName is string && data.customerName.size() >= 1 && data.customerName.size() <= 150
+        && isWholeMoney(data.amount) && data.amount > 0
+        && isValidPaymentMethod(data.paymentMethod)
+        && (!('saleId' in data) || isValidId(data.saleId))
+        && (!('saleNumber' in data) || (data.saleNumber is string && data.saleNumber.size() >= 1 && data.saleNumber.size() <= 40))
+        && (!('allocations' in data) || (data.allocations is list && data.allocations.size() <= 100 && (data.allocations.size() == 0 || data.allocations[0] is map)))
+        && data.notes is string && data.notes.size() <= 500
+        && (!('clientRequestId' in data) || (data.clientRequestId is string && data.clientRequestId.size() <= 96))
+        && (!('recordedBy' in data) || (data.recordedBy is string && data.recordedBy.size() <= 120))
+        && data.createdAt is timestamp;
+    }
+
     function isValidSale(data, shopId) {
       return data.keys().hasAll([
           'ownerUid', 'saleNumber', 'saleDate', 'paymentMethod',
@@ -530,7 +595,8 @@ service cloud.firestore {
           'notes', 'status', 'createdAt', 'updatedAt'
         ])
         && data.keys().hasOnly([
-          'ownerUid', 'saleNumber', 'saleDate', 'saleDateTime', 'paymentMethod',
+          'ownerUid', 'saleNumber', 'saleDate', 'saleDateTime', 'saleType', 'paymentMethod',
+          'customerId', 'customerName', 'amountPaid', 'balanceDue', 'paymentStatus',
           'totalAmount', 'totalCost', 'totalProfit', 'totalQuantity', 'itemCount',
           'staffId', 'staffName', 'recordedByRole', 'customerWhatsapp', 'notes', 'status', 'createdAt', 'updatedAt'
         ])
@@ -538,8 +604,20 @@ service cloud.firestore {
         && data.saleNumber is string && data.saleNumber.size() >= 1 && data.saleNumber.size() <= 40
         && isValidDateStr(data.saleDate)
         && (!('saleDateTime' in data) || (data.saleDateTime is string && data.saleDateTime.size() <= 30))
+        && (!('saleType' in data) || isValidSaleType(data.saleType))
         && isValidPaymentMethod(data.paymentMethod)
+        && (!('customerId' in data) || isValidId(data.customerId))
+        && (!('customerName' in data) || (data.customerName is string && data.customerName.size() <= 150))
         && data.totalAmount is number && data.totalAmount >= 0
+        && (!('amountPaid' in data) || (data.amountPaid is number && data.amountPaid >= 0 && data.amountPaid <= data.totalAmount))
+        && (!('balanceDue' in data) || (data.balanceDue is number && data.balanceDue >= 0 && data.balanceDue <= data.totalAmount))
+        && (!('paymentStatus' in data) || isValidSalePaymentStatus(data.paymentStatus))
+        && (
+          !('amountPaid' in data) ||
+          !('balanceDue' in data) ||
+          data.status == 'cancelled' ||
+          data.amountPaid + data.balanceDue == data.totalAmount
+        )
         && data.totalCost is number && data.totalCost >= 0
         && data.totalProfit is number
         && data.totalQuantity is number && data.totalQuantity >= 0
@@ -562,7 +640,7 @@ service cloud.firestore {
           'lineTotal', 'lineCost', 'lineProfit', 'status', 'createdAt', 'updatedAt'
         ])
         && data.keys().hasOnly([
-          'ownerUid', 'saleId', 'saleDate', 'productId', 'productName',
+          'ownerUid', 'saleId', 'saleDate', 'saleType', 'productId', 'productName',
           'categoryId', 'categoryName', 'brandId', 'brandName',
           'quantity', 'unitName', 'unitQuantity', 'conversionFactor', 'baseQuantity',
           'salePricePerUnit', 'purchasePriceAtSale',
@@ -571,6 +649,7 @@ service cloud.firestore {
         && data.ownerUid is string && data.ownerUid == shopId && data.ownerUid.size() <= 128
         && data.saleId is string && isValidId(data.saleId)
         && isValidDateStr(data.saleDate)
+        && (!('saleType' in data) || isValidSaleType(data.saleType))
         && data.productId is string && isValidId(data.productId)
         && data.productName is string && data.productName.size() >= 1 && data.productName.size() <= 180
         && data.categoryId is string && data.categoryId.size() <= 128
@@ -1433,7 +1512,7 @@ service cloud.firestore {
           && incoming().createdAt == existing().createdAt
           && incoming().updatedAt == request.time
           && incoming().diff(existing()).affectedKeys().hasOnly([
-            'syncedToLedger', 'status', 'notes', 'saleDate', 'paymentMethod',
+            'syncedToLedger', 'status', 'notes', 'saleDate', 'saleType', 'paymentMethod',
             'totalAmount', 'totalQuantity', 'itemCount', 'items', 'customerWhatsapp', 'updatedAt'
           ]);
         allow delete: if false;
@@ -1553,7 +1632,7 @@ service cloud.firestore {
           && (
             incoming().diff(existing()).affectedKeys().hasOnly([
               'name', 'categoryId', 'categoryName', 'brandId', 'brandName',
-              'purchasePrice', 'salePrice', 'wholesalePrice',
+              'purchasePrice', 'salePrice', 'wholesalePrice', 'wholesaleMinQty', 'wholesaleMultipleQty',
               'minStockLevel', 'maxStockLevel', 'unit',
               'baseUnit', 'packagingUnits', 'originType', 'bottleSize', 'storageLocation',
               'isReturnable', 'returnableUnitName', 'depositPerReturnable', 'emptyContainersOnHand',
@@ -1576,6 +1655,48 @@ service cloud.firestore {
         allow delete: if isOwner(shopId) && isValidId(productId) && existing().ownerUid == shopId;
       }
 
+      match /customers/{customerId} {
+        allow get: if isOwner(shopId) && isValidId(customerId) && (resource == null || existing().ownerUid == shopId);
+        allow list: if isOwner(shopId) && existing().ownerUid == shopId;
+        allow create: if isOwner(shopId)
+          && isValidId(customerId)
+          && isValidCustomer(incoming(), shopId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && shopExists(shopId);
+        allow update: if isOwner(shopId)
+          && isValidId(customerId)
+          && isValidCustomer(incoming(), shopId)
+          && incoming().ownerUid == existing().ownerUid
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && (
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'name', 'phone', 'address', 'creditLimit', 'notes', 'isActive', 'updatedAt'
+            ]) ||
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'totalBilled', 'totalPaid', 'outstandingBalance', 'updatedAt'
+            ])
+          );
+        allow delete: if isOwner(shopId)
+          && isValidId(customerId)
+          && existing().ownerUid == shopId
+          && existing().totalBilled == 0
+          && existing().totalPaid == 0
+          && existing().outstandingBalance == 0;
+      }
+
+      match /customerPayments/{paymentId} {
+        allow get: if isOwner(shopId) && isValidId(paymentId) && (resource == null || existing().ownerUid == shopId);
+        allow list: if isOwner(shopId) && existing().ownerUid == shopId;
+        allow create: if isOwner(shopId)
+          && isValidId(paymentId)
+          && isValidCustomerPayment(incoming(), shopId)
+          && incoming().createdAt == request.time
+          && shopExists(shopId);
+        allow update, delete: if false;
+      }
+
       match /sales/{saleId} {
         allow get: if isOwner(shopId) && isValidId(saleId) && (resource == null || existing().ownerUid == shopId);
         allow list: if isOwner(shopId) && existing().ownerUid == shopId;
@@ -1583,6 +1704,8 @@ service cloud.firestore {
           && isValidId(saleId)
           && isValidSale(incoming(), shopId)
           && isWholeMoney(incoming().totalAmount)
+          && (!('amountPaid' in incoming()) || isWholeMoney(incoming().amountPaid))
+          && (!('balanceDue' in incoming()) || isWholeMoney(incoming().balanceDue))
           && incoming().status == 'completed'
           && incoming().createdAt == request.time
           && incoming().updatedAt == request.time
@@ -1596,14 +1719,32 @@ service cloud.firestore {
           && incoming().createdAt == existing().createdAt
           && incoming().updatedAt == request.time
           && (incoming().totalAmount == existing().totalAmount || isWholeMoney(incoming().totalAmount))
+          && (!('amountPaid' in incoming()) || (('amountPaid' in existing()) && incoming().amountPaid == existing().amountPaid) || isWholeMoney(incoming().amountPaid))
+          && (!('balanceDue' in incoming()) || (('balanceDue' in existing()) && incoming().balanceDue == existing().balanceDue) || isWholeMoney(incoming().balanceDue))
           && (
+            (
+              incoming().status == 'completed'
+              && incoming().diff(existing()).affectedKeys().hasOnly([
+                'amountPaid', 'balanceDue', 'paymentStatus', 'updatedAt'
+              ])
+              && incoming().amountPaid + incoming().balanceDue == existing().totalAmount
+              && (!('balanceDue' in existing()) || incoming().balanceDue < existing().balanceDue)
+              && (!('amountPaid' in existing()) || incoming().amountPaid > existing().amountPaid)
+            ) ||
             (incoming().status == 'completed' && incoming().diff(existing()).affectedKeys().hasOnly([
-              'saleDate', 'paymentMethod', 'totalAmount', 'totalCost', 'totalProfit',
+              'saleDate', 'saleType', 'paymentMethod', 'customerId', 'customerName',
+              'amountPaid', 'balanceDue', 'paymentStatus',
+              'totalAmount', 'totalCost', 'totalProfit',
               'totalQuantity', 'itemCount', 'customerWhatsapp', 'notes', 'updatedAt'
             ])) ||
-            (incoming().status == 'cancelled' && incoming().diff(existing()).affectedKeys().hasOnly([
-              'status', 'notes', 'updatedAt'
-            ]))
+            (
+              incoming().status == 'cancelled'
+              && incoming().diff(existing()).affectedKeys().hasOnly([
+                'status', 'amountPaid', 'balanceDue', 'notes', 'updatedAt'
+              ])
+              && (!('amountPaid' in incoming()) || incoming().amountPaid == 0)
+              && (!('balanceDue' in incoming()) || incoming().balanceDue == 0)
+            )
           );
         allow delete: if false;
       }
@@ -1632,7 +1773,7 @@ service cloud.firestore {
           && (incoming().lineTotal == existing().lineTotal || isWholeMoney(incoming().lineTotal))
           && (
             (incoming().status == 'completed' && incoming().diff(existing()).affectedKeys().hasOnly([
-              'saleDate', 'quantity', 'unitName', 'unitQuantity', 'conversionFactor', 'baseQuantity',
+              'saleDate', 'saleType', 'quantity', 'unitName', 'unitQuantity', 'conversionFactor', 'baseQuantity',
               'salePricePerUnit', 'purchasePriceAtSale', 'lineTotal', 'lineCost', 'lineProfit',
               'batchAllocations', 'updatedAt'
             ])) ||

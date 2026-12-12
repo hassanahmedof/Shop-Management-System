@@ -4,6 +4,7 @@ import type {
   InventoryBatch,
   Product,
   ProductPackagingUnit,
+  SaleType,
   StaffCatalogItem,
   StaffPackagingOption,
   StorefrontPackagingOption,
@@ -264,6 +265,11 @@ export function roundStockQty(val: number): number {
   return Math.round((val + Number.EPSILON) * 1000) / 1000;
 }
 
+export function sanitizePositiveRuleQty(val: unknown): number | undefined {
+  const num = roundStockQty(Number(val));
+  return Number.isFinite(num) && num > 0 ? num : undefined;
+}
+
 export function isFractionalUnit(unit?: string): boolean {
   return FRACTIONAL_UNIT_SET.has((unit || '').trim().toLowerCase());
 }
@@ -440,6 +446,9 @@ export function normalizePackagingUnits(
     if (conversionQty <= 0) continue;
 
     seen.add(lower);
+    const wholesaleMinQty = sanitizePositiveRuleQty(raw?.wholesaleMinQty);
+    const wholesaleMultipleQty = sanitizePositiveRuleQty(raw?.wholesaleMultipleQty);
+
     const entry: ProductPackagingUnit = {
       unitName,
       conversionQty,
@@ -448,6 +457,8 @@ export function normalizePackagingUnits(
       purchasePrice: Math.max(0, roundMoneyUp(Number(raw?.purchasePrice) || 0)),
       salePrice: Math.max(0, roundMoneyUp(Number(raw?.salePrice) || 0)),
       wholesalePrice: Math.max(0, roundMoneyUp(Number(raw?.wholesalePrice) || 0)),
+      ...(wholesaleMinQty !== undefined ? { wholesaleMinQty } : {}),
+      ...(wholesaleMultipleQty !== undefined ? { wholesaleMultipleQty } : {}),
       isDefaultPurchase: Boolean(raw?.isDefaultPurchase),
       isDefaultSale: Boolean(raw?.isDefaultSale),
     };
@@ -484,12 +495,16 @@ export function toStaffPackagingUnits(
     if (conversionQty <= 0 || u?.allowSale === false) continue;
 
     seen.add(lower);
+    const wholesaleMinQty = sanitizePositiveRuleQty(u.wholesaleMinQty);
+    const wholesaleMultipleQty = sanitizePositiveRuleQty(u.wholesaleMultipleQty);
     const opt: StaffPackagingOption = {
       unitName,
       conversionQty,
       allowSale: true,
       salePrice: Math.max(0, roundMoneyUp(Number(u.salePrice) || 0)),
       wholesalePrice: Math.max(0, roundMoneyUp(Number(u.wholesalePrice) || 0)),
+      ...(wholesaleMinQty !== undefined ? { wholesaleMinQty } : {}),
+      ...(wholesaleMultipleQty !== undefined ? { wholesaleMultipleQty } : {}),
       isDefaultSale: Boolean(u.isDefaultSale),
     };
     const containsQty = roundStockQty(Number(u.containsQty) || 0);
@@ -546,6 +561,8 @@ export interface SelectableSaleUnit {
   conversionQty: number;
   salePrice: number;
   wholesalePrice: number;
+  wholesaleMinQty?: number;
+  wholesaleMultipleQty?: number;
   purchasePrice?: number;
   isBase: boolean;
   isDefaultSale: boolean;
@@ -557,16 +574,22 @@ export function getAllowedSaleUnits(
     'unit' | 'baseUnit' | 'salePrice' | 'packagingUnits'
   > & {
     wholesalePrice?: number;
+    wholesaleMinQty?: number;
+    wholesaleMultipleQty?: number;
     purchasePrice?: number;
   }
 ): SelectableSaleUnit[] {
   const baseUnit = getEffectiveBaseUnit(item);
   const baseLower = baseUnit.toLowerCase();
+  const baseMin = sanitizePositiveRuleQty(item.wholesaleMinQty);
+  const baseMult = sanitizePositiveRuleQty(item.wholesaleMultipleQty);
   const baseOption: SelectableSaleUnit = {
     unitName: baseUnit,
     conversionQty: 1,
     salePrice: Math.max(0, roundMoneyUp(Number(item.salePrice) || 0)),
     wholesalePrice: Math.max(0, roundMoneyUp(Number(item.wholesalePrice) || 0)),
+    ...(baseMin !== undefined ? { wholesaleMinQty: baseMin } : {}),
+    ...(baseMult !== undefined ? { wholesaleMultipleQty: baseMult } : {}),
     purchasePrice:
       typeof item.purchasePrice === 'number'
         ? Math.max(0, roundMoney(item.purchasePrice))
@@ -588,11 +611,15 @@ export function getAllowedSaleUnits(
       baseOption.isDefaultSale = false;
     }
 
+    const pkgMin = sanitizePositiveRuleQty(pkg.wholesaleMinQty);
+    const pkgMult = sanitizePositiveRuleQty(pkg.wholesaleMultipleQty);
     options.push({
       unitName,
       conversionQty: conv,
       salePrice: Math.max(0, roundMoneyUp(Number(pkg.salePrice) || 0)),
       wholesalePrice: Math.max(0, roundMoneyUp(Number(pkg.wholesalePrice) || 0)),
+      ...(pkgMin !== undefined ? { wholesaleMinQty: pkgMin } : {}),
+      ...(pkgMult !== undefined ? { wholesaleMultipleQty: pkgMult } : {}),
       purchasePrice:
         'purchasePrice' in pkg && typeof pkg.purchasePrice === 'number'
           ? Math.max(0, roundMoney(pkg.purchasePrice))
@@ -603,6 +630,167 @@ export function getAllowedSaleUnits(
   }
 
   return options;
+}
+
+export interface SaleUnitRuleMeta {
+  matched: boolean;
+  unitName: string;
+  conversionQty: number;
+  isBase: boolean;
+  retailPrice: number;
+  wholesalePrice: number;
+  unitPrice: number;
+  hasValidWholesalePrice: boolean;
+  minQty?: number;
+  multipleQty?: number;
+}
+
+export type SaleLineRuleValidationResult =
+  | { valid: true; meta: SaleUnitRuleMeta }
+  | { valid: false; error: string; meta: SaleUnitRuleMeta };
+
+export function getEffectiveSaleType(saleType?: SaleType | string | null): SaleType {
+  return saleType === 'wholesale' ? 'wholesale' : 'retail';
+}
+
+export function getSaleUnitRuleMeta(
+  item: Pick<
+    Product | StaffCatalogItem,
+    'unit' | 'baseUnit' | 'salePrice' | 'packagingUnits'
+  > & {
+    name?: string;
+    wholesalePrice?: number;
+    wholesaleMinQty?: number;
+    wholesaleMultipleQty?: number;
+    purchasePrice?: number;
+  },
+  unitName?: string,
+  saleType: SaleType = 'retail'
+): SaleUnitRuleMeta {
+  const allowed = getAllowedSaleUnits(item);
+  const cleanRequested = (unitName || '').trim().toLowerCase();
+  const matchedOption = cleanRequested
+    ? allowed.find((u) => u.unitName.toLowerCase() === cleanRequested)
+    : allowed.find((u) => u.isDefaultSale) || allowed[0];
+
+  if (!matchedOption) {
+    const base = allowed[0];
+    return {
+      matched: false,
+      unitName: (unitName || '').trim() || base.unitName,
+      conversionQty: 0,
+      isBase: false,
+      retailPrice: 0,
+      wholesalePrice: 0,
+      unitPrice: 0,
+      hasValidWholesalePrice: false,
+    };
+  }
+
+  const effectiveType = getEffectiveSaleType(saleType);
+  const retailPrice = Math.max(0, roundMoneyUp(matchedOption.salePrice));
+  const wholesalePrice = Math.max(0, roundMoneyUp(matchedOption.wholesalePrice));
+  return {
+    matched: true,
+    unitName: matchedOption.unitName,
+    conversionQty: matchedOption.conversionQty,
+    isBase: matchedOption.isBase,
+    retailPrice,
+    wholesalePrice,
+    unitPrice: effectiveType === 'wholesale' ? wholesalePrice : retailPrice,
+    hasValidWholesalePrice: wholesalePrice > 0,
+    ...(effectiveType === 'wholesale' && matchedOption.wholesaleMinQty
+      ? { minQty: matchedOption.wholesaleMinQty }
+      : {}),
+    ...(effectiveType === 'wholesale' && matchedOption.wholesaleMultipleQty
+      ? { multipleQty: matchedOption.wholesaleMultipleQty }
+      : {}),
+  };
+}
+
+export function validateSaleLineForSaleType(
+  item: Pick<
+    Product | StaffCatalogItem,
+    'unit' | 'baseUnit' | 'salePrice' | 'packagingUnits'
+  > & {
+    name: string;
+    wholesalePrice?: number;
+    wholesaleMinQty?: number;
+    wholesaleMultipleQty?: number;
+    purchasePrice?: number;
+  },
+  unitName: string | undefined,
+  unitQuantity: number,
+  saleType: SaleType = 'retail'
+): SaleLineRuleValidationResult {
+  const effectiveType = getEffectiveSaleType(saleType);
+  const meta = getSaleUnitRuleMeta(item, unitName, effectiveType);
+  const productLabel = (item.name || 'Product').trim() || 'Product';
+
+  if (!meta.matched) {
+    return {
+      valid: false,
+      error: `Unit "${unitName || meta.unitName}" is not enabled for sale on "${productLabel}".`,
+      meta,
+    };
+  }
+
+  const qty = roundStockQty(Number(unitQuantity) || 0);
+  if (qty <= 0) {
+    return {
+      valid: false,
+      error: `Quantity for "${productLabel}" (${meta.unitName}) must be greater than zero.`,
+      meta,
+    };
+  }
+
+  if (effectiveType === 'wholesale') {
+    if (!meta.hasValidWholesalePrice) {
+      return {
+        valid: false,
+        error: `Wholesale price is missing or zero for "${productLabel}" (${meta.unitName}). Set a wholesale price before making a wholesale sale.`,
+        meta,
+      };
+    }
+
+    const qtyScaled = Math.round(qty * 1000);
+    if (meta.minQty && meta.minQty > 0) {
+      const minScaled = Math.round(meta.minQty * 1000);
+      if (qtyScaled < minScaled) {
+        return {
+          valid: false,
+          error: `"${productLabel}" (${meta.unitName}) requires a minimum wholesale quantity of ${formatNumber(meta.minQty)} ${pluralizeUnit(meta.unitName, meta.minQty)}.`,
+          meta,
+        };
+      }
+    }
+
+    if (meta.multipleQty && meta.multipleQty > 0) {
+      const multScaled = Math.round(meta.multipleQty * 1000);
+      if (multScaled > 0 && qtyScaled % multScaled !== 0) {
+        return {
+          valid: false,
+          error: `"${productLabel}" (${meta.unitName}) wholesale quantity must be in multiples of ${formatNumber(meta.multipleQty)}.`,
+          meta,
+        };
+      }
+    }
+  }
+
+  return { valid: true, meta };
+}
+
+export function assertSaleLineValidForSaleType(
+  item: Parameters<typeof validateSaleLineForSaleType>[0],
+  unitName: string | undefined,
+  unitQuantity: number,
+  saleType: SaleType = 'retail'
+): SaleUnitRuleMeta {
+  const result = validateSaleLineForSaleType(item, unitName, unitQuantity, saleType);
+  if (!result.valid) {
+    throw new Error(result.error);
+  }
+  return result.meta;
 }
 
 export interface SelectablePurchaseUnit {

@@ -4,13 +4,20 @@ import type {
   PaymentMethod,
   Product,
   ProductTemplate,
+  SaleType,
   StaffCatalogItem,
   StaffMember,
   StaffSale,
   StaffSaleLine,
 } from '../types/shop';
 import { formatDateTimeKarachi, normalizeCustomerWhatsapp, roundMoneyUp } from '../utils/formatters';
-import { getAllowedSaleUnits, getEffectiveBaseUnit, roundStockQty } from '../utils/packaging';
+import {
+  assertSaleLineValidForSaleType,
+  getEffectiveBaseUnit,
+  getEffectiveSaleType,
+  roundStockQty,
+  sanitizePositiveRuleQty,
+} from '../utils/packaging';
 import { createStaffSale, toDeterministicStaffSaleId } from './staffService';
 
 const SESSION_CACHE_PREFIX = 'cm_offline_staff_session_';
@@ -37,6 +44,7 @@ export interface OfflineQueuedSaleItem {
   conversionFactor: number;
   baseQuantity: number;
   quantity: number;
+  saleType?: SaleType;
   salePricePerUnit: number;
   lineTotal: number;
 }
@@ -51,6 +59,7 @@ export interface OfflineQueuedSale {
   saleNumber: string;
   saleDate: string; // YYYY-MM-DD
   saleDateTime: string; // DD-MM-YYYY HH:mm
+  saleType?: SaleType;
   paymentMethod: PaymentMethod;
   customerWhatsapp?: string;
   notes: string;
@@ -268,28 +277,34 @@ export function saveCachedStaffCatalog(
 ): void {
   if (!shopId || !staffAuthUid) return;
   const key = catalogCacheKey(shopId, staffAuthUid);
-  const sanitized: StaffCatalogItem[] = items.map((item) => ({
-    id: item.id,
-    ownerUid: item.ownerUid,
-    productId: item.productId,
-    name: item.name,
-    categoryName: item.categoryName,
-    brandName: item.brandName,
-    salePrice: item.salePrice,
-    wholesalePrice: item.wholesalePrice ?? 0,
-    currentStock: item.currentStock,
-    unit: item.unit,
-    baseUnit: item.baseUnit || item.unit,
-    packagingUnits: Array.isArray(item.packagingUnits) ? item.packagingUnits : [],
-    originType: item.originType || '',
-    bottleSize: item.bottleSize || '',
-    storageLocation: item.storageLocation || '',
-    isReturnable: Boolean(item.isReturnable),
-    returnableUnitName: item.returnableUnitName || '',
-    depositPerReturnable: item.depositPerReturnable ?? 0,
-    isActive: item.isActive,
-    allowedStaffUids: Array.isArray(item.allowedStaffUids) ? item.allowedStaffUids : [],
-  }));
+  const sanitized: StaffCatalogItem[] = items.map((item) => {
+    const wholesaleMinQty = sanitizePositiveRuleQty(item.wholesaleMinQty);
+    const wholesaleMultipleQty = sanitizePositiveRuleQty(item.wholesaleMultipleQty);
+    return {
+      id: item.id,
+      ownerUid: item.ownerUid,
+      productId: item.productId,
+      name: item.name,
+      categoryName: item.categoryName,
+      brandName: item.brandName,
+      salePrice: item.salePrice,
+      wholesalePrice: item.wholesalePrice ?? 0,
+      ...(wholesaleMinQty !== undefined ? { wholesaleMinQty } : {}),
+      ...(wholesaleMultipleQty !== undefined ? { wholesaleMultipleQty } : {}),
+      currentStock: item.currentStock,
+      unit: item.unit,
+      baseUnit: item.baseUnit || item.unit,
+      packagingUnits: Array.isArray(item.packagingUnits) ? item.packagingUnits : [],
+      originType: item.originType || '',
+      bottleSize: item.bottleSize || '',
+      storageLocation: item.storageLocation || '',
+      isReturnable: Boolean(item.isReturnable),
+      returnableUnitName: item.returnableUnitName || '',
+      depositPerReturnable: item.depositPerReturnable ?? 0,
+      isActive: item.isActive,
+      allowedStaffUids: Array.isArray(item.allowedStaffUids) ? item.allowedStaffUids : [],
+    };
+  });
   try {
     const serialized = JSON.stringify(sanitized);
     // Reserve localStorage quota for pending offline sales queue; Firestore persistentLocalCache handles large catalogs
@@ -326,6 +341,7 @@ export function saveCachedStaffSales(
     saleNumber: s.saleNumber,
     saleDate: s.saleDate,
     saleDateTime: s.saleDateTime,
+    saleType: getEffectiveSaleType(s.saleType),
     paymentMethod: s.paymentMethod,
     totalAmount: s.totalAmount,
     totalQuantity: s.totalQuantity,
@@ -481,6 +497,7 @@ export function createAndEnqueueOfflineSale(
   effectiveCatalogMap: Map<string, StaffCatalogItem>,
   input: {
     saleDate: string;
+    saleType?: SaleType;
     paymentMethod: PaymentMethod;
     customerWhatsapp?: string;
     notes: string;
@@ -498,6 +515,7 @@ export function createAndEnqueueOfflineSale(
   if (!input.items.length) {
     throw new Error('Add at least one product to record a sale.');
   }
+  const effectiveSaleType = getEffectiveSaleType(input.saleType);
 
   const merged = new Map<
     string,
@@ -540,28 +558,26 @@ export function createAndEnqueueOfflineSale(
     if (prod.isActive === false) {
       throw new Error(`Selected product "${prod.name}" is inactive and cannot be sold.`);
     }
-    const allowedUnits = getAllowedSaleUnits(prod);
-    const matchedUnit =
-      (row.unitName
-        ? allowedUnits.find((u) => u.unitName.toLowerCase() === row.unitName.toLowerCase())
-        : undefined) || allowedUnits[0];
-    if (!matchedUnit) {
-      throw new Error(`Invalid unit selected for "${prod.name}".`);
-    }
+    const baseUnit = getEffectiveBaseUnit(prod);
+    const lineMeta = assertSaleLineValidForSaleType(
+      prod,
+      row.unitName || baseUnit,
+      row.unitQuantity,
+      effectiveSaleType
+    );
 
-    const conv = roundStockQty(matchedUnit.conversionQty || row.conversionFactor || 1);
+    const conv = roundStockQty(lineMeta.conversionQty || row.conversionFactor || 1);
     const baseQty = roundStockQty(row.unitQuantity * conv);
     const cumulativeBase = roundStockQty((totalBaseByProduct.get(prod.productId) || 0) + baseQty);
     totalBaseByProduct.set(prod.productId, cumulativeBase);
 
-    const baseUnit = getEffectiveBaseUnit(prod);
     if (cumulativeBase > prod.currentStock) {
       throw new Error(
         `Insufficient stock for "${prod.name}". Available: ${prod.currentStock} ${baseUnit}, Requested: ${cumulativeBase} ${baseUnit}.`
       );
     }
 
-    const unitSalePrice = Math.max(0, roundMoneyUp(matchedUnit.salePrice));
+    const unitSalePrice = Math.max(0, roundMoneyUp(lineMeta.unitPrice));
     const lineTotal = roundMoneyUp(row.unitQuantity * unitSalePrice);
     totalAmount = roundMoneyUp(totalAmount + lineTotal);
     totalQuantity = roundStockQty(totalQuantity + baseQty);
@@ -569,12 +585,13 @@ export function createAndEnqueueOfflineSale(
     lines.push({
       productId: prod.productId,
       productName: prod.name.trim().slice(0, 180),
-      unit: matchedUnit.unitName,
-      unitName: matchedUnit.unitName,
+      unit: lineMeta.unitName,
+      unitName: lineMeta.unitName,
       unitQuantity: row.unitQuantity,
       conversionFactor: conv,
       baseQuantity: baseQty,
       quantity: row.unitQuantity,
+      saleType: effectiveSaleType,
       salePricePerUnit: unitSalePrice,
       lineTotal,
     });
@@ -592,6 +609,7 @@ export function createAndEnqueueOfflineSale(
     saleNumber: generateOfflineSaleNumber(),
     saleDate: input.saleDate,
     saleDateTime: formatDateTimeKarachi(now),
+    saleType: effectiveSaleType,
     paymentMethod: input.paymentMethod,
     ...(cleanWhatsapp ? { customerWhatsapp: cleanWhatsapp } : {}),
     notes: (input.notes || '').trim().slice(0, 500),
@@ -665,6 +683,7 @@ export function applyPendingSalesToCatalog(
 }
 
 export function mapQueuedSaleToStaffSale(queued: OfflineQueuedSale): DisplayStaffSale {
+  const effectiveSaleType = getEffectiveSaleType(queued.saleType);
   const lines: StaffSaleLine[] = queued.items.map((i) => ({
     productId: i.productId,
     productName: i.productName,
@@ -673,6 +692,7 @@ export function mapQueuedSaleToStaffSale(queued: OfflineQueuedSale): DisplayStaf
     unitQuantity: i.unitQuantity ?? i.quantity,
     conversionFactor: i.conversionFactor ?? 1,
     baseQuantity: i.baseQuantity ?? i.quantity,
+    saleType: getEffectiveSaleType(i.saleType ?? effectiveSaleType),
     salePricePerUnit: i.salePricePerUnit,
     lineTotal: i.lineTotal,
   }));
@@ -684,6 +704,7 @@ export function mapQueuedSaleToStaffSale(queued: OfflineQueuedSale): DisplayStaf
     saleNumber: queued.saleNumber,
     saleDate: queued.saleDate,
     saleDateTime: queued.saleDateTime,
+    saleType: effectiveSaleType,
     paymentMethod: queued.paymentMethod,
     totalAmount: queued.totalAmount,
     totalQuantity: queued.totalQuantity,
@@ -772,6 +793,7 @@ export async function syncQueuedOfflineSales(
       try {
         const committedId = await createStaffSale(shopId, staff, {
           saleDate: item.saleDate,
+          saleType: getEffectiveSaleType(item.saleType),
           paymentMethod: item.paymentMethod,
           customerWhatsapp: item.customerWhatsapp,
           notes: item.notes,

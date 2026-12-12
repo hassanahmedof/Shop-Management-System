@@ -99,6 +99,8 @@ import type {
   BackupRecord,
   Brand,
   Category,
+  Customer,
+  CustomerPayment,
   Expense,
   ExpenseCategory,
   InventoryBatch,
@@ -145,6 +147,7 @@ export type ExtendedDateRangeCollection =
   | 'purchaseReturns'
   | 'ownerWithdrawals'
   | 'supplierCredits'
+  | 'customerPayments'
   | 'stockAdjustments';
 
 interface ShopDataContextValue {
@@ -152,6 +155,8 @@ interface ShopDataContextValue {
   categories: Category[];
   brands: Brand[];
   suppliers: Supplier[];
+  customers: Customer[];
+  customerPayments: CustomerPayment[];
   products: Product[];
   productTemplates: ProductTemplate[];
   sales: Sale[];
@@ -190,6 +195,9 @@ interface ShopDataContextValue {
   loadOlderSales: () => Promise<void>;
   hasOlderSales: boolean;
   loadingOlderSales: boolean;
+  loadOlderCustomerPayments: () => Promise<void>;
+  hasOlderCustomerPayments: boolean;
+  loadingOlderCustomerPayments: boolean;
   loadOlderPurchases: () => Promise<void>;
   hasOlderPurchases: boolean;
   loadingOlderPurchases: boolean;
@@ -236,10 +244,14 @@ export function ShopDataProvider({ children }: { children: ReactNode }) {
   const [categories, setCategories] = useState<Category[]>([]);
   const [brands, setBrands] = useState<Brand[]>([]);
   const [suppliers, setSuppliers] = useState<Supplier[]>([]);
+  const [customers, setCustomers] = useState<Customer[]>([]);
   const [products, setProducts] = useState<Product[]>([]);
   const [productTemplates, setProductTemplates] = useState<ProductTemplate[]>([]);
   const [liveSales, setLiveSales] = useState<Sale[]>([]);
+  const [openCreditSales, setOpenCreditSales] = useState<Sale[]>([]);
   const [historicalSales, setHistoricalSales] = useState<Sale[]>([]);
+  const [liveCustomerPayments, setLiveCustomerPayments] = useState<CustomerPayment[]>([]);
+  const [historicalCustomerPayments, setHistoricalCustomerPayments] = useState<CustomerPayment[]>([]);
   const [liveSaleItems, setLiveSaleItems] = useState<SaleItem[]>([]);
   const [historicalSaleItems, setHistoricalSaleItems] = useState<SaleItem[]>([]);
   const [livePurchases, setLivePurchases] = useState<Purchase[]>([]);
@@ -289,6 +301,8 @@ export function ShopDataProvider({ children }: { children: ReactNode }) {
   const [completenessStatus, setCompletenessStatus] = useState<ShopCompletenessStatus | null>(null);
   const [hasOlderSales, setHasOlderSales] = useState(false);
   const [loadingOlderSales, setLoadingOlderSales] = useState(false);
+  const [hasOlderCustomerPayments, setHasOlderCustomerPayments] = useState(false);
+  const [loadingOlderCustomerPayments, setLoadingOlderCustomerPayments] = useState(false);
   const [hasOlderPurchases, setHasOlderPurchases] = useState(false);
   const [loadingOlderPurchases, setLoadingOlderPurchases] = useState(false);
   const [hasOlderPurchaseReturns, setHasOlderPurchaseReturns] = useState(false);
@@ -434,6 +448,7 @@ function isStaffCatalogSameForIntelligence(
   });
   const olderCursorsRef = useRef<{
     sales: QueryDocumentSnapshot | null;
+    customerPayments: QueryDocumentSnapshot | null;
     purchases: QueryDocumentSnapshot | null;
     purchaseReturns: QueryDocumentSnapshot | null;
     supplierCredits: QueryDocumentSnapshot | null;
@@ -442,6 +457,7 @@ function isStaffCatalogSameForIntelligence(
     stockMovements: QueryDocumentSnapshot | null;
   }>({
     sales: null,
+    customerPayments: null,
     purchases: null,
     purchaseReturns: null,
     supplierCredits: null,
@@ -451,6 +467,7 @@ function isStaffCatalogSameForIntelligence(
   });
   const loadingOlderFlagsRef = useRef<{
     sales: boolean;
+    customerPayments: boolean;
     purchases: boolean;
     purchaseReturns: boolean;
     supplierCredits: boolean;
@@ -459,6 +476,7 @@ function isStaffCatalogSameForIntelligence(
     stockMovements: boolean;
   }>({
     sales: false,
+    customerPayments: false,
     purchases: false,
     purchaseReturns: false,
     supplierCredits: false,
@@ -491,6 +509,7 @@ function isStaffCatalogSameForIntelligence(
   const prevLiveLedgerRef = useRef<{
     shopId: string;
     liveSales: Sale[];
+    liveCustomerPayments: CustomerPayment[];
     liveSaleItems: SaleItem[];
     livePurchases: Purchase[];
     liveExpenses: Expense[];
@@ -512,7 +531,9 @@ function isStaffCatalogSameForIntelligence(
   } | null>(null);
 
   const resetGroup2LedgerState = useCallback(() => {
+    setOpenCreditSales([]);
     setHistoricalSales([]);
+    setHistoricalCustomerPayments([]);
     setHistoricalSaleItems([]);
     setUnpaidPurchases([]);
     setHistoricalPurchases([]);
@@ -528,6 +549,7 @@ function isStaffCatalogSameForIntelligence(
     setRangeLoadingCount(0);
     setCompletenessStatus(null);
     setHasOlderSales(false);
+    setHasOlderCustomerPayments(false);
     setHasOlderPurchases(false);
     setHasOlderPurchaseReturns(false);
     setHasOlderSupplierCredits(false);
@@ -535,6 +557,7 @@ function isStaffCatalogSameForIntelligence(
     setHasOlderExpenses(false);
     setHasOlderStockMovements(false);
     setLoadingOlderSales(false);
+    setLoadingOlderCustomerPayments(false);
     setLoadingOlderPurchases(false);
     setLoadingOlderPurchaseReturns(false);
     setLoadingOlderSupplierCredits(false);
@@ -543,6 +566,7 @@ function isStaffCatalogSameForIntelligence(
     setLoadingOlderStockMovements(false);
     olderCursorsRef.current = {
       sales: null,
+      customerPayments: null,
       purchases: null,
       purchaseReturns: null,
       supplierCredits: null,
@@ -552,6 +576,7 @@ function isStaffCatalogSameForIntelligence(
     };
     loadingOlderFlagsRef.current = {
       sales: false,
+      customerPayments: false,
       purchases: false,
       purchaseReturns: false,
       supplierCredits: false,
@@ -578,6 +603,8 @@ function isStaffCatalogSameForIntelligence(
       setLoading(true);
       setLiveListenersSettled(false);
       resetGroup2LedgerState();
+      setCustomers([]);
+      setLiveCustomerPayments([]);
       setLivePurchaseReturns([]);
       setLiveSupplierCredits([]);
       setLiveOwnerWithdrawals([]);
@@ -600,6 +627,8 @@ function isStaffCatalogSameForIntelligence(
       setCategories([]);
       setBrands([]);
       setSuppliers([]);
+      setCustomers([]);
+      setLiveCustomerPayments([]);
       setProducts([]);
       setProductTemplates([]);
       setLiveSales([]);
@@ -865,7 +894,7 @@ function isStaffCatalogSameForIntelligence(
     }
 
     let settledCount = 0;
-    const totalListeners = ENABLE_GROUP2_WINDOWING ? 25 : 24;
+    const totalListeners = ENABLE_GROUP2_WINDOWING ? 28 : 26;
     const markSettled = () => {
       settledCount += 1;
       if (settledCount >= totalListeners) {
@@ -968,6 +997,7 @@ function isStaffCatalogSameForIntelligence(
         protectEmptyOfflineCache: Boolean(cachedOwnerCatalogRef.current?.hasBrands),
       }),
       listenList<Supplier>('suppliers', setSuppliers),
+      listenList<Customer>('customers', setCustomers),
       listenList<Product>('products', setProducts, {
         protectEmptyOfflineCache: Boolean(cachedOwnerCatalogRef.current?.hasProducts),
       }),
@@ -985,6 +1015,16 @@ function isStaffCatalogSameForIntelligence(
             }
           : {}),
       }),
+      ...(ENABLE_GROUP2_WINDOWING
+        ? [
+            listenList<Sale>('sales', setOpenCreditSales, {
+              extraConstraints: [
+                where('balanceDue', '>', 0),
+                orderBy('balanceDue', 'desc'),
+              ],
+            }),
+          ]
+        : []),
       listenList<SaleItem>('saleItems', setLiveSaleItems, {
         transitionOnUpdates: true,
         ...(ENABLE_GROUP2_WINDOWING
@@ -1052,6 +1092,16 @@ function isStaffCatalogSameForIntelligence(
               extraConstraints: [
                 where('withdrawalDate', '>=', hotWindowCutoffIso),
                 orderBy('withdrawalDate', 'desc'),
+              ],
+            }
+          : {}),
+      }),
+      listenList<CustomerPayment>('customerPayments', setLiveCustomerPayments, {
+        ...(ENABLE_GROUP2_WINDOWING
+          ? {
+              extraConstraints: [
+                where('paymentDate', '>=', hotWindowCutoffIso),
+                orderBy('paymentDate', 'desc'),
               ],
             }
           : {}),
@@ -1250,12 +1300,21 @@ function isStaffCatalogSameForIntelligence(
     };
   }, []);
 
-  const sales = useMemo(
+  const sales = useMemo(() => {
+    if (!ENABLE_GROUP2_WINDOWING) return liveSales;
+    const openUnpaid = openCreditSales.filter((s) => s.status !== 'cancelled');
+    return mergeLedgerCollections(
+      mergeLedgerCollections(liveSales, openUnpaid),
+      historicalSales
+    );
+  }, [liveSales, openCreditSales, historicalSales]);
+
+  const customerPayments = useMemo(
     () =>
       ENABLE_GROUP2_WINDOWING
-        ? mergeLedgerCollections(liveSales, historicalSales)
-        : liveSales,
-    [liveSales, historicalSales]
+        ? mergeLedgerCollections(liveCustomerPayments, historicalCustomerPayments)
+        : liveCustomerPayments,
+    [liveCustomerPayments, historicalCustomerPayments]
   );
 
   const saleItems = useMemo(
@@ -1479,7 +1538,9 @@ function isStaffCatalogSameForIntelligence(
                     ? 'returnDate'
                     : col === 'ownerWithdrawals'
                       ? 'withdrawalDate'
-                      : HISTORICAL_LEDGER_DATE_FIELDS[col];
+                      : col === 'customerPayments'
+                        ? 'paymentDate'
+                        : HISTORICAL_LEDGER_DATE_FIELDS[col];
                 const rows = await fetchDateRangeCollection<{ id: string }>(
                   targetShopId,
                   col,
@@ -1498,6 +1559,13 @@ function isStaffCatalogSameForIntelligence(
                   if (col === 'sales') {
                     setHistoricalSales((prev) =>
                       mergeLedgerCollections(rows as Sale[], prev).slice(0, RANGE_CACHE_MAX_DOCS)
+                    );
+                  } else if (col === 'customerPayments') {
+                    setHistoricalCustomerPayments((prev) =>
+                      mergeLedgerCollections(rows as CustomerPayment[], prev).slice(
+                        0,
+                        RANGE_CACHE_MAX_DOCS
+                      )
                     );
                   } else if (col === 'saleItems') {
                     setHistoricalSaleItems((prev) =>
@@ -1843,6 +1911,46 @@ function isStaffCatalogSameForIntelligence(
     }
   }, [sessionRole, shopId, hotWindowCutoffIso]);
 
+  const loadOlderCustomerPayments = useCallback(async () => {
+    if (
+      !ENABLE_GROUP2_WINDOWING ||
+      sessionRole !== 'owner' ||
+      !shopId ||
+      loadingOlderFlagsRef.current.customerPayments
+    ) {
+      return;
+    }
+    loadingOlderFlagsRef.current.customerPayments = true;
+    setLoadingOlderCustomerPayments(true);
+    try {
+      const res = await fetchPaginatedCollectionPage<CustomerPayment>(
+        shopId,
+        'customerPayments',
+        'paymentDate',
+        {
+          pageSize: DEFAULT_CURSOR_PAGE_SIZE,
+          afterDoc: olderCursorsRef.current.customerPayments,
+          direction: 'desc',
+          extraConstraints: [where('paymentDate', '<', hotWindowCutoffIso)],
+        }
+      );
+      olderCursorsRef.current.customerPayments = res.lastDoc;
+      setHasOlderCustomerPayments(res.hasMore);
+      if (res.items.length > 0) {
+        setHistoricalCustomerPayments((prev) => mergeLedgerCollections(prev, res.items));
+      }
+    } catch (err) {
+      if (isNetworkOrOfflineError(err)) {
+        console.warn('Load older customer payments skipped while offline/unavailable:', err);
+        return;
+      }
+      throw err;
+    } finally {
+      loadingOlderFlagsRef.current.customerPayments = false;
+      setLoadingOlderCustomerPayments(false);
+    }
+  }, [sessionRole, shopId, hotWindowCutoffIso]);
+
   const loadOlderSupplierCredits = useCallback(async () => {
     if (
       !ENABLE_GROUP2_WINDOWING ||
@@ -2018,6 +2126,7 @@ function isStaffCatalogSameForIntelligence(
       prevLiveLedgerRef.current = {
         shopId,
         liveSales,
+        liveCustomerPayments,
         liveSaleItems,
         livePurchases,
         liveExpenses,
@@ -2098,6 +2207,7 @@ function isStaffCatalogSameForIntelligence(
       const probeOlderExists = async (
         colName:
           | 'sales'
+          | 'customerPayments'
           | 'purchases'
           | 'expenses'
           | 'stockMovements'
@@ -2140,6 +2250,7 @@ function isStaffCatalogSameForIntelligence(
 
       void Promise.all([
         probeOlderExists('sales', 'saleDate').then(setHasOlderSales),
+        probeOlderExists('customerPayments', 'paymentDate').then(setHasOlderCustomerPayments),
         probeOlderExists('purchases', 'purchaseDate').then(setHasOlderPurchases),
         probeOlderExists('purchaseReturns', 'returnDate').then(setHasOlderPurchaseReturns),
         probeExhaustedCreditsExists().then(setHasOlderSupplierCredits),
@@ -2155,6 +2266,7 @@ function isStaffCatalogSameForIntelligence(
       prevLiveLedgerRef.current = {
         shopId,
         liveSales,
+        liveCustomerPayments,
         liveSaleItems,
         livePurchases,
         liveExpenses,
@@ -2169,6 +2281,7 @@ function isStaffCatalogSameForIntelligence(
 
     const changedCols: ExtendedDateRangeCollection[] = [];
     if (prev.liveSales !== liveSales) changedCols.push('sales');
+    if (prev.liveCustomerPayments !== liveCustomerPayments) changedCols.push('customerPayments');
     if (prev.liveSaleItems !== liveSaleItems) changedCols.push('saleItems');
     if (prev.livePurchases !== livePurchases) changedCols.push('purchases');
     if (prev.liveExpenses !== liveExpenses) changedCols.push('expenses');
@@ -2181,6 +2294,7 @@ function isStaffCatalogSameForIntelligence(
     prevLiveLedgerRef.current = {
       shopId,
       liveSales,
+      liveCustomerPayments,
       liveSaleItems,
       livePurchases,
       liveExpenses,
@@ -2225,6 +2339,7 @@ function isStaffCatalogSameForIntelligence(
     liveListenersSettled,
     hotWindowCutoffIso,
     liveSales,
+    liveCustomerPayments,
     liveSaleItems,
     livePurchases,
     liveExpenses,
@@ -2694,6 +2809,19 @@ function isStaffCatalogSameForIntelligence(
     () => [...suppliers].sort((a, b) => a.name.localeCompare(b.name)),
     [suppliers]
   );
+  const sortedCustomers = useMemo(
+    () => [...customers].sort((a, b) => a.name.localeCompare(b.name)),
+    [customers]
+  );
+  const sortedCustomerPayments = useMemo(
+    () =>
+      [...customerPayments].sort(
+        (a, b) =>
+          b.paymentDate.localeCompare(a.paymentDate) ||
+          timestampToMillis(b.createdAt) - timestampToMillis(a.createdAt)
+      ),
+    [customerPayments]
+  );
   const sortedProducts = useMemo(
     () => [...products].sort((a, b) => a.name.localeCompare(b.name)),
     [products]
@@ -2811,6 +2939,8 @@ function isStaffCatalogSameForIntelligence(
       categories: sortedCategories,
       brands: sortedBrands,
       suppliers: sortedSuppliers,
+      customers: sortedCustomers,
+      customerPayments: sortedCustomerPayments,
       products: sortedProducts,
       productTemplates: sortedProductTemplates,
       sales: sortedSales,
@@ -2845,6 +2975,9 @@ function isStaffCatalogSameForIntelligence(
       loadOlderSales,
       hasOlderSales,
       loadingOlderSales,
+      loadOlderCustomerPayments,
+      hasOlderCustomerPayments,
+      loadingOlderCustomerPayments,
       loadOlderPurchases,
       hasOlderPurchases,
       loadingOlderPurchases,
@@ -2880,6 +3013,8 @@ function isStaffCatalogSameForIntelligence(
       sortedCategories,
       sortedBrands,
       sortedSuppliers,
+      sortedCustomers,
+      sortedCustomerPayments,
       sortedProducts,
       sortedProductTemplates,
       sortedSales,
@@ -2914,6 +3049,9 @@ function isStaffCatalogSameForIntelligence(
       loadOlderSales,
       hasOlderSales,
       loadingOlderSales,
+      loadOlderCustomerPayments,
+      hasOlderCustomerPayments,
+      loadingOlderCustomerPayments,
       loadOlderPurchases,
       hasOlderPurchases,
       loadingOlderPurchases,

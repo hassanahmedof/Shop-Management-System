@@ -53,6 +53,7 @@ import {
   getMonthKey,
   roundMoney,
 } from '../utils/formatters';
+import { getEffectiveSaleType } from '../utils/packaging';
 import {
   ALL_STAFF_FILTER_ID,
   buildSellerFilterOptions,
@@ -1406,6 +1407,7 @@ export function StaffManagementPage() {
                     const items = saleItemsBySaleId.get(sale.id) || [];
                     const summaryText = items.map(formatSaleItemLabel).join(', ');
                     const isCancelled = sale.status === 'cancelled';
+                    const isWholesale = getEffectiveSaleType(sale.saleType) === 'wholesale';
 
                     return (
                       <tr key={sale.id} className={`hover:bg-[var(--cm-bg-hover)] ${isCancelled ? 'opacity-60' : ''}`}>
@@ -1413,7 +1415,12 @@ export function StaffManagementPage() {
                           {sale.saleDateTime || formatDateDDMMYYYY(sale.saleDate)}
                         </td>
                         <td className="py-2 px-3 font-mono-num text-xs font-medium text-[var(--cm-text-primary)] whitespace-nowrap">
-                          {sale.saleNumber}
+                          <span>{sale.saleNumber}</span>
+                          {isWholesale && (
+                            <span className="ml-1.5 px-1.5 py-0.5 rounded bg-[var(--cm-info-soft)] text-[var(--cm-info)] text-[10px] font-semibold uppercase">
+                              Wholesale
+                            </span>
+                          )}
                         </td>
                         <td className="py-2 px-3 font-medium text-[var(--cm-text-primary)] whitespace-nowrap">
                           {formatSaleSellerLabel(sale)}
@@ -1450,13 +1457,23 @@ export function StaffManagementPage() {
                 const items = saleItemsBySaleId.get(sale.id) || [];
                 const summaryText = items.map(formatSaleItemLabel).join(', ');
                 const isCancelled = sale.status === 'cancelled';
+                const isWholesale = getEffectiveSaleType(sale.saleType) === 'wholesale';
 
                 return (
                   <CompactExpandableRow
                     key={sale.id}
                     dimmed={isCancelled}
-                    title={`${sale.saleNumber} · ${formatSaleSellerLabel(sale)}`}
-                    subtitle={`${sale.saleDateTime || formatDateDDMMYYYY(sale.saleDate)} · ${sale.paymentMethod}`}
+                    title={
+                      <span className="flex items-center gap-1.5 truncate">
+                        <span>{sale.saleNumber} · {formatSaleSellerLabel(sale)}</span>
+                        {isWholesale && (
+                          <span className="px-1.5 py-0.5 rounded bg-[var(--cm-info-soft)] text-[var(--cm-info)] text-[10px] font-semibold uppercase shrink-0">
+                            Wholesale
+                          </span>
+                        )}
+                      </span>
+                    }
+                    subtitle={`${sale.saleDateTime || formatDateDDMMYYYY(sale.saleDate)} · ${isWholesale ? 'Wholesale' : 'Retail'} · ${sale.paymentMethod}`}
                     rightPrimary={formatPKR(sale.totalAmount)}
                     rightSecondary={
                       <span className={isCancelled ? 'text-[var(--cm-danger)]' : 'text-[var(--cm-success)]'}>

@@ -79,6 +79,8 @@ export function DashboardPage({ onNavigate }: DashboardPageProps) {
     stockAdjustments = [],
     stockAdjustmentsHasMore,
     suppliers = [],
+    customers = [],
+    customerPayments = [],
     auditLogs,
     settings,
     loading,
@@ -140,6 +142,8 @@ export function DashboardPage({ onNavigate }: DashboardPageProps) {
       ownerWithdrawals,
       stockAdjustments,
       suppliers,
+      customers,
+      customerPayments,
     });
     if (!lifetimeKPIs) return base;
     const netPurchases = roundMoney(
@@ -153,6 +157,12 @@ export function DashboardPage({ onNavigate }: DashboardPageProps) {
       overallRevenue: lifetimeKPIs.overallRevenue,
       overallCogs: lifetimeKPIs.overallCogs,
       overallGrossProfit: lifetimeKPIs.overallGrossProfit,
+      retailSales: lifetimeKPIs.retailRevenue,
+      retailProfit: lifetimeKPIs.retailGrossProfit,
+      wholesaleSales: lifetimeKPIs.wholesaleRevenue,
+      wholesaleProfit: lifetimeKPIs.wholesaleGrossProfit,
+      totalCustomerReceivables: lifetimeKPIs.totalReceivables,
+      totalCustomerCollections: lifetimeKPIs.totalCustomerPaymentsCollected,
       totalExpenses: lifetimeKPIs.totalExpenses,
       totalPurchases: lifetimeKPIs.totalPurchases,
       monthlyDamagedExpiredMissingCost: lifetimeKPIs.monthlyDamagedExpiredMissingCost,
@@ -184,6 +194,8 @@ export function DashboardPage({ onNavigate }: DashboardPageProps) {
     ownerWithdrawals,
     stockAdjustments,
     suppliers,
+    customers,
+    customerPayments,
     lifetimeKPIs,
   ]);
 
@@ -386,6 +398,30 @@ export function DashboardPage({ onNavigate }: DashboardPageProps) {
       tone: 'neutral',
     },
     { label: 'Inventory Value (FIFO)', value: formatPKR(summary.totalInventoryValue), tone: 'neutral' },
+    ...(summary.wholesaleSales > 0 || summary.retailSales > 0
+      ? [
+          { label: 'Retail Sales', value: formatPKR(summary.retailSales), tone: 'neutral' },
+          { label: 'Wholesale Sales', value: formatPKR(summary.wholesaleSales), tone: 'neutral' },
+        ]
+      : []),
+    ...(summary.totalCustomerReceivables > 0 || summary.wholesaleSales > 0
+      ? [
+          {
+            label: 'Customer Receivables',
+            value: formatPKR(summary.totalCustomerReceivables),
+            tone: summary.totalCustomerReceivables > 0 ? 'negative' : 'positive',
+          },
+        ]
+      : []),
+    ...(summary.totalCustomerCollections > 0
+      ? [
+          {
+            label: 'Customer Collections',
+            value: formatPKR(summary.totalCustomerCollections),
+            tone: 'positive',
+          },
+        ]
+      : []),
     ...(summary.availableSupplierCredits > 0
       ? [{ label: 'Supplier Credits', value: formatPKR(summary.availableSupplierCredits), tone: 'positive' }]
       : []),

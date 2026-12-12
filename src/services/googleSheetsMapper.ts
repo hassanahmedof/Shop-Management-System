@@ -3,6 +3,8 @@ import type { SheetCellValue, SheetSyncPayload, SheetTabName } from '../../share
 import type {
   Brand,
   Category,
+  Customer,
+  CustomerPayment,
   Expense,
   Product,
   Purchase,
@@ -40,6 +42,8 @@ export interface ShopSnapshotData {
   stockMovements: StockMovement[];
   stockAdjustments: StockAdjustment[];
   suppliers: Supplier[];
+  customers?: Customer[];
+  customerPayments?: CustomerPayment[];
   categories: Category[];
   brands: Brand[];
   staffMembers: StaffMember[];
@@ -155,28 +159,48 @@ export function mapInventoryRows(products: Product[]): SheetCellValue[][] {
 export function mapSalesRows(sales: Sale[]): SheetCellValue[][] {
   return [...sales]
     .sort((a, b) => a.saleDate.localeCompare(b.saleDate) || a.saleNumber.localeCompare(b.saleNumber))
-    .map((s) => [
-      s.id,
-      formatDateDDMMYYYY(s.saleDate),
-      formatSaleSellerLabel(s),
-      roundMoney(s.totalAmount),
-      s.paymentMethod,
-      s.totalQuantity,
-      s.notes || '',
-      s.status === 'cancelled' ? 'Cancelled' : 'Completed',
-      formatTsDateTime(s.createdAt) || s.saleDateTime || formatDateDDMMYYYY(s.saleDate),
-      s.customerWhatsapp || '',
-    ]);
+    .map((s) => {
+      const isCancelled = s.status === 'cancelled';
+      const amountPaid = roundMoney(s.amountPaid ?? (isCancelled ? 0 : s.totalAmount));
+      const balanceDue = roundMoney(s.balanceDue ?? 0);
+      const payStatus = isCancelled
+        ? 'Cancelled'
+        : s.paymentStatus === 'unpaid'
+        ? 'Unpaid'
+        : s.paymentStatus === 'partial'
+        ? 'Partial'
+        : 'Paid';
+
+      return [
+        s.id,
+        formatDateDDMMYYYY(s.saleDate),
+        formatSaleSellerLabel(s),
+        roundMoney(s.totalAmount),
+        s.paymentMethod,
+        s.totalQuantity,
+        s.notes || '',
+        isCancelled ? 'Cancelled' : 'Completed',
+        formatTsDateTime(s.createdAt) || s.saleDateTime || formatDateDDMMYYYY(s.saleDate),
+        s.customerWhatsapp || '',
+        s.saleType === 'wholesale' ? 'Wholesale' : 'Retail',
+        s.customerName || '',
+        amountPaid,
+        balanceDue,
+        payStatus,
+      ];
+    });
 }
 
 export function mapSalesDetailsRows(saleItems: SaleItem[], sales: Sale[]): SheetCellValue[][] {
   const saleStaffMap = new Map<string, string>();
   const saleRoleMap = new Map<string, Sale['recordedByRole']>();
   const saleStatusMap = new Map<string, Sale['status']>();
+  const saleTypeMap = new Map<string, Sale['saleType']>();
   for (const s of sales) {
     saleStaffMap.set(s.id, formatSaleSellerLabel(s));
     saleRoleMap.set(s.id, s.recordedByRole);
     saleStatusMap.set(s.id, s.status);
+    saleTypeMap.set(s.id, s.saleType);
   }
 
   return [...saleItems]
@@ -192,6 +216,7 @@ export function mapSalesDetailsRows(saleItems: SaleItem[], sales: Sale[]): Sheet
           staffName: item.staffName,
           recordedByRole: saleRoleMap.get(item.saleId),
         });
+      const effectiveSaleType = item.saleType || saleTypeMap.get(item.saleId) || 'retail';
       return [
         item.id,
         item.saleId,
@@ -205,6 +230,7 @@ export function mapSalesDetailsRows(saleItems: SaleItem[], sales: Sale[]): Sheet
         roundMoney(item.lineProfit),
         sellerLabel,
         isCancelled ? 'Cancelled' : 'Completed',
+        effectiveSaleType === 'wholesale' ? 'Wholesale' : 'Retail',
       ];
     });
 }
@@ -308,6 +334,80 @@ export function mapSuppliersRows(suppliers: Supplier[]): SheetCellValue[][] {
       roundMoney(s.totalPaid),
       roundMoney(s.outstandingBalance),
     ]);
+}
+
+export function mapCustomersRows(
+  customers: Customer[],
+  sales: Sale[] = [],
+  customerPayments: CustomerPayment[] = []
+): SheetCellValue[][] {
+  const lastPurchaseByCustomer = new Map<string, string>();
+  for (const s of sales) {
+    if (s.status === 'cancelled' || !s.customerId || !s.saleDate) continue;
+    const prev = lastPurchaseByCustomer.get(s.customerId) || '';
+    if (s.saleDate > prev) {
+      lastPurchaseByCustomer.set(s.customerId, s.saleDate);
+    }
+  }
+
+  const lastPaymentByCustomer = new Map<string, string>();
+  for (const cp of customerPayments) {
+    if (!cp.customerId || !cp.paymentDate) continue;
+    const prev = lastPaymentByCustomer.get(cp.customerId) || '';
+    if (cp.paymentDate > prev) {
+      lastPaymentByCustomer.set(cp.customerId, cp.paymentDate);
+    }
+  }
+
+  return [...customers]
+    .sort((a, b) => a.name.localeCompare(b.name))
+    .map((c) => {
+      const lastPurchaseIso = lastPurchaseByCustomer.get(c.id) || '';
+      const lastPaymentIso = lastPaymentByCustomer.get(c.id) || '';
+      return [
+        c.id,
+        c.name,
+        c.phone || '',
+        c.address || '',
+        typeof c.creditLimit === 'number' && c.creditLimit > 0 ? roundMoney(c.creditLimit) : '',
+        roundMoney(c.totalBilled),
+        roundMoney(c.totalPaid),
+        roundMoney(c.outstandingBalance),
+        lastPurchaseIso ? formatDateDDMMYYYY(lastPurchaseIso) : '',
+        lastPaymentIso ? formatDateDDMMYYYY(lastPaymentIso) : '',
+        c.isActive === false ? 'Inactive' : 'Active',
+      ];
+    });
+}
+
+export function mapCustomerPaymentsRows(customerPayments: CustomerPayment[]): SheetCellValue[][] {
+  return [...customerPayments]
+    .sort(
+      (a, b) =>
+        a.paymentDate.localeCompare(b.paymentDate) ||
+        (a.paymentNumber || a.id).localeCompare(b.paymentNumber || b.id)
+    )
+    .map((p) => {
+      const appliedLabel =
+        p.allocations && p.allocations.length > 0
+          ? p.allocations
+              .map((a) => `${a.saleNumber} (${roundMoney(a.amountApplied)})`)
+              .join(', ')
+          : p.saleNumber
+          ? `Bill ${p.saleNumber}`
+          : 'FIFO Balance Payment';
+      return [
+        p.id,
+        formatDateDDMMYYYY(p.paymentDate),
+        p.customerId,
+        p.customerName,
+        roundMoney(p.amount),
+        p.paymentMethod,
+        appliedLabel,
+        p.recordedBy || '',
+        p.notes || '',
+      ];
+    });
 }
 
 export function mapCategoriesAndBrandsRows(
@@ -958,6 +1058,16 @@ export function buildSheetSyncPayload(
     payload['Stock Adjustments'] = mapStockAdjustmentsRows(data.stockAdjustments);
   }
   if (include('Suppliers')) payload['Suppliers'] = mapSuppliersRows(data.suppliers);
+  if (include('Customers')) {
+    payload['Customers'] = mapCustomersRows(
+      data.customers || [],
+      data.sales,
+      data.customerPayments || []
+    );
+  }
+  if (include('Customer Payments')) {
+    payload['Customer Payments'] = mapCustomerPaymentsRows(data.customerPayments || []);
+  }
   if (include('Categories & Brands')) {
     payload['Categories & Brands'] = mapCategoriesAndBrandsRows(data.categories, data.brands);
   }
@@ -988,6 +1098,8 @@ export function countSheetSyncRecords(
   if (include('Stock Movements')) total += data.stockMovements.length;
   if (include('Stock Adjustments')) total += data.stockAdjustments.length;
   if (include('Suppliers')) total += data.suppliers.length;
+  if (include('Customers')) total += (data.customers || []).length;
+  if (include('Customer Payments')) total += (data.customerPayments || []).length;
   if (include('Categories & Brands')) total += data.categories.length + data.brands.length;
 
   const needDaily = include('Daily Summary');

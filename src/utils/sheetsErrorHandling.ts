@@ -112,7 +112,7 @@ export function buildPolicyEnforcedResolution(
       'Google’s Advanced Protection Program (or Workspace API Control) automatically rejects third-party web OAuth requests for sensitive Drive/Sheets scopes with "Error 400: policy_enforced". Your shop data in Firebase remains 100% safe.',
     steps: [
       'Option A (Recommended): Configure a server-side Google Service Account (GOOGLE_SERVICE_ACCOUNT_JSON) in your server secrets, share your Google Sheet with that Service Account email as Editor, and sync automatically without browser OAuth.',
-      'Option B (Instant Local Sync): Click "Export All 14 Tabs (.xlsx)" below to download a complete Excel workbook matching CareMart Shop Manager – Business Records, ready for Excel or manual Google Sheets import.',
+      'Option B (Instant Local Sync): Click "Export All 16 Tabs (.xlsx)" below to download a complete Excel workbook matching CareMart Shop Manager – Business Records, ready for Excel or manual Google Sheets import.',
       'Option C: Authorize Google Sheets using a standard (non-Advanced Protection) manager Google account if preferred.',
     ],
     suggestAlternatives: true,
@@ -156,7 +156,7 @@ export function classifyGoogleAuthError(
           'Either the popup was closed manually, or Google displayed an Error 400: policy_enforced / access blocked screen inside the popup window.',
         steps: [
           'If you closed it accidentally, click "Authorize & Connect Google Sheets" to try again.',
-          'If Google showed "Error 400: policy_enforced" (Advanced Protection Program), switch to the Server Service Account setup or download the 14-Tab Excel Workbook (.xlsx) below.',
+          'If Google showed "Error 400: policy_enforced" (Advanced Protection Program), switch to the Server Service Account setup or download the 16-Tab Excel Workbook (.xlsx) below.',
         ],
         suggestAlternatives: true,
         possiblePolicyBlock: true,
@@ -264,7 +264,7 @@ export function classifyGoogleAuthError(
       context === 'sheets_oauth'
         ? [
             'Retry "Authorize & Connect Google Sheets" and ensure the spreadsheets permission checkbox is checked.',
-            'If blocked by Google policy or Advanced Protection, use a Server Service Account or export the 14-Tab Excel Workbook (.xlsx).',
+            'If blocked by Google policy or Advanced Protection, use a Server Service Account or export the 16-Tab Excel Workbook (.xlsx).',
           ]
         : ['Try signing in again, or check Firebase Authentication Google provider configuration.'],
     suggestAlternatives: context === 'sheets_oauth',
@@ -310,7 +310,7 @@ export function classifySheetsSyncError(params: {
       steps: [
         'Continue recording sales, purchases, and expenses normally — nothing is lost.',
         'Once online, CareMart automatically flushes all queued worksheets.',
-        'Need an offline spreadsheet file right now? Download the 14-Tab Excel Workbook (.xlsx) below.',
+        'Need an offline spreadsheet file right now? Download the 16-Tab Excel Workbook (.xlsx) below.',
       ],
       suggestAlternatives: true,
       possiblePolicyBlock: false,
@@ -332,7 +332,7 @@ export function classifySheetsSyncError(params: {
       steps: [
         'Paste the complete unmodified JSON key downloaded from Google Cloud Console → IAM & Admin → Service Accounts into GOOGLE_SERVICE_ACCOUNT_JSON.',
         'Click "Re-check Server Config" below once updated.',
-        'Meanwhile, you can still export all 14 business tabs to Excel (.xlsx) below.',
+        'Meanwhile, you can still export all 16 business tabs to Excel (.xlsx) below.',
       ],
       suggestAlternatives: true,
       possiblePolicyBlock: false,
@@ -353,7 +353,7 @@ export function classifySheetsSyncError(params: {
       steps: [
         'Click "Authorize & Connect Google Sheets" to reconnect with your Google account.',
         'If your Google account uses Advanced Protection (Error 400: policy_enforced), configure GOOGLE_SERVICE_ACCOUNT_JSON on the server so sync remains unattended across reloads.',
-        'Or export all 14 tabs instantly as an Excel (.xlsx) workbook anytime.',
+        'Or export all 16 tabs instantly as an Excel (.xlsx) workbook anytime.',
       ],
       suggestAlternatives: true,
       possiblePolicyBlock: false,
@@ -403,7 +403,7 @@ export function classifySheetsSyncError(params: {
         : [
             'Verify you own or have Editor permission on the linked spreadsheet.',
             'Click "Reconnect Google Sheets" and approve the spreadsheets permission.',
-            'Alternatively, use a Server Service Account or export the 14-Tab Excel Workbook (.xlsx).',
+            'Alternatively, use a Server Service Account or export the 16-Tab Excel Workbook (.xlsx).',
           ],
       suggestAlternatives: true,
       possiblePolicyBlock: false,
@@ -423,7 +423,7 @@ export function classifySheetsSyncError(params: {
         params.serviceAccountConfigured && params.serviceAccountEmail
           ? `Make sure the sheet is shared as Editor with ${params.serviceAccountEmail}.`
           : 'Check that the spreadsheet still exists in Google Drive.',
-        'Paste a valid Google Sheets URL or ID in "Link Existing Google Spreadsheet" or click "Initialize Business Records Spreadsheet" to create a fresh 14-tab sheet.',
+        'Paste a valid Google Sheets URL or ID in "Link Existing Google Spreadsheet" or click "Initialize Business Records Spreadsheet" to create a fresh 16-tab sheet.',
       ],
       suggestAlternatives: true,
       possiblePolicyBlock: false,
@@ -458,7 +458,7 @@ export function classifySheetsSyncError(params: {
     cause: 'Temporary Google API communication failure or configuration mismatch.',
     steps: [
       'Click "Retry Queued Sync" to push pending Firebase records.',
-      'If the problem persists, verify your spreadsheet link or download the 14-Tab Excel Workbook (.xlsx) below.',
+      'If the problem persists, verify your spreadsheet link or download the 16-Tab Excel Workbook (.xlsx) below.',
     ],
     suggestAlternatives: true,
     possiblePolicyBlock: false,

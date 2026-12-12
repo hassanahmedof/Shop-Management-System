@@ -1,4 +1,4 @@
-import type { PaymentMethod } from '../src/types/shop.ts';
+import type { PaymentMethod, SalePaymentStatus, SaleType } from '../src/types/shop.ts';
 
 export interface DiscordNotificationItem {
   productName: string;
@@ -14,8 +14,13 @@ export interface DiscordSaleNotificationPayload {
   saleId: string;
   saleDate: string;
   saleDateTime: string;
+  saleType?: SaleType;
+  customerName?: string;
   staffName: string;
   paymentMethod: PaymentMethod;
+  amountPaid?: number;
+  balanceDue?: number;
+  paymentStatus?: SalePaymentStatus;
   items: DiscordNotificationItem[];
   totalAmount: number;
   totalProfit?: number;

@@ -12,6 +12,8 @@ import {
 import type {
   Brand,
   Category,
+  Customer,
+  CustomerPayment,
   ExpenseCategory,
   InventoryBatch,
   OwnerWithdrawal,
@@ -39,6 +41,8 @@ export interface ManualBackupSnapshotInput {
   brands: Brand[];
   productTemplates?: ProductTemplate[];
   suppliers: Supplier[];
+  customers?: Customer[];
+  customerPayments?: CustomerPayment[];
   products: Product[];
   expenseCategories: ExpenseCategory[];
   inventoryBatches?: InventoryBatch[];
@@ -71,6 +75,8 @@ export async function buildPaginatedManualBackupPayload(
       brands: input.brands,
       productTemplates: input.productTemplates,
       suppliers: input.suppliers,
+      customers: input.customers,
+      customerPayments: input.customerPayments,
       products: input.products,
       expenseCategories: input.expenseCategories,
       inventoryBatches: input.inventoryBatches,
@@ -93,6 +99,8 @@ export async function buildPaginatedManualBackupPayload(
     brands: snapshot.brands.length,
     productTemplates: snapshot.productTemplates.length,
     suppliers: snapshot.suppliers.length,
+    customers: snapshot.customers.length,
+    customerPayments: snapshot.customerPayments.length,
     products: snapshot.products.length,
     expenseCategories: snapshot.expenseCategories.length,
     inventoryBatches: snapshot.inventoryBatches.length,
@@ -125,6 +133,8 @@ export async function buildPaginatedManualBackupPayload(
     brands: snapshot.brands,
     productTemplates: snapshot.productTemplates,
     suppliers: snapshot.suppliers,
+    customers: snapshot.customers,
+    customerPayments: snapshot.customerPayments,
     products: snapshot.products,
     sales: snapshot.sales,
     saleItems: snapshot.saleItems,

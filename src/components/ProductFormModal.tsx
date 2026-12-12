@@ -49,6 +49,7 @@ import {
   resolveCanonicalCategoryName,
   resolveCumulativeConversion,
   roundStockQty,
+  sanitizePositiveRuleQty,
   STANDARD_UNITS,
 } from '../utils/packaging';
 import {
@@ -78,6 +79,8 @@ interface PackagingFormRow {
   purchasePrice: string;
   salePrice: string;
   wholesalePrice: string;
+  wholesaleMinQty: string;
+  wholesaleMultipleQty: string;
   isDefaultPurchase: boolean;
   isDefaultSale: boolean;
 }
@@ -95,6 +98,8 @@ interface ProductFormState {
   purchasePrice: string;
   salePrice: string;
   wholesalePrice: string;
+  wholesaleMinQty: string;
+  wholesaleMultipleQty: string;
   currentStock: string;
   openingStockUnit: string;
   minStockLevel: string;
@@ -120,6 +125,8 @@ const emptyForm: ProductFormState = {
   purchasePrice: '',
   salePrice: '',
   wholesalePrice: '0',
+  wholesaleMinQty: '',
+  wholesaleMultipleQty: '',
   currentStock: '0',
   openingStockUnit: 'Piece',
   minStockLevel: '5',
@@ -156,6 +163,8 @@ function toFormPackagingRows(
     purchasePrice: u.purchasePrice ? String(u.purchasePrice) : '',
     salePrice: u.salePrice ? String(u.salePrice) : '',
     wholesalePrice: u.wholesalePrice ? String(u.wholesalePrice) : '',
+    wholesaleMinQty: u.wholesaleMinQty ? String(u.wholesaleMinQty) : '',
+    wholesaleMultipleQty: u.wholesaleMultipleQty ? String(u.wholesaleMultipleQty) : '',
     isDefaultPurchase: Boolean(u.isDefaultPurchase),
     isDefaultSale: Boolean(u.isDefaultSale),
   }));
@@ -257,6 +266,8 @@ function buildInitialModalState(
       purchasePrice: String(editing.purchasePrice),
       salePrice: String(editing.salePrice),
       wholesalePrice: String(editing.wholesalePrice ?? 0),
+      wholesaleMinQty: editing.wholesaleMinQty ? String(editing.wholesaleMinQty) : '',
+      wholesaleMultipleQty: editing.wholesaleMultipleQty ? String(editing.wholesaleMultipleQty) : '',
       currentStock: String(editing.currentStock),
       openingStockUnit: effectiveBase,
       minStockLevel: String(editing.minStockLevel),
@@ -567,6 +578,8 @@ export function ProductFormModal({
       purchasePrice: '',
       salePrice: '',
       wholesalePrice: '',
+      wholesaleMinQty: '',
+      wholesaleMultipleQty: '',
       isDefaultPurchase: Boolean(u.isDefaultPurchase),
       isDefaultSale: Boolean(u.isDefaultSale),
     }));
@@ -592,6 +605,8 @@ export function ProductFormModal({
         tpl.suggestedWholesalePrice !== undefined && tpl.suggestedWholesalePrice > 0
           ? String(roundMoneyUp(tpl.suggestedWholesalePrice))
           : '0',
+      wholesaleMinQty: '',
+      wholesaleMultipleQty: '',
       bottleSize: tpl.bottleSize || '',
       storageLocation: tpl.storageLocation || '',
       isReturnable: Boolean(tpl.isReturnable),
@@ -664,6 +679,8 @@ export function ProductFormModal({
             purchasePrice: '',
             salePrice: '',
             wholesalePrice: '',
+            wholesaleMinQty: '',
+            wholesaleMultipleQty: '',
             isDefaultPurchase: prev.packagingUnits.length === 0,
             isDefaultSale: false,
           },
@@ -808,6 +825,22 @@ export function ProductFormModal({
         setError(`Could not resolve conversion for ${unitName}. Check parent packaging chain.`);
         return;
       }
+      if (pkg.wholesaleMinQty.trim() !== '') {
+        const minQ = Number(pkg.wholesaleMinQty);
+        if (!Number.isFinite(minQ) || minQ <= 0) {
+          setError(`Wholesale Min Qty for ${unitName} must be greater than zero.`);
+          return;
+        }
+      }
+      if (pkg.wholesaleMultipleQty.trim() !== '') {
+        const multQ = Number(pkg.wholesaleMultipleQty);
+        if (!Number.isFinite(multQ) || multQ <= 0) {
+          setError(`Wholesale Multiple Qty for ${unitName} must be greater than zero.`);
+          return;
+        }
+      }
+      const pkgMinQty = sanitizePositiveRuleQty(pkg.wholesaleMinQty);
+      const pkgMultQty = sanitizePositiveRuleQty(pkg.wholesaleMultipleQty);
       packagingUnits.push({
         unitName,
         conversionQty: resolved.conversionQty,
@@ -818,10 +851,29 @@ export function ProductFormModal({
         purchasePrice: Math.max(0, roundMoneyUp(Number(pkg.purchasePrice) || 0)),
         salePrice: Math.max(0, roundMoneyUp(Number(pkg.salePrice) || 0)),
         wholesalePrice: Math.max(0, roundMoneyUp(Number(pkg.wholesalePrice) || 0)),
+        ...(pkgMinQty !== undefined ? { wholesaleMinQty: pkgMinQty } : {}),
+        ...(pkgMultQty !== undefined ? { wholesaleMultipleQty: pkgMultQty } : {}),
         isDefaultPurchase: pkg.isDefaultPurchase,
         isDefaultSale: pkg.isDefaultSale,
       });
     }
+
+    if (form.wholesaleMinQty.trim() !== '') {
+      const baseMinQ = Number(form.wholesaleMinQty);
+      if (!Number.isFinite(baseMinQ) || baseMinQ <= 0) {
+        setError(`Wholesale Min Qty for ${baseUnit} must be greater than zero.`);
+        return;
+      }
+    }
+    if (form.wholesaleMultipleQty.trim() !== '') {
+      const baseMultQ = Number(form.wholesaleMultipleQty);
+      if (!Number.isFinite(baseMultQ) || baseMultQ <= 0) {
+        setError(`Wholesale Multiple Qty for ${baseUnit} must be greater than zero.`);
+        return;
+      }
+    }
+    const baseWholesaleMinQty = sanitizePositiveRuleQty(form.wholesaleMinQty);
+    const baseWholesaleMultipleQty = sanitizePositiveRuleQty(form.wholesaleMultipleQty);
 
     const fallbackOtherCat = categories.find(
       (c) => c.id === 'cat_other' || normalizeCategoryKey(c.name) === 'other products'
@@ -842,6 +894,8 @@ export function ProductFormModal({
         purchasePrice: Math.max(0, roundMoney(Number(form.purchasePrice) || 0)),
         salePrice: Math.max(0, roundMoneyUp(Number(form.salePrice) || 0)),
         wholesalePrice: Math.max(0, roundMoneyUp(Number(form.wholesalePrice) || 0)),
+        wholesaleMinQty: baseWholesaleMinQty,
+        wholesaleMultipleQty: baseWholesaleMultipleQty,
         minStockLevel: Number(form.minStockLevel) || 0,
         maxStockLevel: Number(form.maxStockLevel) || 0,
         unit: baseUnit,
@@ -2054,6 +2108,47 @@ export function ProductFormModal({
                             </div>
                           </div>
 
+                          {pkg.allowSale && (
+                            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 pt-1 border-t border-[var(--cm-border)]">
+                              <div>
+                                <label className="block text-[10px] font-medium text-[var(--cm-text-muted)] mb-0.5">
+                                  Wholesale Min Qty ({pkg.unitName || 'Package'}, Opt.)
+                                </label>
+                                <input
+                                  type="number"
+                                  min="0.001"
+                                  step={isFractionalUnit(pkg.unitName) ? '0.001' : '1'}
+                                  placeholder="No minimum"
+                                  value={pkg.wholesaleMinQty}
+                                  onChange={(e) =>
+                                    updatePackagingRow(pkg.key, {
+                                      wholesaleMinQty: e.target.value,
+                                    })
+                                  }
+                                  className="cm-input w-full px-2 py-1 text-xs border rounded-md font-mono-num"
+                                />
+                              </div>
+                              <div>
+                                <label className="block text-[10px] font-medium text-[var(--cm-text-muted)] mb-0.5">
+                                  Wholesale Multiple ({pkg.unitName || 'Package'}, Opt.)
+                                </label>
+                                <input
+                                  type="number"
+                                  min="0.001"
+                                  step={isFractionalUnit(pkg.unitName) ? '0.001' : '1'}
+                                  placeholder="Any quantity"
+                                  value={pkg.wholesaleMultipleQty}
+                                  onChange={(e) =>
+                                    updatePackagingRow(pkg.key, {
+                                      wholesaleMultipleQty: e.target.value,
+                                    })
+                                  }
+                                  className="cm-input w-full px-2 py-1 text-xs border rounded-md font-mono-num"
+                                />
+                              </div>
+                            </div>
+                          )}
+
                           <div className="flex flex-wrap items-center gap-3 pt-0.5 text-[11px] text-[var(--cm-text-secondary)]">
                             <label className="inline-flex items-center gap-1.5 cursor-pointer">
                               <input
@@ -2264,6 +2359,36 @@ export function ProductFormModal({
                           }));
                         }
                       }}
+                      className="cm-input w-full px-2.5 py-2 text-sm border rounded-lg font-mono-num"
+                    />
+                  </div>
+
+                  <div>
+                    <label className="block text-[11px] font-medium text-[var(--cm-text-secondary)] mb-1">
+                      Wholesale Min ({form.baseUnit}, Opt.)
+                    </label>
+                    <input
+                      type="number"
+                      min="0.001"
+                      step={isFractionalUnit(form.baseUnit) ? '0.001' : '1'}
+                      placeholder="No minimum"
+                      value={form.wholesaleMinQty}
+                      onChange={(e) => setForm({ ...form, wholesaleMinQty: e.target.value })}
+                      className="cm-input w-full px-2.5 py-2 text-sm border rounded-lg font-mono-num"
+                    />
+                  </div>
+
+                  <div>
+                    <label className="block text-[11px] font-medium text-[var(--cm-text-secondary)] mb-1">
+                      Wholesale Multiple ({form.baseUnit}, Opt.)
+                    </label>
+                    <input
+                      type="number"
+                      min="0.001"
+                      step={isFractionalUnit(form.baseUnit) ? '0.001' : '1'}
+                      placeholder="Any quantity"
+                      value={form.wholesaleMultipleQty}
+                      onChange={(e) => setForm({ ...form, wholesaleMultipleQty: e.target.value })}
                       className="cm-input w-full px-2.5 py-2 text-sm border rounded-lg font-mono-num"
                     />
                   </div>

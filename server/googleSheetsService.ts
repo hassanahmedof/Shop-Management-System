@@ -933,7 +933,7 @@ export async function ensureBusinessSpreadsheet(
     }
   }
 
-  // Create fresh dedicated spreadsheet with all 14 tabs
+  // Create fresh dedicated spreadsheet with all 16 tabs
   const createBody = {
     properties: {
       title: CARE_MART_SPREADSHEET_TITLE,

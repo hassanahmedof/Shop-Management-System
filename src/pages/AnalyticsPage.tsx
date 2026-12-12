@@ -19,7 +19,7 @@ import { useAuth } from '../contexts/AuthContext';
 import { useShopData } from '../contexts/ShopDataContext';
 import { fetchYearTotalsUnfiltered } from '../services/ledgerQueryService';
 import { computeTopActivityValues } from '../services/recordSearchService';
-import type { PaymentMethod } from '../types/shop';
+import type { PaymentMethod, SaleType } from '../types/shop';
 import {
   buildProfitTrendSeries,
   calcGrowthPct,
@@ -61,6 +61,8 @@ export function AnalyticsPage() {
     saleItems,
     purchases,
     expenses,
+    customers = [],
+    customerPayments = [],
     stockAdjustments = [],
     stockAdjustmentsHasMore,
     settings,
@@ -84,6 +86,7 @@ export function AnalyticsPage() {
   const [supplierId, setSupplierId] = useState('');
   const [staffId, setStaffId] = useState('');
   const [paymentMethod, setPaymentMethod] = useState<'' | PaymentMethod>('');
+  const [saleTypeFilter, setSaleTypeFilter] = useState<'' | SaleType>('');
   const [search, setSearch] = useState('');
   const [tableRenderLimit, setTableRenderLimit] = useState(50);
   const [insightView, setInsightView] = useState<
@@ -92,7 +95,7 @@ export function AnalyticsPage() {
 
   useEffect(() => {
     setTableRenderLimit(50);
-  }, [fromDate, toDate, productId, categoryId, brandId, supplierId, staffId, paymentMethod, search]);
+  }, [fromDate, toDate, productId, categoryId, brandId, supplierId, staffId, paymentMethod, saleTypeFilter, search]);
 
   // Monthly / Yearly Comparison Controls
   const [selectedMonth, setSelectedMonth] = useState(() => getMonthKey(todayIso));
@@ -169,6 +172,14 @@ export function AnalyticsPage() {
     []
   );
 
+  const saleTypeOptions = useMemo<SearchableSelectOption[]>(
+    () => [
+      { value: 'retail', label: 'Retail', subtitle: 'Walk-in & storefront retail sales' },
+      { value: 'wholesale', label: 'Wholesale', subtitle: 'Bulk wholesale invoices' },
+    ],
+    []
+  );
+
   const frequentProductIds = useMemo(
     () => computeTopActivityValues(saleItems, (i) => i.productId, 5),
     [saleItems]
@@ -191,19 +202,20 @@ export function AnalyticsPage() {
   );
 
   const filteredSales = useMemo(() => {
-    if (!staffId && !paymentMethod) return sales;
+    if (!staffId && !paymentMethod && !saleTypeFilter) return sales;
     return sales.filter((s) => {
       if (!matchesSellerFilter(s, staffId)) return false;
       if (paymentMethod && s.paymentMethod !== paymentMethod) return false;
+      if (saleTypeFilter && (s.saleType || 'retail') !== saleTypeFilter) return false;
       return true;
     });
-  }, [sales, staffId, paymentMethod]);
+  }, [sales, staffId, paymentMethod, saleTypeFilter]);
 
   const filteredSaleItems = useMemo(() => {
-    if (!staffId && !paymentMethod) return saleItems;
+    if (!staffId && !paymentMethod && !saleTypeFilter) return saleItems;
     const validSaleIds = new Set(filteredSales.map((s) => s.id));
     return saleItems.filter((item) => validSaleIds.has(item.saleId));
-  }, [saleItems, filteredSales, staffId, paymentMethod]);
+  }, [saleItems, filteredSales, staffId, paymentMethod, saleTypeFilter]);
 
   const filteredExpenses = useMemo(() => {
     if (!paymentMethod) return expenses;
@@ -233,10 +245,10 @@ export function AnalyticsPage() {
   }, [products, productId, categoryId, brandId, supplierId]);
 
   const filteredStockAdjustments = useMemo(() => {
-    if (staffId || paymentMethod) return [];
+    if (staffId || paymentMethod || saleTypeFilter) return [];
     if (!matchingProductIds) return stockAdjustments;
     return stockAdjustments.filter((a) => matchingProductIds.has(a.productId));
-  }, [stockAdjustments, staffId, paymentMethod, matchingProductIds]);
+  }, [stockAdjustments, staffId, paymentMethod, saleTypeFilter, matchingProductIds]);
 
   const perf = useMemo(
     () =>
@@ -247,8 +259,9 @@ export function AnalyticsPage() {
         brandId,
         productId,
         supplierId,
+        saleType: saleTypeFilter,
       }),
-    [products, filteredSaleItems, fromDate, toDate, categoryId, brandId, productId, supplierId]
+    [products, filteredSaleItems, fromDate, toDate, categoryId, brandId, productId, supplierId, saleTypeFilter]
   );
 
   const filteredTableRows = useMemo(() => {
@@ -295,9 +308,9 @@ export function AnalyticsPage() {
     const prevFrom = addDaysToIso(prevTo, -(spanDays - 1));
     const minStart = tab === 'products' && prevFrom < fromDate ? prevFrom : fromDate;
     if (minStart < hotWindowCutoffIso) {
-      const cols: Array<'sales' | 'saleItems' | 'purchases' | 'expenses'> =
+      const cols: Array<'sales' | 'saleItems' | 'purchases' | 'expenses' | 'customerPayments'> =
         tab === 'pnl'
-          ? ['sales', 'saleItems', 'expenses']
+          ? ['sales', 'saleItems', 'expenses', 'customerPayments']
           : supplierId
             ? ['sales', 'saleItems', 'purchases', 'expenses']
             : ['sales', 'saleItems'];
@@ -327,7 +340,7 @@ export function AnalyticsPage() {
   }, [tab, selectedMonth, hotWindowCutoffIso, ensureDateRangeLoaded]);
 
   const isComparisonUnfiltered =
-    !staffId && !paymentMethod && !supplierId && !productId && !categoryId && !brandId;
+    !staffId && !paymentMethod && !saleTypeFilter && !supplierId && !productId && !categoryId && !brandId;
 
   useEffect(() => {
     if (tab !== 'comparison' || !selectedYear || !activeShopId) {
@@ -538,8 +551,57 @@ export function AnalyticsPage() {
     [sellerPerformanceRows]
   );
 
+  const channelReceivablesSummary = useMemo(() => {
+    const activePeriodSales = filteredSales.filter(
+      (s) => s.status !== 'cancelled' && s.saleDate >= fromDate && s.saleDate <= toDate
+    );
+    let retailRevenue = 0;
+    let retailProfit = 0;
+    let retailBills = 0;
+    let wholesaleRevenue = 0;
+    let wholesaleProfit = 0;
+    let wholesaleBills = 0;
+    let periodBalanceDue = 0;
+    for (const s of activePeriodSales) {
+      if ((s.saleType || 'retail') === 'wholesale') {
+        wholesaleRevenue = roundMoney(wholesaleRevenue + s.totalAmount);
+        wholesaleProfit = roundMoney(wholesaleProfit + s.totalProfit);
+        wholesaleBills += 1;
+      } else {
+        retailRevenue = roundMoney(retailRevenue + s.totalAmount);
+        retailProfit = roundMoney(retailProfit + s.totalProfit);
+        retailBills += 1;
+      }
+      periodBalanceDue = roundMoney(periodBalanceDue + Math.max(0, Number(s.balanceDue) || 0));
+    }
+    const totalReceivables = customers.reduce(
+      (acc, c) => roundMoney(acc + Math.max(0, Number(c.outstandingBalance) || 0)),
+      0
+    );
+    const collectionsInPeriod = customerPayments
+      .filter(
+        (cp) =>
+          cp.paymentDate >= fromDate &&
+          cp.paymentDate <= toDate &&
+          (!paymentMethod || cp.paymentMethod === paymentMethod)
+      )
+      .reduce((acc, cp) => roundMoney(acc + Math.max(0, Number(cp.amount) || 0)), 0);
+
+    return {
+      retailRevenue,
+      retailProfit,
+      retailBills,
+      wholesaleRevenue,
+      wholesaleProfit,
+      wholesaleBills,
+      periodBalanceDue,
+      totalReceivables,
+      collectionsInPeriod,
+    };
+  }, [filteredSales, customers, customerPayments, fromDate, toDate, paymentMethod]);
+
   const hasActiveFilters = Boolean(
-    productId || categoryId || brandId || supplierId || staffId || paymentMethod
+    productId || categoryId || brandId || supplierId || staffId || paymentMethod || saleTypeFilter
   );
 
   const clearAllFilters = () => {
@@ -549,6 +611,7 @@ export function AnalyticsPage() {
     setSupplierId('');
     setStaffId('');
     setPaymentMethod('');
+    setSaleTypeFilter('');
   };
 
   const formatGrowth = (pct: number | null) => {
@@ -563,6 +626,7 @@ export function AnalyticsPage() {
     supplierId,
     staffId,
     paymentMethod,
+    saleTypeFilter,
   ].filter(Boolean).length;
 
   const tooltipContentStyle = {
@@ -661,7 +725,7 @@ export function AnalyticsPage() {
         <div
           className={`${
             showFilters ? 'grid' : 'hidden md:grid'
-          } grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-6 gap-2 pt-2 border-t border-[var(--cm-border)]`}
+          } grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 xl:grid-cols-7 gap-2 pt-2 border-t border-[var(--cm-border)]`}
         >
           <SearchableSelect
             options={productOptions}
@@ -734,8 +798,73 @@ export function AnalyticsPage() {
             showFrequentSection={false}
             size="sm"
           />
+          <SearchableSelect
+            options={saleTypeOptions}
+            value={saleTypeFilter}
+            onChange={(val) => setSaleTypeFilter(val as '' | SaleType)}
+            emptyOptionLabel="All Channels"
+            placeholder="All Channels"
+            searchPlaceholder="Retail or wholesale..."
+            ariaLabel="Filter by sale channel"
+            showFrequentSection={false}
+            size="sm"
+          />
         </div>
       </div>
+
+      {/* Retail vs Wholesale & Customer Receivables Summary Strip */}
+      <section className="grid grid-cols-2 lg:grid-cols-4 gap-2.5">
+        <div className="cm-surface border rounded-xl p-3 space-y-0.5">
+          <div className="text-[11px] font-medium text-[var(--cm-text-muted)]">
+            Retail Channel ({channelReceivablesSummary.retailBills} bills)
+          </div>
+          <div className="text-sm sm:text-base font-bold font-mono-num text-[var(--cm-text-primary)] truncate">
+            {formatPKR(channelReceivablesSummary.retailRevenue)}
+          </div>
+          <div className="text-[11px] font-mono-num text-[var(--cm-success)] truncate">
+            Gross Profit: {formatPKR(channelReceivablesSummary.retailProfit)}
+          </div>
+        </div>
+        <div className="cm-surface border rounded-xl p-3 space-y-0.5">
+          <div className="text-[11px] font-medium text-[var(--cm-text-muted)]">
+            Wholesale Channel ({channelReceivablesSummary.wholesaleBills} bills)
+          </div>
+          <div className="text-sm sm:text-base font-bold font-mono-num text-[var(--cm-text-primary)] truncate">
+            {formatPKR(channelReceivablesSummary.wholesaleRevenue)}
+          </div>
+          <div className="text-[11px] font-mono-num text-[var(--cm-success)] truncate">
+            Gross Profit: {formatPKR(channelReceivablesSummary.wholesaleProfit)}
+          </div>
+        </div>
+        <div className="cm-surface border rounded-xl p-3 space-y-0.5">
+          <div className="text-[11px] font-medium text-[var(--cm-text-muted)]">
+            Customer Receivables (Open)
+          </div>
+          <div
+            className={`text-sm sm:text-base font-bold font-mono-num truncate ${
+              channelReceivablesSummary.totalReceivables > 0
+                ? 'text-[var(--cm-warning)]'
+                : 'text-[var(--cm-success)]'
+            }`}
+          >
+            {formatPKR(channelReceivablesSummary.totalReceivables)}
+          </div>
+          <div className="text-[11px] font-mono-num text-[var(--cm-text-muted)] truncate">
+            Period credit due: {formatPKR(channelReceivablesSummary.periodBalanceDue)}
+          </div>
+        </div>
+        <div className="cm-surface border rounded-xl p-3 space-y-0.5">
+          <div className="text-[11px] font-medium text-[var(--cm-text-muted)]">
+            Customer Collections (Period)
+          </div>
+          <div className="text-sm sm:text-base font-bold font-mono-num text-[var(--cm-accent-text)] truncate">
+            {formatPKR(channelReceivablesSummary.collectionsInPeriod)}
+          </div>
+          <div className="text-[11px] text-[var(--cm-text-muted)] truncate">
+            Cash flow only · not double-counted in sales
+          </div>
+        </div>
+      </section>
 
       {/* Profit Trends Line Chart (Daily or Monthly) */}
       <section className="cm-surface border rounded-xl p-3.5 sm:p-4 space-y-3">

@@ -11,11 +11,15 @@ import {
 import { auth, db, handleFirestoreError, OperationType } from '../lib/firebase';
 import type {
   BatchAllocation,
+  Customer,
+  CustomerPayment,
   InventoryBatch,
   PaymentMethod,
   Product,
   Sale,
   SaleItem,
+  SalePaymentStatus,
+  SaleType,
 } from '../types/shop';
 import {
   getKarachiDateIso,
@@ -25,7 +29,9 @@ import {
 } from '../utils/formatters';
 import {
   allocateFifoFromBatches,
+  assertSaleLineValidForSaleType,
   getEffectiveBaseUnit,
+  getEffectiveSaleType,
   roundStockQty,
 } from '../utils/packaging';
 import { recordPerfMetric, startPerfTimer } from '../utils/perfMonitor';
@@ -64,14 +70,52 @@ class FifoPrefixFallbackError extends Error {
   }
 }
 
+function toDeterministicSaleId(clientRequestId?: string): string | null {
+  const cleaned = (clientRequestId || '').trim().replace(/[^a-zA-Z0-9_-]/g, '');
+  if (!cleaned) return null;
+  return `sale_${cleaned}`.slice(0, 96);
+}
+
+async function hasCollectedPaymentsForSale(
+  uid: string,
+  customerId: string | undefined,
+  saleId: string
+): Promise<boolean> {
+  const cleanCustId = (customerId || '').trim();
+  if (!cleanCustId) return false;
+  try {
+    const snap = await getDocs(
+      query(
+        shopCol(uid, 'customerPayments'),
+        where('ownerUid', '==', uid),
+        where('customerId', '==', cleanCustId)
+      )
+    );
+    return snap.docs.some((d) => {
+      const p = d.data() as CustomerPayment;
+      return (
+        p.saleId === saleId ||
+        (Array.isArray(p.allocations) && p.allocations.some((a) => a.saleId === saleId))
+      );
+    });
+  } catch (err) {
+    handleFirestoreError(err, OperationType.LIST, `shops/${uid}/customerPayments`);
+  }
+}
+
 export async function createSale(
   uid: string,
   input: {
     saleDate: string;
+    saleType?: SaleType;
     paymentMethod: PaymentMethod;
+    customerId?: string;
+    paymentMode?: SalePaymentStatus;
+    amountPaid?: number;
     customerWhatsapp?: string;
     notes: string;
     items: SaleLineDraft[];
+    clientRequestId?: string;
   },
   options?: {
     allowStockOverride?: boolean;
@@ -86,6 +130,14 @@ export async function createSale(
 ): Promise<string> {
   if (!input.items.length) {
     throw new Error('Add at least one product to record a sale.');
+  }
+  const effectiveSaleType = getEffectiveSaleType(input.saleType);
+  const cleanCustomerId = (input.customerId || '').trim();
+  if (
+    (input.paymentMode === 'unpaid' || input.paymentMode === 'partial') &&
+    !cleanCustomerId
+  ) {
+    throw new Error('Please select a customer for partial or unpaid credit sales.');
   }
 
   const stopCreateTotal = startPerfTimer();
@@ -215,29 +267,41 @@ export async function createSale(
     );
   }
 
-  const saleRef = doc(shopCol(uid, 'sales'));
+  const deterministicId = toDeterministicSaleId(input.clientRequestId);
+  const saleRef = deterministicId
+    ? shopDoc(uid, 'sales', deterministicId)
+    : doc(shopCol(uid, 'sales'));
+  const customerRef = cleanCustomerId ? shopDoc(uid, 'customers', cleanCustomerId) : undefined;
   const saleNumber = generateTxnNumber('SL');
   const stopTx = startPerfTimer();
 
   try {
     let discordPayload: Parameters<typeof notifyDiscordTransaction>[1] | null = null;
     let txDocsWritten = 0;
+    let alreadyRecorded = false;
 
     let missingActiveProductIds: string[] = [];
 
     const executeSaleTx = async (batchIdsToLock: string[], verifyFastPathSafety: boolean) => {
       await runTransaction(db, async (tx) => {
         missingActiveProductIds = [];
+        alreadyRecorded = false;
         txAttempts += 1;
         const stopTxReads = startPerfTimer();
         // Phase 1: ALL reads before ANY writes (parallelized via Promise.all)
-        const [prodSnaps, batchSnaps] = await Promise.all([
+        const [existingSaleSnap, customerSnap, prodSnaps, batchSnaps] = await Promise.all([
+          deterministicId ? tx.get(saleRef) : Promise.resolve(null),
+          customerRef ? tx.get(customerRef) : Promise.resolve(null),
           Promise.all(involvedPids.map((pid) => tx.get(shopDoc(uid, 'products', pid)))),
           Promise.all(batchIdsToLock.map((batchId) => tx.get(shopDoc(uid, 'inventoryBatches', batchId)))),
         ]);
         const txReadsElapsedMs = stopTxReads();
         totalTxReadsMs += txReadsElapsedMs;
-        const attemptReadsCount = involvedPids.length + batchIdsToLock.length;
+        const attemptReadsCount =
+          involvedPids.length +
+          batchIdsToLock.length +
+          (deterministicId ? 1 : 0) +
+          (customerRef ? 1 : 0);
         totalTxDocsRead += attemptReadsCount;
         totalDocsRead += attemptReadsCount;
         recordPerfMetric(
@@ -252,6 +316,22 @@ export async function createSale(
           },
           { docsRead: attemptReadsCount, txAttempts }
         );
+
+        if (existingSaleSnap && existingSaleSnap.exists()) {
+          alreadyRecorded = true;
+          return;
+        }
+
+        let customer: Customer | null = null;
+        if (customerRef) {
+          if (!customerSnap || !customerSnap.exists()) {
+            throw new Error('Selected customer record was not found.');
+          }
+          customer = {
+            id: customerSnap.id,
+            ...(customerSnap.data() as Omit<Customer, 'id'>),
+          };
+        }
 
         const productMap = new Map<string, Product>();
         for (let i = 0; i < involvedPids.length; i += 1) {
@@ -313,7 +393,12 @@ export async function createSale(
           saleRef,
           saleNumber,
           saleDate: input.saleDate,
+          saleType: effectiveSaleType,
           paymentMethod: input.paymentMethod,
+          paymentMode: input.paymentMode,
+          requestedAmountPaid: input.amountPaid,
+          customer,
+          customerRef,
           customerWhatsapp: input.customerWhatsapp,
           notes: input.notes,
           sellerId,
@@ -368,6 +453,10 @@ export async function createSale(
 
     const totalTxMs = stopTx();
     const txCommitMs = Math.max(0, totalTxMs - totalTxReadsMs - preFallbackQueryMs);
+
+    if (alreadyRecorded) {
+      return saleRef.id;
+    }
 
     if (discordPayload) {
       void notifyDiscordTransaction(uid, discordPayload);
@@ -432,6 +521,7 @@ export async function createSale(
         'Daily Summary',
         'Monthly Summary',
         'Staff Performance',
+        ...(cleanCustomerId ? (['Customers'] as const) : []),
       ],
       affectedDates: [input.saleDate],
     });
@@ -452,7 +542,14 @@ export async function createSale(
       err instanceof Error &&
       (err.message.includes('Insufficient stock') ||
         err.message.includes('Selected product') ||
-        err.message.includes('is inactive and cannot be sold') ||
+        err.message.includes('Selected customer') ||
+        err.message.includes('Please select a customer') ||
+        err.message.includes('Wholesale') ||
+        err.message.includes('wholesale') ||
+        err.message.includes('Credit limit') ||
+        err.message.includes('Amount paid') ||
+        err.message.includes('is not enabled for sale') ||
+        err.message.includes('is inactive') ||
         err.message.includes('500-write atomic transaction limit'))
     ) {
       throw err;
@@ -467,7 +564,11 @@ export async function editSale(
   existingItems: SaleItem[],
   updated: {
     saleDate: string;
+    saleType?: SaleType;
     paymentMethod: PaymentMethod;
+    customerId?: string;
+    paymentMode?: SalePaymentStatus;
+    amountPaid?: number;
     customerWhatsapp?: string;
     notes: string;
     items: SaleLineDraft[];
@@ -481,6 +582,23 @@ export async function editSale(
   }
   if (!updated.items.length) {
     throw new Error('A sale must contain at least one product.');
+  }
+
+  if (await hasCollectedPaymentsForSale(uid, sale.customerId, sale.id)) {
+    throw new Error(
+      'Cannot edit this sale because customer receivable payments have already been collected against it.'
+    );
+  }
+
+  const nextSaleType = getEffectiveSaleType(updated.saleType ?? sale.saleType);
+  const oldCustomerId = (sale.customerId || '').trim();
+  const targetCustomerId =
+    updated.customerId !== undefined ? updated.customerId.trim() : oldCustomerId;
+  if (
+    (updated.paymentMode === 'unpaid' || updated.paymentMode === 'partial') &&
+    !targetCustomerId
+  ) {
+    throw new Error('Please select a customer for partial or unpaid credit sales.');
   }
 
   const allowStockOverride = Boolean(options?.allowStockOverride);
@@ -582,6 +700,8 @@ export async function editSale(
   }
   const candidateBatchIds = Array.from(batchIdSet);
 
+  const customerReadIds = Array.from(new Set([oldCustomerId, targetCustomerId].filter(Boolean)));
+
   try {
     let missingActiveProductIds: string[] = [];
     let deletedSaleItemIds: string[] = [];
@@ -594,14 +714,32 @@ export async function editSale(
           deletedSaleItemIds = [];
           const saleRef = shopDoc(uid, 'sales', sale.id);
           const ssRef = shopDoc(uid, 'staffSales', sale.id);
-          const [saleSnap, ssSnap, prodSnaps, batchSnaps] = await Promise.all([
+          const [saleSnap, ssSnap, custSnaps, prodSnaps, batchSnaps] = await Promise.all([
             tx.get(saleRef),
             tx.get(ssRef),
+            Promise.all(customerReadIds.map((cid) => tx.get(shopDoc(uid, 'customers', cid)))),
             Promise.all(allProductIds.map((pid) => tx.get(shopDoc(uid, 'products', pid)))),
             Promise.all(candidateBatchIds.map((bId) => tx.get(shopDoc(uid, 'inventoryBatches', bId)))),
           ]);
           if (!saleSnap.exists() || saleSnap.data()?.status === 'cancelled') {
             throw new Error('Sale no longer active.');
+          }
+
+          const liveSale = { id: saleSnap.id, ...(saleSnap.data() as Omit<Sale, 'id'>) };
+          const liveOldCustomerId = (liveSale.customerId || '').trim();
+          if (liveOldCustomerId !== oldCustomerId) {
+            throw new Error('Sale customer changed concurrently. Please refresh and try again.');
+          }
+
+          const customerMap = new Map<string, Customer>();
+          for (let i = 0; i < customerReadIds.length; i += 1) {
+            const cid = customerReadIds[i];
+            const cSnap = custSnaps[i];
+            if (cSnap.exists()) {
+              customerMap.set(cid, { id: cSnap.id, ...(cSnap.data() as Omit<Customer, 'id'>) });
+            } else if (cid === targetCustomerId) {
+              throw new Error('Selected customer record was not found.');
+            }
           }
 
           const productMap = new Map<string, Product>();
@@ -613,6 +751,23 @@ export async function editSale(
                 missingActiveProductIds.push(allProductIds[i]);
               }
               productMap.set(allProductIds[i], { id: pSnap.id, ...rawProd });
+            }
+          }
+
+          for (const line of newMap.values()) {
+            const prod = productMap.get(line.productId);
+            if (prod) {
+              assertSaleLineValidForSaleType(
+                prod,
+                line.unitName || getEffectiveBaseUnit(prod),
+                line.unitQuantity,
+                nextSaleType
+              );
+            }
+            if (nextSaleType === 'wholesale' && roundMoneyUp(line.salePricePerUnit) <= 0) {
+              throw new Error(
+                `Wholesale selling price is missing or zero for "${prod?.name || 'Product'}" (${line.unitName || getEffectiveBaseUnit(prod)}).`
+              );
             }
           }
 
@@ -787,6 +942,7 @@ export async function editSale(
         if (oldItem) {
           tx.update(shopDoc(uid, 'saleItems', oldItem.id), {
             saleDate: updated.saleDate,
+            saleType: nextSaleType,
             quantity: line.unitQuantity,
             unitName: clip(unitLabel, 40),
             unitQuantity: line.unitQuantity,
@@ -806,6 +962,7 @@ export async function editSale(
             ownerUid: uid,
             saleId: sale.id,
             saleDate: updated.saleDate,
+            saleType: nextSaleType,
             productId: line.productId,
             productName: clip(prod.name, 180),
             categoryId: clip(prod.categoryId, 128),
@@ -845,18 +1002,129 @@ export async function editSale(
         }
       }
 
+      const oldBilled = roundMoneyUp(Math.max(0, liveSale.totalAmount || 0));
+      const oldPaid =
+        liveSale.amountPaid !== undefined
+          ? roundMoneyUp(Math.min(oldBilled, Math.max(0, liveSale.amountPaid)))
+          : oldBilled;
+      const oldDue =
+        liveSale.balanceDue !== undefined
+          ? roundMoneyUp(Math.max(0, liveSale.balanceDue))
+          : roundMoneyUp(Math.max(0, oldBilled - oldPaid));
+
+      let nextPaid = totalAmount;
+      if (updated.paymentMode === 'paid') {
+        nextPaid = totalAmount;
+      } else if (updated.paymentMode === 'unpaid') {
+        nextPaid = 0;
+      } else if (updated.amountPaid !== undefined) {
+        const rawPaid = Number(updated.amountPaid);
+        if (!Number.isFinite(rawPaid) || rawPaid < 0) {
+          throw new Error('Amount paid cannot be negative.');
+        }
+        const roundedPaid = roundMoneyUp(rawPaid);
+        if (roundedPaid > totalAmount) {
+          throw new Error(
+            `Amount paid (PKR ${roundedPaid}) cannot exceed sale total (PKR ${totalAmount}).`
+          );
+        }
+        nextPaid = roundedPaid;
+      } else if (liveSale.paymentStatus === 'unpaid') {
+        nextPaid = 0;
+      } else if (liveSale.paymentStatus === 'partial') {
+        nextPaid = roundMoneyUp(Math.min(totalAmount, oldPaid));
+      }
+
+      const nextDue = roundMoneyUp(Math.max(0, totalAmount - nextPaid));
+      const nextPaymentStatus: SalePaymentStatus =
+        nextDue === 0 ? 'paid' : nextPaid > 0 ? 'partial' : 'unpaid';
+
+      if (nextDue > 0 && !targetCustomerId) {
+        throw new Error('Please select a customer for partial or unpaid credit sales.');
+      }
+
+      const targetCustomer = targetCustomerId ? customerMap.get(targetCustomerId) || null : null;
+      const oldCustomer = oldCustomerId ? customerMap.get(oldCustomerId) || null : null;
+
+      if (targetCustomer && targetCustomerId !== oldCustomerId && targetCustomer.isActive === false) {
+        throw new Error(
+          `Customer "${targetCustomer.name}" is inactive and cannot be assigned to new sales.`
+        );
+      }
+
+      if (oldCustomerId && oldCustomerId === targetCustomerId && targetCustomer) {
+        const nextCustOut = roundMoneyUp(
+          Math.max(0, (targetCustomer.outstandingBalance || 0) - oldDue) + nextDue
+        );
+        if (
+          nextDue > 0 &&
+          targetCustomer.creditLimit !== undefined &&
+          targetCustomer.creditLimit > 0 &&
+          nextCustOut > roundMoneyUp(targetCustomer.creditLimit)
+        ) {
+          throw new Error(
+            `Credit limit exceeded for "${targetCustomer.name}". Current balance: PKR ${Math.max(0, (targetCustomer.outstandingBalance || 0) - oldDue)}, New balance due: PKR ${nextDue}, Credit limit: PKR ${roundMoneyUp(targetCustomer.creditLimit)}.`
+          );
+        }
+        tx.update(shopDoc(uid, 'customers', targetCustomer.id), {
+          totalBilled: roundMoneyUp(Math.max(0, (targetCustomer.totalBilled || 0) - oldBilled) + totalAmount),
+          totalPaid: roundMoneyUp(Math.max(0, (targetCustomer.totalPaid || 0) - oldPaid) + nextPaid),
+          outstandingBalance: nextCustOut,
+          updatedAt: serverTimestamp(),
+        });
+      } else {
+        if (oldCustomer) {
+          tx.update(shopDoc(uid, 'customers', oldCustomer.id), {
+            totalBilled: roundMoneyUp(Math.max(0, (oldCustomer.totalBilled || 0) - oldBilled)),
+            totalPaid: roundMoneyUp(Math.max(0, (oldCustomer.totalPaid || 0) - oldPaid)),
+            outstandingBalance: roundMoneyUp(Math.max(0, (oldCustomer.outstandingBalance || 0) - oldDue)),
+            updatedAt: serverTimestamp(),
+          });
+        }
+        if (targetCustomer) {
+          const nextCustOut = roundMoneyUp((targetCustomer.outstandingBalance || 0) + nextDue);
+          if (
+            nextDue > 0 &&
+            targetCustomer.creditLimit !== undefined &&
+            targetCustomer.creditLimit > 0 &&
+            nextCustOut > roundMoneyUp(targetCustomer.creditLimit)
+          ) {
+            throw new Error(
+              `Credit limit exceeded for "${targetCustomer.name}". Current balance: PKR ${roundMoneyUp(targetCustomer.outstandingBalance || 0)}, New balance due: PKR ${nextDue}, Credit limit: PKR ${roundMoneyUp(targetCustomer.creditLimit)}.`
+            );
+          }
+          tx.update(shopDoc(uid, 'customers', targetCustomer.id), {
+            totalBilled: roundMoneyUp((targetCustomer.totalBilled || 0) + totalAmount),
+            totalPaid: roundMoneyUp((targetCustomer.totalPaid || 0) + nextPaid),
+            outstandingBalance: nextCustOut,
+            updatedAt: serverTimestamp(),
+          });
+        }
+      }
+
       const totalProfit = roundMoney(totalAmount - totalCost);
       const cleanWhatsapp = normalizeCustomerWhatsapp(updated.customerWhatsapp);
-      const existingSaleWhatsapp = saleSnap.data()?.customerWhatsapp;
+      const existingSaleWhatsapp = liveSale.customerWhatsapp;
       const whatsappPatch = cleanWhatsapp
         ? { customerWhatsapp: clip(cleanWhatsapp, 32) }
         : existingSaleWhatsapp !== undefined
         ? { customerWhatsapp: deleteField() }
         : {};
+      const customerPatch = targetCustomer
+        ? { customerId: targetCustomer.id, customerName: clip(targetCustomer.name, 150) }
+        : {
+            ...(liveSale.customerId !== undefined ? { customerId: deleteField() } : {}),
+            ...(liveSale.customerName !== undefined ? { customerName: deleteField() } : {}),
+          };
 
       tx.update(saleRef, {
         saleDate: updated.saleDate,
+        saleType: nextSaleType,
         paymentMethod: updated.paymentMethod,
+        ...customerPatch,
+        amountPaid: nextPaid,
+        balanceDue: nextDue,
+        paymentStatus: nextPaymentStatus,
         totalAmount,
         totalCost,
         totalProfit,
@@ -876,6 +1144,7 @@ export async function editSale(
           return {
             productId: line.productId,
             productName: clip(productName, 180),
+            saleType: nextSaleType,
             quantity: line.unitQuantity,
             unitName: clip(line.unitName || oldItem?.unitName || baseUnit, 40),
             unitQuantity: line.unitQuantity,
@@ -893,6 +1162,7 @@ export async function editSale(
           : {};
         tx.update(ssRef, {
           saleDate: updated.saleDate,
+          saleType: nextSaleType,
           paymentMethod: updated.paymentMethod,
           totalAmount,
           totalQuantity,
@@ -910,7 +1180,7 @@ export async function editSale(
             action: 'EDIT_SALE',
             entityType: 'sale',
             entityId: sale.id,
-            summary: clip(`Edited sale ${sale.saleNumber}: New Total PKR ${totalAmount} · Profit PKR ${totalProfit}`, 400),
+            summary: clip(`Edited ${nextSaleType} sale ${sale.saleNumber}: New Total PKR ${totalAmount} · Profit PKR ${totalProfit}`, 400),
             createdAt: serverTimestamp(),
           });
         })
@@ -932,6 +1202,7 @@ export async function editSale(
         'Daily Summary',
         'Monthly Summary',
         'Staff Performance',
+        ...(oldCustomerId || targetCustomerId ? (['Customers'] as const) : []),
       ],
       affectedDates: Array.from(new Set([sale.saleDate, updated.saleDate])),
       ...(deletedSaleItemIds.length > 0
@@ -947,7 +1218,17 @@ export async function editSale(
       err instanceof Error &&
       (err.message.includes('Insufficient stock') ||
         err.message.includes('Cancelled') ||
-        err.message.includes('Selected product'))
+        err.message.includes('Selected product') ||
+        err.message.includes('Selected customer') ||
+        err.message.includes('Please select a customer') ||
+        err.message.includes('Wholesale') ||
+        err.message.includes('wholesale') ||
+        err.message.includes('Credit limit') ||
+        err.message.includes('Amount paid') ||
+        err.message.includes('is not enabled for sale') ||
+        err.message.includes('is inactive') ||
+        err.message.includes('changed concurrently') ||
+        err.message.includes('already been collected'))
     ) {
       throw err;
     }
@@ -957,6 +1238,13 @@ export async function editSale(
 
 export async function cancelSale(uid: string, sale: Sale, reason = 'Cancelled by owner'): Promise<void> {
   if (sale.status === 'cancelled') return;
+
+  const cleanCustomerId = (sale.customerId || '').trim();
+  if (await hasCollectedPaymentsForSale(uid, cleanCustomerId, sale.id)) {
+    throw new Error(
+      'Cannot cancel this sale because customer receivable payments have already been collected against it.'
+    );
+  }
 
   const { items, uniqueProdIds, referencedBatchIds } = await fetchSaleItemsAndReferencedBatches(
     uid,
@@ -974,16 +1262,27 @@ export async function cancelSale(uid: string, sale: Sale, reason = 'Cancelled by
           missingActiveProductIds = [];
           const saleRef = shopDoc(uid, 'sales', sale.id);
           const ssRef = shopDoc(uid, 'staffSales', sale.id);
+          const customerRef = cleanCustomerId ? shopDoc(uid, 'customers', cleanCustomerId) : undefined;
 
-          const [saleSnap, ssSnap, prodDocs, batchDocs] = await Promise.all([
+          const [saleSnap, ssSnap, customerSnap, prodDocs, batchDocs] = await Promise.all([
             tx.get(saleRef),
             tx.get(ssRef),
+            customerRef ? tx.get(customerRef) : Promise.resolve(null),
             Promise.all(uniqueProdIds.map((pid) => tx.get(shopDoc(uid, 'products', pid)))),
             Promise.all(referencedBatchIds.map((bId) => tx.get(shopDoc(uid, 'inventoryBatches', bId)))),
           ]);
           if (!saleSnap.exists() || saleSnap.data()?.status === 'cancelled') {
             throw new Error('Sale is already cancelled.');
           }
+          const liveSale = { id: saleSnap.id, ...(saleSnap.data() as Omit<Sale, 'id'>) };
+          if ((liveSale.customerId || '').trim() !== cleanCustomerId) {
+            throw new Error('Sale customer changed concurrently. Please refresh and try again.');
+          }
+
+          const customer =
+            customerSnap && customerSnap.exists()
+              ? { id: customerSnap.id, ...(customerSnap.data() as Omit<Customer, 'id'>) }
+              : null;
 
           const prodSnaps = new Map<string, Product>();
           for (let i = 0; i < uniqueProdIds.length; i += 1) {
@@ -1009,7 +1308,11 @@ export async function cancelSale(uid: string, sale: Sale, reason = 'Cancelled by
             uid,
             saleId: sale.id,
             saleNumber: sale.saleNumber,
-            saleTotalAmount: sale.totalAmount,
+            saleTotalAmount: liveSale.totalAmount,
+            saleAmountPaid: liveSale.amountPaid,
+            saleBalanceDue: liveSale.balanceDue,
+            customerRef,
+            customer,
             existingNotes: sale.notes,
             reason,
             todayIso,
@@ -1039,6 +1342,7 @@ export async function cancelSale(uid: string, sale: Sale, reason = 'Cancelled by
         'Daily Summary',
         'Monthly Summary',
         'Staff Performance',
+        ...(cleanCustomerId ? (['Customers'] as const) : []),
       ],
       affectedDates: Array.from(new Set([sale.saleDate, todayIso])),
     });
@@ -1047,7 +1351,14 @@ export async function cancelSale(uid: string, sale: Sale, reason = 'Cancelled by
 
     scheduleCatalogProjectionSync(uid, uniqueProdIds);
   } catch (err) {
-    if (err instanceof Error && err.message.includes('already cancelled')) throw err;
+    if (
+      err instanceof Error &&
+      (err.message.includes('already cancelled') ||
+        err.message.includes('already been collected') ||
+        err.message.includes('changed concurrently'))
+    ) {
+      throw err;
+    }
     handleFirestoreError(err, OperationType.UPDATE, `shops/${uid}/sales/${sale.id}`);
   }
 }

@@ -1,5 +1,7 @@
 import type {
   AdminMember,
+  Customer,
+  CustomerPayment,
   Expense,
   InventoryBatch,
   OwnerWithdrawal,
@@ -39,6 +41,7 @@ import {
 export type ReportType =
   | 'sales'
   | 'seller_performance'
+  | 'customer_receivables'
   | 'purchases'
   | 'purchase_returns'
   | 'owner_withdrawals'
@@ -76,6 +79,8 @@ export function buildReportData(
     ownerWithdrawals?: OwnerWithdrawal[];
     stockAdjustments?: StockAdjustment[];
     suppliers?: Supplier[];
+    customers?: Customer[];
+    customerPayments?: CustomerPayment[];
     staffMembers?: StaffMember[];
     adminMembers?: AdminMember[];
     user?: AuthUserSummary | null;
@@ -97,6 +102,8 @@ export function buildReportData(
     supplierCredits = [],
     ownerWithdrawals = [],
     stockAdjustments = [],
+    customers = [],
+    customerPayments = [],
     staffMembers = [],
     adminMembers = [],
     user = null,
@@ -112,14 +119,26 @@ export function buildReportData(
         .sort((a, b) => b.saleDate.localeCompare(a.saleDate));
       const active = filtered.filter((s) => s.status !== 'cancelled');
       const totalRev = active.reduce((acc, s) => roundMoney(acc + s.totalAmount), 0);
+      const retailRev = active
+        .filter((s) => (s.saleType || 'retail') !== 'wholesale')
+        .reduce((acc, s) => roundMoney(acc + s.totalAmount), 0);
+      const wholesaleRev = active
+        .filter((s) => s.saleType === 'wholesale')
+        .reduce((acc, s) => roundMoney(acc + s.totalAmount), 0);
       const totalCogs = active.reduce((acc, s) => roundMoney(acc + s.totalCost), 0);
       const totalProfit = active.reduce((acc, s) => roundMoney(acc + s.totalProfit), 0);
+      const totalBalanceDue = active.reduce(
+        (acc, s) => roundMoney(acc + Math.max(0, Number(s.balanceDue) || 0)),
+        0
+      );
       return {
         title: 'Sales Report',
         subtitle: `Period: ${rangeLabel}`,
         columns: [
           'Date',
           'Sale #',
+          'Sale Type',
+          'Customer',
           'Recorded By',
           'Payment',
           'Items',
@@ -127,25 +146,59 @@ export function buildReportData(
           'Total (PKR)',
           'Cost (PKR)',
           'Profit (PKR)',
+          'Paid (PKR)',
+          'Due (PKR)',
+          'Pay Status',
           'Status',
         ],
-        rows: filtered.map((s) => [
-          formatDateDDMMYYYY(s.saleDate),
-          s.saleNumber,
-          formatSaleSellerLabel(s),
-          s.paymentMethod,
-          s.itemCount,
-          s.totalQuantity,
-          roundMoney(s.totalAmount),
-          roundMoney(s.totalCost),
-          roundMoney(s.totalProfit),
-          s.status === 'cancelled' ? 'Cancelled' : 'Completed',
-        ]),
+        rows: filtered.map((s) => {
+          const isCancelled = s.status === 'cancelled';
+          const amountPaid =
+            typeof s.amountPaid === 'number' && Number.isFinite(s.amountPaid)
+              ? roundMoney(s.amountPaid)
+              : isCancelled
+                ? 0
+                : roundMoney(s.totalAmount);
+          const balanceDue =
+            typeof s.balanceDue === 'number' && Number.isFinite(s.balanceDue)
+              ? roundMoney(s.balanceDue)
+              : 0;
+          const payStatus =
+            s.paymentStatus === 'unpaid'
+              ? 'Unpaid'
+              : s.paymentStatus === 'partial'
+                ? 'Partial'
+                : balanceDue > 0
+                  ? amountPaid > 0
+                    ? 'Partial'
+                    : 'Unpaid'
+                  : 'Paid';
+          return [
+            formatDateDDMMYYYY(s.saleDate),
+            s.saleNumber,
+            s.saleType === 'wholesale' ? 'Wholesale' : 'Retail',
+            s.customerName || 'Walk-in',
+            formatSaleSellerLabel(s),
+            s.paymentMethod,
+            s.itemCount,
+            s.totalQuantity,
+            roundMoney(s.totalAmount),
+            roundMoney(s.totalCost),
+            roundMoney(s.totalProfit),
+            amountPaid,
+            balanceDue,
+            payStatus,
+            isCancelled ? 'Cancelled' : 'Completed',
+          ];
+        }),
         summaryLines: [
           { label: 'Active Sales Count', value: String(active.length) },
           { label: 'Total Revenue', value: formatPKR(totalRev) },
+          { label: 'Retail Revenue', value: formatPKR(retailRev) },
+          { label: 'Wholesale Revenue', value: formatPKR(wholesaleRev) },
           { label: 'Cost of Goods Sold', value: formatPKR(totalCogs) },
           { label: 'Gross Profit', value: formatPKR(totalProfit) },
+          { label: 'Total Balance Due', value: formatPKR(totalBalanceDue) },
         ],
       };
     }
@@ -192,6 +245,78 @@ export function buildReportData(
           { label: 'Total Bills', value: String(totalBills) },
           { label: 'Total Sales', value: formatPKR(totalRev) },
           { label: 'Total Gross Profit', value: formatPKR(totalProfit) },
+        ],
+      };
+    }
+
+    case 'customer_receivables': {
+      const periodPayments = customerPayments.filter((p) => inRange(p.paymentDate));
+      const collectionsByCustomer = new Map<string, number>();
+      let totalCollectionsPeriod = 0;
+      for (const p of periodPayments) {
+        const amt = Math.max(0, Number(p.amount) || 0);
+        totalCollectionsPeriod = roundMoney(totalCollectionsPeriod + amt);
+        collectionsByCustomer.set(
+          p.customerId,
+          roundMoney((collectionsByCustomer.get(p.customerId) || 0) + amt)
+        );
+      }
+      const openInvoicesByCustomer = new Map<string, number>();
+      for (const s of sales) {
+        if (s.status === 'cancelled' || !s.customerId) continue;
+        if (Math.max(0, Number(s.balanceDue) || 0) > 0) {
+          openInvoicesByCustomer.set(
+            s.customerId,
+            (openInvoicesByCustomer.get(s.customerId) || 0) + 1
+          );
+        }
+      }
+
+      const sortedCustomers = [...customers].sort(
+        (a, b) =>
+          (Number(b.outstandingBalance) || 0) - (Number(a.outstandingBalance) || 0) ||
+          a.name.localeCompare(b.name)
+      );
+      const totalReceivables = sortedCustomers.reduce(
+        (acc, c) => roundMoney(acc + Math.max(0, Number(c.outstandingBalance) || 0)),
+        0
+      );
+      const withBalanceCount = sortedCustomers.filter(
+        (c) => Math.max(0, Number(c.outstandingBalance) || 0) > 0
+      ).length;
+
+      return {
+        title: 'Customer Receivables Report',
+        subtitle: `Period Collections: ${rangeLabel} · Open Balances As of Today`,
+        columns: [
+          'Customer',
+          'Phone',
+          'Credit Limit (PKR)',
+          'Total Billed (PKR)',
+          'Total Paid (PKR)',
+          'Outstanding (PKR)',
+          'Collections in Period (PKR)',
+          'Open Bills',
+          'Status',
+        ],
+        rows: sortedCustomers.map((c) => [
+          c.name,
+          c.phone || '—',
+          typeof c.creditLimit === 'number' && Number.isFinite(c.creditLimit)
+            ? roundMoney(c.creditLimit)
+            : 'No Limit',
+          roundMoney(c.totalBilled),
+          roundMoney(c.totalPaid),
+          roundMoney(c.outstandingBalance),
+          collectionsByCustomer.get(c.id) || 0,
+          openInvoicesByCustomer.get(c.id) || 0,
+          c.isActive === false ? 'Inactive' : 'Active',
+        ]),
+        summaryLines: [
+          { label: 'Total Customers', value: String(sortedCustomers.length) },
+          { label: 'Customers With Balance', value: String(withBalanceCount) },
+          { label: 'Total Outstanding Receivables', value: formatPKR(totalReceivables) },
+          { label: 'Collections in Period', value: formatPKR(totalCollectionsPeriod) },
         ],
       };
     }
@@ -468,9 +593,34 @@ export function buildReportData(
       const periodAdjustments = stockAdjustments.filter((a) => inRange(a.adjustmentDate));
 
       const revenue = activeSales.reduce((acc, s) => roundMoney(acc + s.totalAmount), 0);
+      const retailRevenue = activeSales
+        .filter((s) => (s.saleType || 'retail') !== 'wholesale')
+        .reduce((acc, s) => roundMoney(acc + s.totalAmount), 0);
+      const wholesaleRevenue = activeSales
+        .filter((s) => s.saleType === 'wholesale')
+        .reduce((acc, s) => roundMoney(acc + s.totalAmount), 0);
       const cogs = activeItems.reduce((acc, i) => roundMoney(acc + i.lineCost), 0);
+      const retailCogs = activeItems
+        .filter((i) => (i.saleType || 'retail') !== 'wholesale')
+        .reduce((acc, i) => roundMoney(acc + i.lineCost), 0);
+      const wholesaleCogs = activeItems
+        .filter((i) => i.saleType === 'wholesale')
+        .reduce((acc, i) => roundMoney(acc + i.lineCost), 0);
       const grossProfit = roundMoney(revenue - cogs);
       const totalExp = periodExpenses.reduce((acc, e) => roundMoney(acc + e.amount), 0);
+      const customerCollectionsPeriod = customerPayments
+        .filter((p) => inRange(p.paymentDate))
+        .reduce((acc, p) => roundMoney(acc + Math.max(0, Number(p.amount) || 0)), 0);
+      const openCustomerReceivables =
+        customers.length > 0
+          ? customers.reduce(
+              (acc, c) => roundMoney(acc + Math.max(0, Number(c.outstandingBalance) || 0)),
+              0
+            )
+          : activeSales.reduce(
+              (acc, s) => roundMoney(acc + Math.max(0, Number(s.balanceDue) || 0)),
+              0
+            );
 
       const grossPurchases = periodPurchases.reduce(
         (acc, p) => roundMoney(acc + p.totalAmount),
@@ -521,7 +671,11 @@ export function buildReportData(
 
       const rows: (string | number)[][] = [
         ['Total Sales Revenue', formatPKR(revenue)],
+        ['  Retail Sales Revenue', formatPKR(retailRevenue)],
+        ['  Wholesale Sales Revenue', formatPKR(wholesaleRevenue)],
         ['Less: Cost of Goods Sold (Historical Purchase Cost)', formatPKR(cogs)],
+        ['  Retail COGS', formatPKR(retailCogs)],
+        ['  Wholesale COGS', formatPKR(wholesaleCogs)],
         ['Gross Profit', formatPKR(grossProfit)],
         ['Gross Profit Margin', revenue > 0 ? `${((grossProfit / revenue) * 100).toFixed(2)}%` : '0.00%'],
         ['--- Operating Expenses & Inventory Write-Offs ---', ''],
@@ -530,6 +684,9 @@ export function buildReportData(
         ['Less: Damaged / Expired / Missing Stock Loss (FIFO Cost)', formatPKR(damagedExpiredMissingLoss)],
         ['Net Profit / (Loss)', formatPKR(netProfit)],
         ['Net Profit Margin', revenue > 0 ? `${((netProfit / revenue) * 100).toFixed(2)}%` : '0.00%'],
+        ['--- Customer Receivables & Collections (Non-P&L Cash Flow) ---', ''],
+        ['Customer Collections Received (Period)', formatPKR(customerCollectionsPeriod)],
+        ['Open Customer Receivables (All Time)', formatPKR(openCustomerReceivables)],
         ['--- Purchases, Returns & Supplier Account (Non-P&L) ---', ''],
         ['Gross Purchases (Completed)', formatPKR(grossPurchases)],
         ['Less: Purchase Returns', formatPKR(totalReturns)],
@@ -550,10 +707,14 @@ export function buildReportData(
         rows,
         summaryLines: [
           { label: 'Revenue', value: formatPKR(revenue) },
+          { label: 'Retail Sales', value: formatPKR(retailRevenue) },
+          { label: 'Wholesale Sales', value: formatPKR(wholesaleRevenue) },
           { label: 'COGS', value: formatPKR(cogs) },
           { label: 'Gross Profit', value: formatPKR(grossProfit) },
           { label: 'Write-Off Loss', value: formatPKR(damagedExpiredMissingLoss) },
           { label: 'Net Profit', value: formatPKR(netProfit) },
+          { label: 'Customer Collections', value: formatPKR(customerCollectionsPeriod) },
+          { label: 'Open Receivables', value: formatPKR(openCustomerReceivables) },
           { label: 'Net Purchases', value: formatPKR(netPurchases) },
           { label: 'Owner Drawings (FIFO)', value: formatPKR(ownerPersonalUseCost) },
           { label: 'Closing FIFO Inventory', value: formatPKR(closingFifoInventoryValue) },

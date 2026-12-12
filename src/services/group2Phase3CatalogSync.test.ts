@@ -205,11 +205,14 @@ vi.mock('firebase/firestore', () => {
 
   const serverTimestamp = () => ({ __serverTimestamp: true });
   const increment = (delta: number) => ({ __increment: delta });
+  const deleteField = () => ({ __deleteField: true });
 
   const applyPayload = (existing: Record<string, unknown> | undefined, payload: Record<string, unknown>) => {
     const next: Record<string, unknown> = existing ? { ...existing } : {};
     for (const [k, v] of Object.entries(payload)) {
-      if (v && typeof v === 'object' && '__increment' in v) {
+      if (v && typeof v === 'object' && '__deleteField' in v) {
+        delete next[k];
+      } else if (v && typeof v === 'object' && '__increment' in v) {
         const delta = Number((v as { __increment: number }).__increment || 0);
         next[k] = Number(next[k] || 0) + delta;
       } else {
@@ -301,6 +304,7 @@ vi.mock('firebase/firestore', () => {
     runTransaction,
     serverTimestamp,
     increment,
+    deleteField,
   };
 });
 
@@ -435,7 +439,7 @@ describe('Group 2 Phase 3 — Write-Through Catalog Projections & Listener Remov
     expect(ctxSource).not.toContain("listenList<StorefrontCatalogItem>('storefrontCatalog'");
     expect(ctxSource).not.toContain('syncStaffCatalogDocuments(');
     expect(ctxSource).not.toContain('syncStorefrontCatalogDocuments(');
-    expect(ctxSource).toContain('const totalListeners = ENABLE_GROUP2_WINDOWING ? 25 : 24;');
+    expect(ctxSource).toContain('const totalListeners = ENABLE_GROUP2_WINDOWING ? 28 : 26;');
 
     const staffBranchStart = ctxSource.indexOf("const catPath = `shops/${shopId}/staffCatalog`;");
     const staffBranch = ctxSource.slice(staffBranchStart, staffBranchStart + 320);

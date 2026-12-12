@@ -16,6 +16,7 @@ import {
 } from 'firebase/firestore';
 import { db, handleFirestoreError, OperationType } from '../lib/firebase';
 import type {
+  CustomerPayment,
   Expense,
   Purchase,
   PurchaseItem,
@@ -64,7 +65,8 @@ export const HISTORICAL_LEDGER_DATE_FIELDS: Record<HistoricalLedgerCollection, s
 export type DateRangeQueryableCollection =
   | HistoricalLedgerCollection
   | 'purchaseReturns'
-  | 'ownerWithdrawals';
+  | 'ownerWithdrawals'
+  | 'customerPayments';
 
 export interface CollectionCompletenessItem {
   allCount: number;
@@ -82,6 +84,16 @@ export interface ShopLifetimeKPIs {
   overallRevenue: number;
   overallCogs: number;
   overallGrossProfit: number;
+  retailRevenue: number;
+  retailCogs: number;
+  retailGrossProfit: number;
+  retailSalesCount: number;
+  wholesaleRevenue: number;
+  wholesaleCogs: number;
+  wholesaleGrossProfit: number;
+  wholesaleSalesCount: number;
+  totalReceivables: number;
+  totalCustomerPaymentsCollected: number;
   totalExpenses: number;
   totalPurchases: number;
   totalDamagedExpiredMissingCost: number;
@@ -323,6 +335,10 @@ export async function fetchShopLifetimeKPIs(
   const [
     salesLife,
     saleItemsLife,
+    wholesaleSalesLife,
+    wholesaleSaleItemsLife,
+    customersLife,
+    customerPaymentsLife,
     expensesLife,
     purchasesLife,
     salesYear,
@@ -341,6 +357,29 @@ export async function fetchShopLifetimeKPIs(
     // Exact lifetime COGS source is saleItems.lineCost
     fetchAggregateTotalMinusCancelled(shopId, 'saleItems', [where('ownerUid', '==', shopId)], {
       lineCost: { type: 'sum', field: 'lineCost', kind: 'money' },
+    }),
+    fetchAggregateTotalMinusCancelled(
+      shopId,
+      'sales',
+      [where('ownerUid', '==', shopId), where('saleType', '==', 'wholesale')],
+      {
+        totalAmount: { type: 'sum', field: 'totalAmount', kind: 'money' },
+        totalCount: { type: 'count' },
+      }
+    ),
+    fetchAggregateTotalMinusCancelled(
+      shopId,
+      'saleItems',
+      [where('ownerUid', '==', shopId), where('saleType', '==', 'wholesale')],
+      {
+        lineCost: { type: 'sum', field: 'lineCost', kind: 'money' },
+      }
+    ),
+    fetchSingleAggregate(shopId, 'customers', [where('ownerUid', '==', shopId)], {
+      outstandingBalance: { type: 'sum', field: 'outstandingBalance', kind: 'money' },
+    }),
+    fetchSingleAggregate(shopId, 'customerPayments', [where('ownerUid', '==', shopId)], {
+      amount: { type: 'sum', field: 'amount', kind: 'money' },
     }),
     fetchSingleAggregate(shopId, 'expenses', [where('ownerUid', '==', shopId)], {
       amount: { type: 'sum', field: 'amount', kind: 'money' },
@@ -433,6 +472,14 @@ export async function fetchShopLifetimeKPIs(
   const overallRevenue = roundMoney(salesLife.totalAmount);
   const overallCogs = roundMoney(saleItemsLife.lineCost);
   const overallGrossProfit = roundMoney(overallRevenue - overallCogs);
+  const wholesaleRevenue = roundMoney(Math.max(0, wholesaleSalesLife.totalAmount));
+  const wholesaleCogs = roundMoney(Math.max(0, wholesaleSaleItemsLife.lineCost));
+  const wholesaleGrossProfit = roundMoney(wholesaleRevenue - wholesaleCogs);
+  const wholesaleSalesCount = Math.max(0, wholesaleSalesLife.totalCount);
+  const retailRevenue = roundMoney(Math.max(0, overallRevenue - wholesaleRevenue));
+  const retailCogs = roundMoney(Math.max(0, overallCogs - wholesaleCogs));
+  const retailGrossProfit = roundMoney(retailRevenue - retailCogs);
+  const retailSalesCount = Math.max(0, salesLife.totalCount - wholesaleSalesCount);
   const totalExpenses = roundMoney(expensesLife.amount);
   const totalPurchases = roundMoney(purchasesLife.totalAmount);
   const overallNetProfit = roundMoney(
@@ -443,6 +490,16 @@ export async function fetchShopLifetimeKPIs(
     overallRevenue,
     overallCogs,
     overallGrossProfit,
+    retailRevenue,
+    retailCogs,
+    retailGrossProfit,
+    retailSalesCount,
+    wholesaleRevenue,
+    wholesaleCogs,
+    wholesaleGrossProfit,
+    wholesaleSalesCount,
+    totalReceivables: roundMoney(Math.max(0, customersLife.outstandingBalance)),
+    totalCustomerPaymentsCollected: roundMoney(Math.max(0, customerPaymentsLife.amount)),
     totalExpenses,
     totalPurchases,
     totalDamagedExpiredMissingCost,
@@ -1330,4 +1387,13 @@ export async function fetchFullShopSnapshotPaginated(
 }
 
 export { getMonthRangeBounds };
-export type { Expense, Purchase, PurchaseItem, Sale, SaleItem, StockAdjustment, StockMovement };
+export type {
+  CustomerPayment,
+  Expense,
+  Purchase,
+  PurchaseItem,
+  Sale,
+  SaleItem,
+  StockAdjustment,
+  StockMovement,
+};

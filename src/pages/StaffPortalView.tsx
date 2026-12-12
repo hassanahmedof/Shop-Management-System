@@ -34,7 +34,7 @@ import {
   type SearchableStaffReconcileState,
 } from '../services/productSearchService';
 import { createStaffSale } from '../services/staffService';
-import type { PaymentMethod, StaffCatalogItem, StaffPortalSection, StaffSale } from '../types/shop';
+import type { PaymentMethod, SaleType, StaffCatalogItem, StaffPortalSection, StaffSale } from '../types/shop';
 import { WebsiteOrdersView } from './WebsiteOrdersPage';
 import {
   addDaysToIso,
@@ -53,8 +53,11 @@ import {
   getAllowedSaleUnits,
   getDefaultSaleUnit,
   getEffectiveBaseUnit,
+  getEffectiveSaleType,
+  getSaleUnitRuleMeta,
   isFractionalUnit,
   roundStockQty,
+  validateSaleLineForSaleType,
 } from '../utils/packaging';
 import { recordPerfMetric, startPerfTimer } from '../utils/perfMonitor';
 
@@ -71,11 +74,12 @@ interface StaffSaleRow {
   quantity: string;
 }
 
-function resolveUnitSalePrice(catalogItem: StaffCatalogItem, unitName: string): number {
-  const allowed = getAllowedSaleUnits(catalogItem);
-  const match =
-    allowed.find((u) => u.unitName.toLowerCase() === unitName.toLowerCase()) || allowed[0];
-  return roundMoneyUp(match.salePrice);
+function resolveUnitSalePrice(
+  catalogItem: StaffCatalogItem,
+  unitName: string,
+  saleType: SaleType = 'retail'
+): number {
+  return roundMoneyUp(getSaleUnitRuleMeta(catalogItem, unitName, saleType).unitPrice);
 }
 
 export function StaffPortalView({ activeSection, onNavigate }: StaffPortalViewProps) {
@@ -101,6 +105,7 @@ export function StaffPortalView({ activeSection, onNavigate }: StaffPortalViewPr
 
   // New Sale Form State
   const [saleDate, setSaleDate] = useState(todayIso);
+  const [saleType, setSaleType] = useState<SaleType>('retail');
   const [paymentMethod, setPaymentMethod] = useState<PaymentMethod>('Cash');
   const [customerWhatsapp, setCustomerWhatsapp] = useState('');
   const [notes, setNotes] = useState('');
@@ -111,6 +116,7 @@ export function StaffPortalView({ activeSection, onNavigate }: StaffPortalViewPr
   const quickFeedbackTimerRef = useRef<number | null>(null);
   const highlightTimerRef = useRef<number | null>(null);
   const submitLockRef = useRef(false);
+  const staffSaleRequestIdRef = useRef<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
   const [saleError, setSaleError] = useState<string | null>(null);
   const [saleSuccess, setSaleSuccess] = useState<string | null>(null);
@@ -480,7 +486,11 @@ export function StaffPortalView({ activeSection, onNavigate }: StaffPortalViewPr
       const prod = catalogMap.get(r.productId);
       const qty = Math.max(0, roundStockQty(Number(r.quantity) || 0));
       if (prod) {
-        const unitPrice = resolveUnitSalePrice(prod, r.unitName || getEffectiveBaseUnit(prod));
+        const unitPrice = resolveUnitSalePrice(
+          prod,
+          r.unitName || getEffectiveBaseUnit(prod),
+          saleType
+        );
         const baseQty = roundStockQty(qty * (r.conversionFactor || 1));
         itemCount += 1;
         totalBaseUnits = roundStockQty(totalBaseUnits + baseQty);
@@ -490,7 +500,7 @@ export function StaffPortalView({ activeSection, onNavigate }: StaffPortalViewPr
       }
     }
     return { totalAmount, totalUnits: totalBaseUnits, itemCount };
-  }, [rows, catalogMap]);
+  }, [rows, catalogMap, saleType]);
 
   const compactSaleItems = useMemo<CompactSaleRowItem[]>(() => {
     return rows.reduce<CompactSaleRowItem[]>((acc, r) => {
@@ -499,25 +509,36 @@ export function StaffPortalView({ activeSection, onNavigate }: StaffPortalViewPr
         const baseUnit = getEffectiveBaseUnit(prod);
         const unitLabel = r.unitName || baseUnit;
         const allowed = allowedUnitsByProductId.get(prod.productId) || getAllowedSaleUnits(prod);
-        const matched =
-          allowed.find((u) => u.unitName.toLowerCase() === unitLabel.toLowerCase()) || allowed[0];
+        const unitMeta = getSaleUnitRuleMeta(prod, unitLabel, saleType);
+        const parsedQty = Math.max(0, roundStockQty(Number(r.quantity) || 0));
+        const validation =
+          parsedQty > 0 ? validateSaleLineForSaleType(prod, unitLabel, parsedQty, saleType) : null;
         acc.push({
           key: r.key,
           productId: r.productId,
           name: prod.name,
           brandName: prod.brandName,
           unit: baseUnit,
-          unitName: unitLabel,
-          conversionFactor: r.conversionFactor || 1,
+          unitName: unitMeta.unitName || unitLabel,
+          conversionFactor: unitMeta.conversionQty || r.conversionFactor || 1,
           allowedUnits: allowed,
           currentStock: prod.currentStock,
           quantity: r.quantity,
-          salePricePerUnit: String(roundMoneyUp(matched.salePrice)),
+          salePricePerUnit: String(roundMoneyUp(unitMeta.unitPrice)),
+          wholesalePrice: unitMeta.wholesalePrice,
+          wholesaleMinQty: unitMeta.minQty,
+          wholesaleMultipleQty: unitMeta.multipleQty,
+          ruleError:
+            saleType === 'wholesale' && !unitMeta.hasValidWholesalePrice
+              ? 'Wholesale price is not configured for this unit'
+              : validation && !validation.valid
+                ? validation.error
+                : undefined,
         });
       }
       return acc;
     }, []);
-  }, [rows, catalogMap, allowedUnitsByProductId]);
+  }, [rows, catalogMap, allowedUnitsByProductId, saleType]);
 
   const filteredOwnSales = useMemo(() => {
     const q = searchTerm.trim().toLowerCase();
@@ -611,11 +632,21 @@ export function StaffPortalView({ activeSection, onNavigate }: StaffPortalViewPr
   };
 
   const removeRow = useCallback((key: string) => {
+    staffSaleRequestIdRef.current = null;
     setRows((prev) => prev.filter((r) => r.key !== key));
     setExpandedRowKey((cur) => (cur === key ? null : cur));
   }, []);
 
+  const handleStaffSaleTypeChange = (nextType: SaleType) => {
+    if (nextType === saleType) return;
+    staffSaleRequestIdRef.current = null;
+    setSaleError(null);
+    setSaleSuccess(null);
+    setSaleType(nextType);
+  };
+
   const handleQuickAddStaffProduct = (item: SearchableProductItem) => {
+    staffSaleRequestIdRef.current = null;
     setSaleError(null);
     setSaleSuccess(null);
     notifyAssistantProductAdded();
@@ -628,14 +659,22 @@ export function StaffPortalView({ activeSection, onNavigate }: StaffPortalViewPr
     const source = prod || item;
     const baseUnit = getEffectiveBaseUnit(source);
     const defUnit = getDefaultSaleUnit(source);
+    const unitMeta = getSaleUnitRuleMeta(source, defUnit.unitName, saleType);
+    if (saleType === 'wholesale' && !unitMeta.hasValidWholesalePrice) {
+      setSaleError(
+        `Wholesale price is missing or zero for "${item.name}" (${unitMeta.unitName}). Contact your shop owner before adding it to a wholesale sale.`
+      );
+      return;
+    }
+
     const existing = rows.find(
       (r) =>
         r.productId === item.id &&
-        r.unitName.trim().toLowerCase() === defUnit.unitName.trim().toLowerCase()
+        r.unitName.trim().toLowerCase() === unitMeta.unitName.trim().toLowerCase()
     );
 
     if (existing) {
-      const fractional = isFractionalUnit(defUnit.unitName);
+      const fractional = isFractionalUnit(unitMeta.unitName);
       const currentQty = Math.max(0, roundStockQty(Number(existing.quantity) || 0));
       const nextQty = fractional ? roundStockQty(currentQty + 1) : Math.max(1, Math.floor(currentQty) + 1);
       const otherBase = getUsedBaseExcludingRow(item.id, existing.key);
@@ -649,12 +688,20 @@ export function StaffPortalView({ activeSection, onNavigate }: StaffPortalViewPr
         const updated = { ...existing, quantity: String(nextQty) };
         return [updated, ...prev.filter((r) => r.key !== existing.key)];
       });
-      triggerAddedConfirmation(existing.key, item.name, nextQty, defUnit.unitName, roundMoneyUp(defUnit.salePrice));
+      triggerAddedConfirmation(
+        existing.key,
+        item.name,
+        nextQty,
+        unitMeta.unitName,
+        roundMoneyUp(unitMeta.unitPrice)
+      );
       return;
     }
 
+    const initialQty =
+      saleType === 'wholesale' ? unitMeta.minQty || unitMeta.multipleQty || 1 : 1;
     const otherBase = getUsedBaseExcludingRow(item.id);
-    if (roundStockQty(otherBase + defUnit.conversionQty) > item.currentStock) {
+    if (roundStockQty(otherBase + initialQty * unitMeta.conversionQty) > item.currentStock) {
       setSaleError(
         `Cannot exceed available stock for "${item.name}" (${formatNumber(item.currentStock)} ${baseUnit}).`
       );
@@ -666,17 +713,24 @@ export function StaffPortalView({ activeSection, onNavigate }: StaffPortalViewPr
       {
         key: newKey,
         productId: item.id,
-        unitName: defUnit.unitName,
-        conversionFactor: defUnit.conversionQty,
-        quantity: '1',
+        unitName: unitMeta.unitName,
+        conversionFactor: unitMeta.conversionQty,
+        quantity: String(initialQty),
       },
       ...prev.filter((r) => Boolean(r.productId)),
     ]);
-    triggerAddedConfirmation(newKey, item.name, 1, defUnit.unitName, roundMoneyUp(defUnit.salePrice));
+    triggerAddedConfirmation(
+      newKey,
+      item.name,
+      initialQty,
+      unitMeta.unitName,
+      roundMoneyUp(unitMeta.unitPrice)
+    );
   };
 
   const stepStaffRowQuantity = useCallback(
     (key: string, delta: number) => {
+      staffSaleRequestIdRef.current = null;
       setRows((prev) => {
         const row = prev.find((r) => r.key === key);
         if (!row) return prev;
@@ -709,12 +763,14 @@ export function StaffPortalView({ activeSection, onNavigate }: StaffPortalViewPr
   );
 
   const changeStaffRowQuantity = useCallback((key: string, value: string) => {
+    staffSaleRequestIdRef.current = null;
     setSaleError(null);
     setRows((prev) => prev.map((r) => (r.key === key ? { ...r, quantity: value } : r)));
   }, []);
 
   const handleChangeStaffUnit = useCallback(
     (key: string, nextUnitName: string) => {
+      staffSaleRequestIdRef.current = null;
       setSaleError(null);
       setRows((prev) =>
         prev.map((r) => {
@@ -782,7 +838,6 @@ export function StaffPortalView({ activeSection, onNavigate }: StaffPortalViewPr
       }
       const baseUnit = getEffectiveBaseUnit(prod);
       const unitLabel = r.unitName || baseUnit;
-      const conv = roundStockQty(r.conversionFactor || 1) || 1;
       const rawQty = Number(r.quantity);
       const qty = isFractionalUnit(unitLabel) ? roundStockQty(rawQty) : Math.floor(rawQty);
 
@@ -790,6 +845,14 @@ export function StaffPortalView({ activeSection, onNavigate }: StaffPortalViewPr
         setSaleError(`Quantity for "${prod.name}" must be greater than zero.`);
         return;
       }
+
+      const lineValidation = validateSaleLineForSaleType(prod, unitLabel, qty, saleType);
+      if (!lineValidation.valid) {
+        setSaleError(lineValidation.error);
+        return;
+      }
+
+      const conv = roundStockQty(lineValidation.meta.conversionQty || r.conversionFactor || 1) || 1;
       const lineBase = roundStockQty(qty * conv);
       const cumulativeBase = roundStockQty((baseQtyByProduct.get(r.productId) || 0) + lineBase);
       baseQtyByProduct.set(r.productId, cumulativeBase);
@@ -802,7 +865,7 @@ export function StaffPortalView({ activeSection, onNavigate }: StaffPortalViewPr
       items.push({
         productId: r.productId,
         quantity: qty,
-        unitName: unitLabel,
+        unitName: lineValidation.meta.unitName,
         conversionFactor: conv,
       });
     }
@@ -812,6 +875,7 @@ export function StaffPortalView({ activeSection, onNavigate }: StaffPortalViewPr
     const stopSave = startPerfTimer();
 
     const resetForNextCustomer = (successMsg: string) => {
+      staffSaleRequestIdRef.current = null;
       setCustomerWhatsapp('');
       setNotes('');
       setRows([]);
@@ -831,6 +895,7 @@ export function StaffPortalView({ activeSection, onNavigate }: StaffPortalViewPr
       if (!isOnline) {
         const queued = queueOfflineSale(catalogMap, {
           saleDate,
+          saleType,
           paymentMethod,
           customerWhatsapp,
           notes,
@@ -845,13 +910,20 @@ export function StaffPortalView({ activeSection, onNavigate }: StaffPortalViewPr
         return;
       }
 
+      const requestId =
+        staffSaleRequestIdRef.current ||
+        `staff_${Date.now()}_${Math.random().toString(36).slice(2, 10)}`;
+      staffSaleRequestIdRef.current = requestId;
+
       try {
         await createStaffSale(shopId, staffProfile, {
           saleDate,
+          saleType,
           paymentMethod,
           customerWhatsapp,
           notes,
           items,
+          clientRequestId: requestId,
         });
         recordPerfMetric('sales_save', 'staff_checkout_commit', stopSave(), {
           lines: items.length,
@@ -861,6 +933,7 @@ export function StaffPortalView({ activeSection, onNavigate }: StaffPortalViewPr
         if (isNetworkOrOfflineError(onlineErr)) {
           const queued = queueOfflineSale(catalogMap, {
             saleDate,
+            saleType,
             paymentMethod,
             customerWhatsapp,
             notes,
@@ -1049,6 +1122,7 @@ export function StaffPortalView({ activeSection, onNavigate }: StaffPortalViewPr
               <button
                 type="button"
                 onClick={() => {
+                  staffSaleRequestIdRef.current = null;
                   setRows([]);
                   setExpandedRowKey(null);
                   setQuickAddFeedback(null);
@@ -1076,7 +1150,29 @@ export function StaffPortalView({ activeSection, onNavigate }: StaffPortalViewPr
 
           <form id="staff-new-sale-form" onSubmit={handleSaveStaffSale} className="space-y-4">
             {/* Compact Sale Metadata */}
-            <div className="grid grid-cols-2 lg:grid-cols-4 gap-2.5 sm:gap-3">
+            <div className="grid grid-cols-2 lg:grid-cols-5 gap-2.5 sm:gap-3">
+              <div>
+                <span className="block text-[11px] font-medium text-[var(--cm-text-secondary)] mb-1">
+                  Sale Mode
+                </span>
+                <div className="grid grid-cols-2 gap-1 p-1 bg-[var(--cm-bg-subtle)] rounded-lg border border-[var(--cm-border)] min-h-[42px]">
+                  {(['retail', 'wholesale'] as SaleType[]).map((mode) => (
+                    <button
+                      key={mode}
+                      type="button"
+                      onClick={() => handleStaffSaleTypeChange(mode)}
+                      className={`text-xs font-semibold rounded-md capitalize transition-colors cursor-pointer whitespace-nowrap ${
+                        saleType === mode
+                          ? 'bg-[var(--cm-bg-surface)] text-[var(--cm-accent-text)] border border-[var(--cm-border)] shadow-2xs'
+                          : 'text-[var(--cm-text-secondary)] hover:text-[var(--cm-text-primary)]'
+                      }`}
+                    >
+                      {mode}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
               <div>
                 <label htmlFor="staff-sale-date" className="block text-[11px] font-medium text-[var(--cm-text-secondary)] mb-1">
                   Sale Date
@@ -1086,7 +1182,10 @@ export function StaffPortalView({ activeSection, onNavigate }: StaffPortalViewPr
                   type="date"
                   required
                   value={saleDate}
-                  onChange={(e) => setSaleDate(e.target.value)}
+                  onChange={(e) => {
+                    staffSaleRequestIdRef.current = null;
+                    setSaleDate(e.target.value);
+                  }}
                   className="w-full min-h-[42px] px-2.5 py-1.5 text-xs sm:text-sm border cm-input rounded-lg font-mono-num focus:outline-none focus:border-[var(--cm-accent)]"
                 />
               </div>
@@ -1100,7 +1199,10 @@ export function StaffPortalView({ activeSection, onNavigate }: StaffPortalViewPr
                     <button
                       key={method}
                       type="button"
-                      onClick={() => setPaymentMethod(method)}
+                      onClick={() => {
+                        staffSaleRequestIdRef.current = null;
+                        setPaymentMethod(method);
+                      }}
                       className={`text-xs font-semibold rounded-md transition-colors cursor-pointer whitespace-nowrap ${
                         paymentMethod === method
                           ? 'bg-[var(--cm-bg-surface)] text-[var(--cm-accent-text)] border border-[var(--cm-border)] shadow-2xs'
@@ -1126,6 +1228,7 @@ export function StaffPortalView({ activeSection, onNavigate }: StaffPortalViewPr
                   placeholder="+92 3XX XXXXXXX"
                   value={customerWhatsapp}
                   onChange={(e) => {
+                    staffSaleRequestIdRef.current = null;
                     setSaleError(null);
                     setCustomerWhatsapp(e.target.value);
                   }}
@@ -1143,7 +1246,10 @@ export function StaffPortalView({ activeSection, onNavigate }: StaffPortalViewPr
                   maxLength={500}
                   placeholder="Reference note"
                   value={notes}
-                  onChange={(e) => setNotes(e.target.value)}
+                  onChange={(e) => {
+                    staffSaleRequestIdRef.current = null;
+                    setNotes(e.target.value);
+                  }}
                   className="w-full min-h-[42px] px-3 py-1.5 text-sm border cm-input rounded-lg focus:outline-none focus:border-[var(--cm-accent)]"
                 />
               </div>
@@ -1199,6 +1305,7 @@ export function StaffPortalView({ activeSection, onNavigate }: StaffPortalViewPr
               onChangeUnit={handleChangeStaffUnit}
               onOpenKeypad={handleOpenStaffKeypad}
               onRemove={removeRow}
+              saleType={saleType}
               priceEditable={false}
               allowStockOverride={false}
               showProfit={false}
@@ -1249,7 +1356,7 @@ export function StaffPortalView({ activeSection, onNavigate }: StaffPortalViewPr
           const remainingBase = selected
             ? Math.max(0, roundStockQty(selected.currentStock - otherBase))
             : undefined;
-          const unitPrice = selected ? resolveUnitSalePrice(selected, selectedUnit) : 0;
+          const unitPrice = selected ? resolveUnitSalePrice(selected, selectedUnit, saleType) : 0;
 
           return (
             <NumericKeypadOverlay
@@ -1263,6 +1370,7 @@ export function StaffPortalView({ activeSection, onNavigate }: StaffPortalViewPr
               initialQuantity={Math.max(0.01, Number(targetRow.quantity) || 1)}
               allowStockOverride={false}
               onConfirm={(nextQty) => {
+                staffSaleRequestIdRef.current = null;
                 setRows((prev) =>
                   prev.map((r) =>
                     r.key === keypadRowKey ? { ...r, quantity: String(nextQty) } : r
@@ -1423,6 +1531,7 @@ export function StaffPortalView({ activeSection, onNavigate }: StaffPortalViewPr
                 {visibleOwnSales.map((sale) => {
                   const isCancelled = sale.status === 'cancelled';
                   const isOffline = Boolean(sale.isOfflinePending);
+                  const isWholesale = getEffectiveSaleType(sale.saleType) === 'wholesale';
                   return (
                     <CompactExpandableRow
                       key={sale.id}
@@ -1431,6 +1540,11 @@ export function StaffPortalView({ activeSection, onNavigate }: StaffPortalViewPr
                       title={
                         <span className="flex items-center gap-1.5 truncate">
                           <span className="font-mono-num">{sale.saleNumber}</span>
+                          {isWholesale && (
+                            <span className="px-1.5 py-0.5 rounded bg-[var(--cm-info-soft)] text-[var(--cm-info)] text-[10px] font-semibold uppercase shrink-0">
+                              Wholesale
+                            </span>
+                          )}
                           <span className="text-[var(--cm-text-muted)]">·</span>
                           <span className="truncate font-normal text-[var(--cm-text-secondary)]">
                             {sale.items[0]?.productName || `${sale.itemCount} items`}
@@ -1438,7 +1552,7 @@ export function StaffPortalView({ activeSection, onNavigate }: StaffPortalViewPr
                           </span>
                         </span>
                       }
-                      subtitle={`${sale.saleDateTime || formatDateDDMMYYYY(sale.saleDate)} · ${sale.paymentMethod} · ${formatNumber(sale.totalQuantity)} qty`}
+                      subtitle={`${sale.saleDateTime || formatDateDDMMYYYY(sale.saleDate)} · ${isWholesale ? 'Wholesale' : 'Retail'} · ${sale.paymentMethod} · ${formatNumber(sale.totalQuantity)} qty`}
                       rightPrimary={formatPKR(sale.totalAmount)}
                       rightSecondary={
                         isOffline ? (
@@ -1551,6 +1665,7 @@ export function StaffPortalView({ activeSection, onNavigate }: StaffPortalViewPr
                         .join(', ');
                       const isCancelled = sale.status === 'cancelled';
                       const isOffline = Boolean(sale.isOfflinePending);
+                      const isWholesale = getEffectiveSaleType(sale.saleType) === 'wholesale';
 
                       return (
                         <tr
@@ -1563,7 +1678,12 @@ export function StaffPortalView({ activeSection, onNavigate }: StaffPortalViewPr
                             {sale.saleDateTime || formatDateDDMMYYYY(sale.saleDate)}
                           </td>
                           <td className="py-2 px-3 font-mono-num text-xs font-medium text-[var(--cm-text-primary)] whitespace-nowrap">
-                            {sale.saleNumber}
+                            <span>{sale.saleNumber}</span>
+                            {isWholesale && (
+                              <span className="ml-1.5 px-1.5 py-0.5 rounded bg-[var(--cm-info-soft)] text-[var(--cm-info)] text-[10px] font-semibold uppercase">
+                                Wholesale
+                              </span>
+                            )}
                           </td>
                           <td className="py-2 px-3 font-mono-num text-xs text-[var(--cm-text-secondary)] whitespace-nowrap">
                             {sale.customerWhatsapp || '—'}
@@ -1804,7 +1924,7 @@ export function StaffPortalView({ activeSection, onNavigate }: StaffPortalViewPr
                         {units.length > 0 && (
                           <div className="pt-1 border-t border-[var(--cm-border)]">
                             <span className="text-[11px] font-medium text-[var(--cm-text-muted)] block mb-1">
-                              Selling Rates
+                              Selling Rates (Retail / Wholesale)
                             </span>
                             <div className="flex flex-wrap gap-1.5">
                               {units.map((u) => (
@@ -1813,6 +1933,14 @@ export function StaffPortalView({ activeSection, onNavigate }: StaffPortalViewPr
                                   className="px-2 py-0.5 rounded bg-[var(--cm-bg-surface)] border border-[var(--cm-border)] font-mono-num text-[11px] text-[var(--cm-text-primary)]"
                                 >
                                   {u.unitName}: {formatPKR(u.salePrice)}
+                                  {u.wholesalePrice > 0 && (
+                                    <span className="text-[var(--cm-info)]">
+                                      {' '}
+                                      · W: {formatPKR(u.wholesalePrice)}
+                                      {u.wholesaleMinQty ? ` (Min ${formatNumber(u.wholesaleMinQty)})` : ''}
+                                      {u.wholesaleMultipleQty ? ` (×${formatNumber(u.wholesaleMultipleQty)})` : ''}
+                                    </span>
+                                  )}
                                 </span>
                               ))}
                             </div>
@@ -1887,6 +2015,13 @@ export function StaffPortalView({ activeSection, onNavigate }: StaffPortalViewPr
                               <div key={u.unitName} className="whitespace-nowrap">
                                 <span className="text-[var(--cm-text-muted)]">{u.unitName}:</span>{' '}
                                 <span className="font-semibold">{formatPKR(u.salePrice)}</span>
+                                {u.wholesalePrice > 0 && (
+                                  <span className="text-[11px] text-[var(--cm-info)] ml-1.5">
+                                    · W: {formatPKR(u.wholesalePrice)}
+                                    {u.wholesaleMinQty ? ` Min ${formatNumber(u.wholesaleMinQty)}` : ''}
+                                    {u.wholesaleMultipleQty ? ` ×${formatNumber(u.wholesaleMultipleQty)}` : ''}
+                                  </span>
+                                )}
                               </div>
                             ))}
                           </td>

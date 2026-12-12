@@ -2,6 +2,8 @@ import type { Timestamp } from 'firebase/firestore';
 
 export type PaymentMethod = 'Cash' | 'Online';
 export type TransactionStatus = 'completed' | 'cancelled';
+export type SaleType = 'retail' | 'wholesale';
+export type SalePaymentStatus = 'paid' | 'partial' | 'unpaid';
 export type AdjustmentType = 'add' | 'reduce' | 'damaged' | 'expired' | 'missing';
 export type MovementType =
   | 'sale'
@@ -97,6 +99,8 @@ export interface ProductPackagingUnit {
   purchasePrice: number;
   salePrice: number;
   wholesalePrice: number;
+  wholesaleMinQty?: number;
+  wholesaleMultipleQty?: number;
   isDefaultPurchase?: boolean;
   isDefaultSale?: boolean;
 }
@@ -109,6 +113,8 @@ export interface StaffPackagingOption {
   allowSale: boolean;
   salePrice: number;
   wholesalePrice: number;
+  wholesaleMinQty?: number;
+  wholesaleMultipleQty?: number;
   isDefaultSale?: boolean;
 }
 
@@ -158,6 +164,8 @@ export interface Product {
   purchasePrice: number;
   salePrice: number;
   wholesalePrice: number;
+  wholesaleMinQty?: number;
+  wholesaleMultipleQty?: number;
   currentStock: number;
   minStockLevel: number;
   maxStockLevel: number;
@@ -225,13 +233,59 @@ export interface ProductTemplate {
   updatedAt?: Timestamp;
 }
 
+export interface Customer {
+  id: string;
+  ownerUid: string;
+  name: string;
+  phone: string;
+  address: string;
+  creditLimit?: number;
+  totalBilled: number;
+  totalPaid: number;
+  outstandingBalance: number;
+  notes: string;
+  isActive?: boolean;
+  createdAt?: Timestamp;
+  updatedAt?: Timestamp;
+}
+
+export interface CustomerPaymentAllocation {
+  saleId: string;
+  saleNumber: string;
+  amountApplied: number;
+}
+
+export interface CustomerPayment {
+  id: string;
+  ownerUid: string;
+  paymentNumber: string;
+  paymentDate: string; // YYYY-MM-DD
+  customerId: string;
+  customerName: string;
+  amount: number;
+  paymentMethod: PaymentMethod;
+  saleId?: string;
+  saleNumber?: string;
+  allocations?: CustomerPaymentAllocation[];
+  notes: string;
+  clientRequestId?: string;
+  recordedBy?: string;
+  createdAt?: Timestamp;
+}
+
 export interface Sale {
   id: string;
   ownerUid: string;
   saleNumber: string;
   saleDate: string; // YYYY-MM-DD
   saleDateTime?: string; // DD-MM-YYYY HH:mm (Asia/Karachi)
+  saleType?: SaleType;
   paymentMethod: PaymentMethod;
+  customerId?: string;
+  customerName?: string;
+  amountPaid?: number;
+  balanceDue?: number;
+  paymentStatus?: SalePaymentStatus;
   totalAmount: number;
   totalCost: number;
   totalProfit: number;
@@ -252,6 +306,7 @@ export interface SaleItem {
   ownerUid: string;
   saleId: string;
   saleDate: string; // YYYY-MM-DD
+  saleType?: SaleType;
   productId: string;
   productName: string;
   categoryId: string;
@@ -589,6 +644,8 @@ export interface StaffCatalogItem {
   brandName: string;
   salePrice: number;
   wholesalePrice?: number;
+  wholesaleMinQty?: number;
+  wholesaleMultipleQty?: number;
   currentStock: number;
   unit: string;
   baseUnit?: string;
@@ -607,6 +664,7 @@ export interface StaffCatalogItem {
 export interface StaffSaleLine {
   productId: string;
   productName: string;
+  saleType?: SaleType;
   quantity: number;
   unitName?: string;
   unitQuantity?: number;
@@ -623,6 +681,7 @@ export interface StaffSale {
   saleNumber: string;
   saleDate: string; // YYYY-MM-DD
   saleDateTime: string; // DD-MM-YYYY HH:mm
+  saleType?: SaleType;
   paymentMethod: PaymentMethod;
   totalAmount: number;
   totalQuantity: number;

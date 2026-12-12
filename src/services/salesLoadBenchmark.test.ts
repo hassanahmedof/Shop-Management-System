@@ -679,7 +679,7 @@ describe('Sales Entry Service & Firebase Load Benchmarks', () => {
         saleDate: '2026-02-01',
         paymentMethod: 'Cash',
         notes: 'Multi-batch FIFO',
-        items: [{ productId: 'prod_020', unitName: 'Piece', conversionFactor: 1, quantity: 100, salePricePerUnit: 140 }],
+        items: [{ productId: 'prod_020', unitName: 'kg', conversionFactor: 1, quantity: 100, salePricePerUnit: 140 }],
       },
       { recordedBy: OWNER_SELLER }
     );

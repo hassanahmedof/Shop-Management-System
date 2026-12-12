@@ -534,15 +534,50 @@ export function buildSaleEmbed(payload: DiscordSaleNotificationPayload) {
     cleanText(payload.saleDateTime, 40) || formatDateDDMMYYYY(payload.saleDate) || '—';
   const staffName = cleanText(payload.staffName, 120) || 'Owner';
   const saleId = cleanText(payload.saleId, 80) || 'Sale';
+  const customerName = cleanText(payload.customerName, 120);
   const notes = cleanText(payload.notes, 300);
+  const saleTypeLabel = payload.saleType === 'wholesale' ? 'Wholesale' : 'Retail';
 
   const fields: Array<{ name: string; value: string; inline?: boolean }> = [
     { name: 'Sale ID', value: `\`${saleId}\``, inline: true },
+    { name: 'Sale Type', value: saleTypeLabel, inline: true },
     { name: 'Date & Time', value: dateTimeText, inline: true },
     { name: 'Staff Name', value: staffName, inline: true },
+    ...(customerName ? [{ name: 'Customer', value: customerName, inline: true }] : []),
     { name: 'Payment Method', value: payload.paymentMethod === 'Online' ? 'Online' : 'Cash', inline: true },
     { name: 'Total Sale', value: `**${formatPKR(totalSale)}**`, inline: true },
   ];
+
+  if (
+    payload.paymentStatus ||
+    typeof payload.amountPaid === 'number' ||
+    (typeof payload.balanceDue === 'number' && payload.balanceDue > 0)
+  ) {
+    const paidVal =
+      typeof payload.amountPaid === 'number' && Number.isFinite(payload.amountPaid)
+        ? Math.max(0, roundMoneyUp(payload.amountPaid))
+        : totalSale;
+    const dueVal =
+      typeof payload.balanceDue === 'number' && Number.isFinite(payload.balanceDue)
+        ? Math.max(0, roundMoneyUp(payload.balanceDue))
+        : Math.max(0, totalSale - paidVal);
+    const statusLabel =
+      payload.paymentStatus === 'unpaid'
+        ? 'Unpaid'
+        : payload.paymentStatus === 'partial'
+          ? 'Partial'
+          : dueVal > 0
+            ? paidVal > 0
+              ? 'Partial'
+              : 'Unpaid'
+            : 'Paid';
+
+    fields.push(
+      { name: 'Amount Paid', value: formatPKR(paidVal), inline: true },
+      { name: 'Balance Due', value: formatPKR(dueVal), inline: true },
+      { name: 'Payment Status', value: statusLabel, inline: true }
+    );
+  }
 
   if (typeof payload.totalProfit === 'number' && Number.isFinite(payload.totalProfit)) {
     fields.push({

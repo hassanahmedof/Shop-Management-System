@@ -199,6 +199,8 @@
         "brandName": { "type": "string", "maxLength": 100 },
         "salePrice": { "type": "number" },
         "wholesalePrice": { "type": "number" },
+        "wholesaleMinQty": { "type": "number" },
+        "wholesaleMultipleQty": { "type": "number" },
         "currentStock": { "type": "number" },
         "unit": { "type": "string", "maxLength": 40 },
         "baseUnit": { "type": "string", "maxLength": 40 },
@@ -228,6 +230,7 @@
         "saleNumber": { "type": "string", "maxLength": 40 },
         "saleDate": { "type": "string", "pattern": "^\\d{4}-\\d{2}-\\d{2}$", "maxLength": 10 },
         "saleDateTime": { "type": "string", "maxLength": 30 },
+        "saleType": { "type": "string", "enum": ["retail", "wholesale"] },
         "paymentMethod": { "type": "string", "enum": ["Cash", "Online"] },
         "totalAmount": { "type": "number" },
         "totalQuantity": { "type": "number" },
@@ -319,6 +322,8 @@
         "purchasePrice": { "type": "number" },
         "salePrice": { "type": "number" },
         "wholesalePrice": { "type": "number" },
+        "wholesaleMinQty": { "type": "number" },
+        "wholesaleMultipleQty": { "type": "number" },
         "currentStock": { "type": "number" },
         "minStockLevel": { "type": "number" },
         "maxStockLevel": { "type": "number" },
@@ -397,7 +402,13 @@
         "saleNumber": { "type": "string", "minLength": 1, "maxLength": 40 },
         "saleDate": { "type": "string", "pattern": "^\\d{4}-\\d{2}-\\d{2}$", "maxLength": 10 },
         "saleDateTime": { "type": "string", "maxLength": 30 },
+        "saleType": { "type": "string", "enum": ["retail", "wholesale"] },
         "paymentMethod": { "type": "string", "enum": ["Cash", "Online"] },
+        "customerId": { "type": "string", "maxLength": 128 },
+        "customerName": { "type": "string", "maxLength": 150 },
+        "amountPaid": { "type": "number" },
+        "balanceDue": { "type": "number" },
+        "paymentStatus": { "type": "string", "enum": ["paid", "partial", "unpaid"] },
         "totalAmount": { "type": "number" },
         "totalCost": { "type": "number" },
         "totalProfit": { "type": "number" },
@@ -426,6 +437,7 @@
         "ownerUid": { "type": "string", "maxLength": 128 },
         "saleId": { "type": "string", "maxLength": 128 },
         "saleDate": { "type": "string", "pattern": "^\\d{4}-\\d{2}-\\d{2}$", "maxLength": 10 },
+        "saleType": { "type": "string", "enum": ["retail", "wholesale"] },
         "productId": { "type": "string", "maxLength": 128 },
         "productName": { "type": "string", "maxLength": 180 },
         "categoryId": { "type": "string", "maxLength": 128 },
@@ -924,6 +936,55 @@
         "unitName", "conversionFactor", "quantity", "baseQuantity",
         "unitPrice", "lineTotal", "createdAt"
       ]
+    },
+    "Customer": {
+      "title": "Customer",
+      "description": "Shop customer profile with receivables totals, credit limit, and active status.",
+      "type": "object",
+      "properties": {
+        "ownerUid": { "type": "string", "maxLength": 128 },
+        "name": { "type": "string", "minLength": 1, "maxLength": 150 },
+        "phone": { "type": "string", "maxLength": 40 },
+        "address": { "type": "string", "maxLength": 300 },
+        "creditLimit": { "type": "number" },
+        "totalBilled": { "type": "number" },
+        "totalPaid": { "type": "number" },
+        "outstandingBalance": { "type": "number" },
+        "notes": { "type": "string", "maxLength": 500 },
+        "isActive": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "ownerUid", "name", "phone", "address",
+        "totalBilled", "totalPaid", "outstandingBalance", "notes", "isActive",
+        "createdAt", "updatedAt"
+      ]
+    },
+    "CustomerPayment": {
+      "title": "CustomerPayment",
+      "description": "Append-only customer receivable payment record allocating collections across open customer invoices.",
+      "type": "object",
+      "properties": {
+        "ownerUid": { "type": "string", "maxLength": 128 },
+        "paymentNumber": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "paymentDate": { "type": "string", "pattern": "^\\d{4}-\\d{2}-\\d{2}$", "maxLength": 10 },
+        "customerId": { "type": "string", "maxLength": 128 },
+        "customerName": { "type": "string", "minLength": 1, "maxLength": 150 },
+        "amount": { "type": "number" },
+        "paymentMethod": { "type": "string", "enum": ["Cash", "Online"] },
+        "saleId": { "type": "string", "maxLength": 128 },
+        "saleNumber": { "type": "string", "maxLength": 40 },
+        "allocations": { "type": "array" },
+        "notes": { "type": "string", "maxLength": 500 },
+        "clientRequestId": { "type": "string", "maxLength": 96 },
+        "recordedBy": { "type": "string", "maxLength": 120 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "ownerUid", "paymentNumber", "paymentDate", "customerId", "customerName",
+        "amount", "paymentMethod", "notes", "createdAt"
+      ]
     }
   },
   "firestore": {
@@ -990,6 +1051,14 @@
     "/shops/{shopId}/suppliers/{supplierId}": {
       "schema": { "$ref": "#/entities/Supplier" },
       "description": "Suppliers and balances."
+    },
+    "/shops/{shopId}/customers/{customerId}": {
+      "schema": { "$ref": "#/entities/Customer" },
+      "description": "Shop customers and receivable credit limits and balances."
+    },
+    "/shops/{shopId}/customerPayments/{paymentId}": {
+      "schema": { "$ref": "#/entities/CustomerPayment" },
+      "description": "Immutable append-only customer receivable payment collections."
     },
     "/shops/{shopId}/products/{productId}": {
       "schema": { "$ref": "#/entities/Product" },

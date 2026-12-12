@@ -14,7 +14,9 @@ export type BackgroundEntityType =
   | 'stock_adjustment'
   | 'product'
   | 'category_brand'
-  | 'supplier';
+  | 'supplier'
+  | 'customer'
+  | 'customer_payment';
 
 export interface BackgroundSheetsTask {
   id: string; // `${shopId}:${entityType}:${dedupeId}`

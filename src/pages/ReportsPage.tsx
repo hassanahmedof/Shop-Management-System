@@ -12,7 +12,7 @@ import {
   fetchYearTotalsUnfiltered,
 } from '../services/ledgerQueryService';
 import { computeTopActivityValues } from '../services/recordSearchService';
-import type { PaymentMethod } from '../types/shop';
+import type { PaymentMethod, SaleType } from '../types/shop';
 import {
   addDaysToIso,
   formatDateDDMMYYYY,
@@ -36,8 +36,9 @@ import {
 } from '../utils/sellerAttribution';
 
 const REPORT_TYPES: Array<{ id: ReportType; label: string; description: string }> = [
-  { id: 'sales', label: 'Sales Report', description: 'All completed and cancelled sales with seller, COGS, and profit' },
+  { id: 'sales', label: 'Sales Report', description: 'All completed and cancelled sales with channel, customer, COGS, and balance due' },
   { id: 'seller_performance', label: 'Admin & Staff Sales Report', description: 'Compare sales revenue, bills, and profit by each Admin and Staff member' },
+  { id: 'customer_receivables', label: 'Customer Receivables Report', description: 'Customer balances, credit limits, payments collected, and open credit bills' },
   { id: 'purchases', label: 'Purchase Report', description: 'Supplier purchases, credits applied, returns, and balances due' },
   { id: 'purchase_returns', label: 'Purchase Returns Report', description: 'Supplier returns, cash refunds, payable reductions, and supplier credits' },
   { id: 'owner_withdrawals', label: 'Owner Personal Use Report', description: 'Owner drawings at FIFO cost (excluded from sales & expenses)' },
@@ -61,6 +62,8 @@ export function ReportsPage() {
     categories,
     brands,
     suppliers,
+    customers = [],
+    customerPayments = [],
     staffMembers,
     adminMembers,
     sales,
@@ -94,6 +97,7 @@ export function ReportsPage() {
   const [filterSupplierId, setFilterSupplierId] = useState('');
   const [filterStaffId, setFilterStaffId] = useState('');
   const [filterPaymentMethod, setFilterPaymentMethod] = useState<'' | PaymentMethod>('');
+  const [filterSaleType, setFilterSaleType] = useState<'' | SaleType>('');
   const [showFilters, setShowFilters] = useState(false);
   const [showQuickCards, setShowQuickCards] = useState(false);
   const [expandedRowIdx, setExpandedRowIdx] = useState<number | null>(null);
@@ -111,6 +115,7 @@ export function ReportsPage() {
     filterSupplierId,
     filterStaffId,
     filterPaymentMethod,
+    filterSaleType,
   ]);
 
   const reportTypeOptions = useMemo<SearchableSelectOption[]>(
@@ -188,6 +193,14 @@ export function ReportsPage() {
     []
   );
 
+  const saleTypeOptions = useMemo<SearchableSelectOption[]>(
+    () => [
+      { value: 'retail', label: 'Retail', subtitle: 'Retail sales only' },
+      { value: 'wholesale', label: 'Wholesale', subtitle: 'Wholesale invoices only' },
+    ],
+    []
+  );
+
   const frequentProductIds = useMemo(
     () => computeTopActivityValues(saleItems, (i) => i.productId, 5),
     [saleItems]
@@ -214,7 +227,7 @@ export function ReportsPage() {
   );
 
   const hasAnyFilter = Boolean(
-    hasProductDimensionFilter || filterStaffId || filterPaymentMethod
+    hasProductDimensionFilter || filterStaffId || filterPaymentMethod || filterSaleType
   );
 
   const filteredProducts = useMemo(() => {
@@ -243,12 +256,13 @@ export function ReportsPage() {
   const filteredSaleItems = useMemo(() => {
     if (!hasAnyFilter) return saleItems;
     const validSaleIdsByHeader =
-      filterStaffId || filterPaymentMethod
+      filterStaffId || filterPaymentMethod || filterSaleType
         ? new Set(
             sales
               .filter((s) => {
                 if (!matchesSellerFilter(s, filterStaffId)) return false;
                 if (filterPaymentMethod && s.paymentMethod !== filterPaymentMethod) return false;
+                if (filterSaleType && (s.saleType || 'retail') !== filterSaleType) return false;
                 return true;
               })
               .map((s) => s.id)
@@ -266,6 +280,7 @@ export function ReportsPage() {
     hasAnyFilter,
     filterStaffId,
     filterPaymentMethod,
+    filterSaleType,
     hasProductDimensionFilter,
     matchingProductIds,
   ]);
@@ -283,6 +298,7 @@ export function ReportsPage() {
     return sales.filter((s) => {
       if (!matchesSellerFilter(s, filterStaffId)) return false;
       if (filterPaymentMethod && s.paymentMethod !== filterPaymentMethod) return false;
+      if (filterSaleType && (s.saleType || 'retail') !== filterSaleType) return false;
       if (saleIdsWithMatchingItems && !saleIdsWithMatchingItems.has(s.id)) return false;
       return true;
     });
@@ -292,6 +308,7 @@ export function ReportsPage() {
     hasAnyFilter,
     filterStaffId,
     filterPaymentMethod,
+    filterSaleType,
     hasProductDimensionFilter,
     matchingProductIds,
   ]);
@@ -337,13 +354,14 @@ export function ReportsPage() {
   }, [ownerWithdrawals, hasProductDimensionFilter, matchingProductIds]);
 
   const filteredStockAdjustments = useMemo(() => {
-    if (filterStaffId || filterPaymentMethod) return [];
+    if (filterStaffId || filterPaymentMethod || filterSaleType) return [];
     if (!hasProductDimensionFilter) return stockAdjustments;
     return stockAdjustments.filter((a) => matchingProductIds.has(a.productId));
   }, [
     stockAdjustments,
     filterStaffId,
     filterPaymentMethod,
+    filterSaleType,
     hasProductDimensionFilter,
     matchingProductIds,
   ]);
@@ -541,6 +559,8 @@ export function ReportsPage() {
     let cols: ExtendedDateRangeCollection[] = [];
     if (reportType === 'sales' || reportType === 'seller_performance') {
       cols = hasProductDimensionFilter ? ['sales', 'saleItems'] : ['sales'];
+    } else if (reportType === 'customer_receivables') {
+      cols = ['sales', 'customerPayments'];
     } else if (reportType === 'purchases') {
       cols = ['purchases', 'purchaseReturns'];
     } else if (reportType === 'purchase_returns') {
@@ -560,6 +580,7 @@ export function ReportsPage() {
         'purchaseReturns',
         'ownerWithdrawals',
         'supplierCredits',
+        'customerPayments',
       ];
     } else if (reportType === 'product_performance') {
       cols = ['sales', 'saleItems', 'expenses'];
@@ -605,6 +626,10 @@ export function ReportsPage() {
         ownerWithdrawals: filteredOwnerWithdrawals,
         stockAdjustments: filteredStockAdjustments,
         suppliers,
+        customers,
+        customerPayments: filterPaymentMethod
+          ? customerPayments.filter((cp) => cp.paymentMethod === filterPaymentMethod)
+          : customerPayments,
         staffMembers,
         adminMembers,
         user,
@@ -627,6 +652,9 @@ export function ReportsPage() {
       filteredOwnerWithdrawals,
       filteredStockAdjustments,
       suppliers,
+      customers,
+      customerPayments,
+      filterPaymentMethod,
       staffMembers,
       adminMembers,
       user,
@@ -645,6 +673,7 @@ export function ReportsPage() {
     setFilterSupplierId('');
     setFilterStaffId('');
     setFilterPaymentMethod('');
+    setFilterSaleType('');
   };
 
   const activeFilterCount = [
@@ -654,6 +683,7 @@ export function ReportsPage() {
     filterSupplierId,
     filterStaffId,
     filterPaymentMethod,
+    filterSaleType,
   ].filter(Boolean).length;
 
   return (
@@ -795,7 +825,7 @@ export function ReportsPage() {
         <div
           className={`${
             showFilters ? 'grid' : 'hidden md:grid'
-          } grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-6 gap-2 pt-2 border-t border-[var(--cm-border)]`}
+          } grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 xl:grid-cols-7 gap-2 pt-2 border-t border-[var(--cm-border)]`}
         >
           <SearchableSelect
             options={productOptions}
@@ -865,6 +895,17 @@ export function ReportsPage() {
             placeholder="All Payments"
             searchPlaceholder="Search payment..."
             ariaLabel="Filter report by payment method"
+            showFrequentSection={false}
+            size="sm"
+          />
+          <SearchableSelect
+            options={saleTypeOptions}
+            value={filterSaleType}
+            onChange={(val) => setFilterSaleType(val as '' | SaleType)}
+            emptyOptionLabel="All Channels"
+            placeholder="All Channels"
+            searchPlaceholder="Retail or wholesale..."
+            ariaLabel="Filter report by sale channel"
             showFrequentSection={false}
             size="sm"
           />

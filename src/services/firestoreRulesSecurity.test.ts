@@ -50,8 +50,8 @@ function extractBlock(source: string, headerPattern: RegExp): string {
 }
 
 describe('firestore.rules security invariants & lookup optimizations', () => {
-  it('retains the full Dirty Dozen + storefront/staff adversarial matrix', () => {
-    expect(dirtyDozenCases.length).toBeGreaterThanOrEqual(27);
+  it('retains the full Dirty Dozen + storefront/staff/wholesale/receivable adversarial matrix', () => {
+    expect(dirtyDozenCases.length).toBeGreaterThanOrEqual(31);
     expect(dirtyDozenCases.every((c) => c.expected === 'PERMISSION_DENIED')).toBe(true);
   });
 
@@ -234,5 +234,19 @@ describe('firestore.rules security invariants & lookup optimizations', () => {
     expect(orderItemFn).toContain('isWholeMoney(data.unitPrice)');
     expect(orderItemFn).toContain('isWholeMoney(data.lineTotal)');
     expect(orderItemFn).toContain('data.lineTotal < data.unitPrice * data.quantity + 1.0');
+
+    // Customer & CustomerPayment ledgers keep split profile/balance rules, immutable payments, and monotonic invoice settlements
+    const customersBlock = extractBlock(rulesText, /match \/customers\/\{customerId\}/);
+    expect(customersBlock).toContain('isOwner(shopId)');
+    expect(customersBlock).toContain("'totalBilled', 'totalPaid', 'outstandingBalance', 'updatedAt'");
+    expect(customersBlock).toContain('existing().outstandingBalance == 0');
+
+    const paymentsBlock = extractBlock(rulesText, /match \/customerPayments\/\{paymentId\}/);
+    expect(paymentsBlock).toContain('isValidCustomerPayment(incoming(), shopId)');
+    expect(paymentsBlock).toMatch(/allow update, delete:\s*if false;/);
+
+    expect(salesBlock).toContain('incoming().balanceDue < existing().balanceDue');
+    expect(salesBlock).toContain('incoming().amountPaid > existing().amountPaid');
+    expect(salesBlock).toContain('incoming().amountPaid + incoming().balanceDue == existing().totalAmount');
   });
 });

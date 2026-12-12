@@ -1,5 +1,6 @@
 import { ChevronDown, ChevronRight, Grid3X3, Minus, Plus, Trash2 } from 'lucide-react';
 import { memo, useEffect, useMemo, useState } from 'react';
+import type { SaleType } from '../types/shop';
 import { formatNumber, formatPKR, roundMoney, roundMoneyUp } from '../utils/formatters';
 import {
   isFractionalUnit,
@@ -21,6 +22,9 @@ export interface CompactSaleRowItem {
   quantity: string; // In selected selling unit
   salePricePerUnit: string;
   wholesalePrice?: number;
+  wholesaleMinQty?: number;
+  wholesaleMultipleQty?: number;
+  ruleError?: string;
   purchasePrice?: number; // Base unit cost
 }
 
@@ -34,6 +38,7 @@ interface CompactSaleItemsListProps {
   onOpenKeypad: (key: string) => void;
   onChangePrice?: (key: string, value: string) => void;
   onRemove: (key: string) => void;
+  saleType?: SaleType;
   priceEditable?: boolean;
   allowStockOverride?: boolean;
   showProfit?: boolean;
@@ -93,6 +98,7 @@ interface CompactSaleRowProps {
   cumulativeProductBase: number;
   exceedsStock: boolean;
   atMaxStock: boolean;
+  saleType: SaleType;
   priceEditable: boolean;
   showProfit: boolean;
   onToggleExpand: (key: string) => void;
@@ -113,6 +119,7 @@ function areCompactSaleRowPropsEqual(prev: CompactSaleRowProps, next: CompactSal
     prev.cumulativeProductBase !== next.cumulativeProductBase ||
     prev.exceedsStock !== next.exceedsStock ||
     prev.atMaxStock !== next.atMaxStock ||
+    prev.saleType !== next.saleType ||
     prev.priceEditable !== next.priceEditable ||
     prev.showProfit !== next.showProfit ||
     prev.onToggleExpand !== next.onToggleExpand ||
@@ -143,6 +150,9 @@ function areCompactSaleRowPropsEqual(prev: CompactSaleRowProps, next: CompactSal
     a.quantity === b.quantity &&
     a.salePricePerUnit === b.salePricePerUnit &&
     a.wholesalePrice === b.wholesalePrice &&
+    a.wholesaleMinQty === b.wholesaleMinQty &&
+    a.wholesaleMultipleQty === b.wholesaleMultipleQty &&
+    a.ruleError === b.ruleError &&
     a.purchasePrice === b.purchasePrice
   );
 }
@@ -156,6 +166,7 @@ const CompactSaleRow = memo(function CompactSaleRow({
   cumulativeProductBase,
   exceedsStock,
   atMaxStock,
+  saleType,
   priceEditable,
   showProfit,
   onToggleExpand,
@@ -181,15 +192,27 @@ const CompactSaleRow = memo(function CompactSaleRow({
   const minQty = decimalAllowed ? 0.25 : 1;
   const atMinQty = qtyNum <= minQty;
 
-  const selectedUnitMeta = isExpanded
-    ? allowedUnits.find((u) => u.unitName.toLowerCase() === selectedUnitLabel.toLowerCase())
-    : undefined;
+  const selectedUnitMeta = allowedUnits.find(
+    (u) => u.unitName.toLowerCase() === selectedUnitLabel.toLowerCase()
+  );
   const activeWholesale = roundMoneyUp(selectedUnitMeta?.wholesalePrice ?? item.wholesalePrice ?? 0);
+  const unitMinRule = item.wholesaleMinQty ?? selectedUnitMeta?.wholesaleMinQty;
+  const unitMultRule = item.wholesaleMultipleQty ?? selectedUnitMeta?.wholesaleMultipleQty;
+  const wholesaleRuleHint =
+    saleType === 'wholesale' && (unitMinRule || unitMultRule)
+      ? [
+          unitMinRule ? `Min ${formatNumber(unitMinRule)}` : '',
+          unitMultRule ? `×${formatNumber(unitMultRule)}` : '',
+        ]
+          .filter(Boolean)
+          .join(' · ')
+      : '';
+  const hasRuleIssue = Boolean(item.ruleError) || (saleType === 'wholesale' && priceNum <= 0);
 
   return (
     <div
       className={`transition-colors ${
-        exceedsStock
+        exceedsStock || hasRuleIssue
           ? 'bg-[var(--cm-danger-soft)]'
           : isHighlighted
             ? 'bg-[var(--cm-accent-soft)]'
@@ -217,14 +240,26 @@ const CompactSaleRow = memo(function CompactSaleRow({
             <span className="text-[11px] font-mono-num text-[var(--cm-text-muted)] shrink-0 w-5 text-right">
               {rowNumber}.
             </span>
-            <div className="flex items-center gap-1.5 min-w-0 flex-1">
-              <span className="text-sm font-medium text-[var(--cm-text-primary)] truncate">
-                {item.name}
-              </span>
-              {exceedsStock && (
-                <span className="text-[11px] font-semibold text-[var(--cm-danger)] whitespace-nowrap shrink-0">
-                  · Low ({formatNumber(item.currentStock)} {item.unit})
+            <div className="min-w-0 flex-1">
+              <div className="flex items-center gap-1.5 min-w-0">
+                <span className="text-sm font-medium text-[var(--cm-text-primary)] truncate">
+                  {item.name}
                 </span>
+                {wholesaleRuleHint && (
+                  <span className="px-1.5 py-0.2 rounded text-[10px] font-mono-num bg-[var(--cm-accent-soft)] text-[var(--cm-accent-text)] whitespace-nowrap shrink-0">
+                    {wholesaleRuleHint}
+                  </span>
+                )}
+                {exceedsStock && (
+                  <span className="text-[11px] font-semibold text-[var(--cm-danger)] whitespace-nowrap shrink-0">
+                    · Low ({formatNumber(item.currentStock)} {item.unit})
+                  </span>
+                )}
+              </div>
+              {hasRuleIssue && (
+                <div className="text-[11px] font-medium text-[var(--cm-danger)] truncate">
+                  {item.ruleError || `Wholesale price missing for ${selectedUnitLabel}`}
+                </div>
               )}
             </div>
           </button>
@@ -335,6 +370,11 @@ const CompactSaleRow = memo(function CompactSaleRow({
               <span className="text-xs font-semibold text-[var(--cm-text-primary)] truncate">
                 {item.name}
               </span>
+              {wholesaleRuleHint && (
+                <span className="px-1.5 py-0.2 rounded text-[10px] font-mono-num bg-[var(--cm-accent-soft)] text-[var(--cm-accent-text)] whitespace-nowrap shrink-0">
+                  {wholesaleRuleHint}
+                </span>
+              )}
               {exceedsStock && (
                 <span className="text-[10px] font-semibold text-[var(--cm-danger)] whitespace-nowrap shrink-0">
                   · Low ({formatNumber(item.currentStock)})
@@ -352,13 +392,22 @@ const CompactSaleRow = memo(function CompactSaleRow({
               <Trash2 className="w-4 h-4" />
             </button>
           </div>
+          {hasRuleIssue && (
+            <div className="pl-5 text-[11px] font-medium text-[var(--cm-danger)] leading-snug">
+              {item.ruleError || `Wholesale price missing for ${selectedUnitLabel}`}
+            </div>
+          )}
 
           <div className="flex items-center justify-between gap-2 pl-5">
             <div className="min-w-0 flex items-center gap-1.5 flex-wrap">
               <button
                 type="button"
                 onClick={() => onToggleExpand(item.key)}
-                className="text-[11px] text-[var(--cm-text-muted)] font-mono-num tabular-nums text-left cursor-pointer"
+                className={`text-[11px] font-mono-num tabular-nums text-left cursor-pointer ${
+                  saleType === 'wholesale' && priceNum <= 0
+                    ? 'text-[var(--cm-danger)] font-semibold'
+                    : 'text-[var(--cm-text-muted)]'
+                }`}
               >
                 {formatPKR(priceNum)}/{selectedUnitLabel}
                 {conv > 1 ? ` (=${formatNumber(baseUsed)} ${item.unit})` : ''}
@@ -549,9 +598,9 @@ const CompactSaleRow = memo(function CompactSaleRow({
             <div className={allowedUnits.length > 1 ? 'sm:col-span-3' : priceEditable ? 'sm:col-span-4' : 'sm:col-span-3'}>
               <div className="flex items-center justify-between gap-1 mb-1">
                 <label className="text-[11px] font-medium text-[var(--cm-text-secondary)]">
-                  Price/{selectedUnitLabel}
+                  {saleType === 'wholesale' ? 'Wholesale' : 'Price'}/{selectedUnitLabel}
                 </label>
-                {priceEditable && onChangePrice && activeWholesale > 0 && (
+                {priceEditable && onChangePrice && saleType === 'retail' && activeWholesale > 0 && (
                   <button
                     type="button"
                     onClick={() => onChangePrice(item.key, String(activeWholesale))}
@@ -613,6 +662,7 @@ export function CompactSaleItemsList({
   onOpenKeypad,
   onChangePrice,
   onRemove,
+  saleType = 'retail',
   priceEditable = false,
   allowStockOverride = false,
   showProfit = false,
@@ -677,6 +727,7 @@ export function CompactSaleItemsList({
               cumulativeProductBase={cumulativeProductBase}
               exceedsStock={exceedsStock}
               atMaxStock={atMaxStock}
+              saleType={saleType}
               priceEditable={priceEditable}
               showProfit={showProfit}
               onToggleExpand={onToggleExpand}

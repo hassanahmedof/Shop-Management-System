@@ -9,6 +9,8 @@ import { db } from '../lib/firebase';
 import type {
   Brand,
   Category,
+  Customer,
+  CustomerPayment,
   Expense,
   ExpenseCategory,
   InventoryBatch,
@@ -72,6 +74,8 @@ export interface BackupSnapshotInput {
   brands?: Brand[];
   productTemplates?: ProductTemplate[];
   suppliers?: Supplier[];
+  customers?: Customer[];
+  customerPayments?: CustomerPayment[];
   products?: Product[];
   expenseCategories?: ExpenseCategory[];
   inventoryBatches?: InventoryBatch[];
@@ -97,6 +101,8 @@ export interface CompleteShopBackupData {
   brands: Brand[];
   productTemplates: ProductTemplate[];
   suppliers: Supplier[];
+  customers: Customer[];
+  customerPayments: CustomerPayment[];
   products: Product[];
   expenseCategories: ExpenseCategory[];
   inventoryBatches: InventoryBatch[];
@@ -249,6 +255,8 @@ export async function fetchCompleteShopBackupSnapshot(
     { key: 'brands', fallback: input.brands || [] },
     { key: 'productTemplates', fallback: input.productTemplates || [] },
     { key: 'suppliers', fallback: input.suppliers || [] },
+    { key: 'customers', fallback: input.customers || [] },
+    { key: 'customerPayments', fallback: input.customerPayments || [] },
     { key: 'products', fallback: input.products || [] },
     { key: 'expenseCategories', fallback: input.expenseCategories || [] },
     { key: 'inventoryBatches', fallback: input.inventoryBatches || [] },
@@ -378,6 +386,8 @@ export async function fetchCompleteShopBackupSnapshot(
     brands: sanitizeBackupValue(loadedMap.brands as Brand[]),
     productTemplates: sanitizeBackupValue(loadedMap.productTemplates as ProductTemplate[]),
     suppliers: sanitizeBackupValue(loadedMap.suppliers as Supplier[]),
+    customers: sanitizeBackupValue(loadedMap.customers as Customer[]),
+    customerPayments: sanitizeBackupValue(loadedMap.customerPayments as CustomerPayment[]),
     products: sanitizeBackupValue(loadedMap.products as Product[]),
     expenseCategories: sanitizeBackupValue(loadedMap.expenseCategories as ExpenseCategory[]),
     inventoryBatches: sanitizeBackupValue(loadedMap.inventoryBatches as InventoryBatch[]),

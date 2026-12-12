@@ -1,4 +1,4 @@
-import { Ban, CheckCircle2, Download, Edit3, Filter, Grid3X3, Search, Trash2, X } from 'lucide-react';
+import { Ban, CheckCircle2, Download, Edit3, Filter, Grid3X3, Plus, Search, Trash2, UserPlus, Wallet, X } from 'lucide-react';
 import { useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from 'react';
 import {
   CompactSaleItemsList,
@@ -16,6 +16,12 @@ import { useShopData } from '../contexts/ShopDataContext';
 import { useToast } from '../contexts/ToastContext';
 import { useSalesAssistant } from '../hooks/useSalesAssistant';
 import {
+  createCustomer,
+  deleteCustomer,
+  recordCustomerPayment,
+  updateCustomer,
+} from '../services/customerService';
+import {
   haveSameProductSearchMetadata,
   queryProductsFromDatabase,
   reconcileSearchableProducts,
@@ -31,7 +37,16 @@ import {
   editSale,
   type SaleLineDraft,
 } from '../services/salesService';
-import type { InventoryBatch, PaymentMethod, Product, Sale, SaleItem } from '../types/shop';
+import type {
+  Customer,
+  InventoryBatch,
+  PaymentMethod,
+  Product,
+  Sale,
+  SaleItem,
+  SalePaymentStatus,
+  SaleType,
+} from '../types/shop';
 import {
   csvSafe,
   formatDateDDMMYYYY,
@@ -48,8 +63,11 @@ import {
   getAllowedSaleUnits,
   getDefaultSaleUnit,
   getEffectiveBaseUnit,
+  getEffectiveSaleType,
+  getSaleUnitRuleMeta,
   isFractionalUnit,
   roundStockQty,
+  validateSaleLineForSaleType,
 } from '../utils/packaging';
 import { recordPerfMetric, startPerfTimer } from '../utils/perfMonitor';
 import {
@@ -71,6 +89,28 @@ interface LineFormRow {
 
 const SALES_HISTORY_PAGE_SIZE = 30;
 
+function createRequestToken(prefix: string): string {
+  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+    return `${prefix}_${crypto.randomUUID()}`;
+  }
+  return `${prefix}_${Date.now()}_${Math.random().toString(36).slice(2, 10)}`;
+}
+
+function resolveSaleDue(sale: Sale): { paid: number; due: number; status: SalePaymentStatus } {
+  const total = roundMoneyUp(Math.max(0, sale.totalAmount || 0));
+  const paid =
+    sale.amountPaid !== undefined
+      ? roundMoneyUp(Math.min(total, Math.max(0, sale.amountPaid)))
+      : total;
+  const due =
+    sale.balanceDue !== undefined
+      ? roundMoneyUp(Math.max(0, sale.balanceDue))
+      : roundMoneyUp(Math.max(0, total - paid));
+  const status: SalePaymentStatus =
+    sale.paymentStatus || (due === 0 ? 'paid' : paid > 0 ? 'partial' : 'unpaid');
+  return { paid, due, status };
+}
+
 export function SalesPage() {
   const { user, shopId } = useAuth();
   const activeShopId = shopId || user?.uid || '';
@@ -80,6 +120,8 @@ export function SalesPage() {
     productTemplates,
     sales,
     saleItems,
+    customers = [],
+    customerPayments = [],
     staffMembers,
     adminMembers,
     settings,
@@ -90,6 +132,9 @@ export function SalesPage() {
     loadOlderSales,
     hasOlderSales,
     loadingOlderSales,
+    loadOlderCustomerPayments,
+    hasOlderCustomerPayments,
+    loadingOlderCustomerPayments,
     syncHistoricalSaleRecord,
   } = useShopData();
   const { showToast } = useToast();
@@ -102,7 +147,11 @@ export function SalesPage() {
 
   // New Sale Form State
   const [saleDate, setSaleDate] = useState(todayIso);
+  const [saleType, setSaleType] = useState<SaleType>('retail');
   const [paymentMethod, setPaymentMethod] = useState<PaymentMethod>('Cash');
+  const [customerId, setCustomerId] = useState('');
+  const [paymentMode, setPaymentMode] = useState<SalePaymentStatus>('paid');
+  const [amountPaidInput, setAmountPaidInput] = useState('');
   const [customerWhatsapp, setCustomerWhatsapp] = useState('');
   const [notes, setNotes] = useState('');
   const [rows, setRows] = useState<LineFormRow[]>([]);
@@ -112,12 +161,21 @@ export function SalesPage() {
   const quickFeedbackTimerRef = useRef<number | null>(null);
   const highlightTimerRef = useRef<number | null>(null);
   const submitLockRef = useRef(false);
+  const saleRequestIdRef = useRef<string | null>(null);
   const [allowStockOverride, setAllowStockOverride] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [cancellingSaleId, setCancellingSaleId] = useState<string | null>(null);
   const cancellingSaleIdRef = useRef<string | null>(null);
   const [formError, setFormError] = useState<string | null>(null);
   const [formSuccess, setFormSuccess] = useState<string | null>(null);
+
+  // Quick Add Customer inline form (used inside Sales form)
+  const [showQuickCustomer, setShowQuickCustomer] = useState(false);
+  const [quickCustName, setQuickCustName] = useState('');
+  const [quickCustPhone, setQuickCustPhone] = useState('');
+  const [quickCustAddress, setQuickCustAddress] = useState('');
+  const [quickCustLimit, setQuickCustLimit] = useState('');
+  const [savingQuickCust, setSavingQuickCust] = useState(false);
 
   // Numeric Keypad Overlay Target (supports both New Sale & Edit Sale rows)
   const [keypadTarget, setKeypadTarget] = useState<{
@@ -134,6 +192,8 @@ export function SalesPage() {
   const [filterFrom, setFilterFrom] = useState('');
   const [filterTo, setFilterTo] = useState('');
   const [filterProductId, setFilterProductId] = useState('');
+  const [filterSaleType, setFilterSaleType] = useState<'' | SaleType>('');
+  const [filterPaymentStatus, setFilterPaymentStatus] = useState<'' | SalePaymentStatus>('');
   const [showMobileFilters, setShowMobileFilters] = useState(false);
   const [expandedHistoryId, setExpandedHistoryId] = useState<string | null>(null);
   const [filterPayment, setFilterPayment] = useState<'' | PaymentMethod>('');
@@ -144,13 +204,49 @@ export function SalesPage() {
   // Edit Modal State
   const [editingSale, setEditingSale] = useState<Sale | null>(null);
   const [editDate, setEditDate] = useState('');
+  const [editSaleType, setEditSaleType] = useState<SaleType>('retail');
   const [editPayment, setEditPayment] = useState<PaymentMethod>('Cash');
+  const [editCustomerId, setEditCustomerId] = useState('');
+  const [editPaymentMode, setEditPaymentMode] = useState<SalePaymentStatus>('paid');
+  const [editAmountPaid, setEditAmountPaid] = useState('');
   const [editWhatsapp, setEditWhatsapp] = useState('');
   const [editNotes, setEditNotes] = useState('');
   const [editRows, setEditRows] = useState<LineFormRow[]>([]);
   const [editError, setEditError] = useState<string | null>(null);
   const [savingEdit, setSavingEdit] = useState(false);
   const savingEditLockRef = useRef(false);
+
+  // Customers & Receivables Management State
+  const [customerSearch, setCustomerSearch] = useState('');
+  const [expandedCustomerId, setExpandedCustomerId] = useState<string | null>(null);
+  const [customerModal, setCustomerModal] = useState<{ open: boolean; editing: Customer | null }>({
+    open: false,
+    editing: null,
+  });
+  const [custNameInput, setCustNameInput] = useState('');
+  const [custPhoneInput, setCustPhoneInput] = useState('');
+  const [custAddressInput, setCustAddressInput] = useState('');
+  const [custCreditLimitInput, setCustCreditLimitInput] = useState('');
+  const [custNotesInput, setCustNotesInput] = useState('');
+  const [custIsActiveInput, setCustIsActiveInput] = useState(true);
+  const [savingCustModal, setSavingCustModal] = useState(false);
+  const [custModalError, setCustModalError] = useState<string | null>(null);
+  const [deletingCustId, setDeletingCustId] = useState<string | null>(null);
+
+  // Collect Receivable Payment Modal State
+  const [collectModal, setCollectModal] = useState<{
+    customer: Customer;
+    preselectedSaleId?: string;
+  } | null>(null);
+  const [collectSaleId, setCollectSaleId] = useState('');
+  const [collectDate, setCollectDate] = useState(todayIso);
+  const [collectMethod, setCollectMethod] = useState<PaymentMethod>('Cash');
+  const [collectAmount, setCollectAmount] = useState('');
+  const [collectNotes, setCollectNotes] = useState('');
+  const [collectError, setCollectError] = useState<string | null>(null);
+  const [savingCollect, setSavingCollect] = useState(false);
+  const collectLockRef = useRef(false);
+  const collectRequestIdRef = useRef<string | null>(null);
 
   const prevHistoryOptionsRef = useRef<Map<string, { prod: Product; opt: SearchableSelectOption }>>(
     new Map()
@@ -219,6 +315,46 @@ export function SalesPage() {
     () => computeTopActivityValues(sales, (s) => getSaleSellerKey(s), 5),
     [sales]
   );
+
+  const customerMap = useMemo(() => new Map(customers.map((c) => [c.id, c])), [customers]);
+
+  const customerSelectOptions = useMemo<SearchableSelectOption[]>(() => {
+    return customers
+      .filter((c) => c.isActive !== false)
+      .map((c) => ({
+        value: c.id,
+        label: c.name,
+        subtitle: [
+          c.phone || '',
+          c.creditLimit && c.creditLimit > 0 ? `Limit ${formatPKR(c.creditLimit)}` : '',
+        ]
+          .filter(Boolean)
+          .join(' · ') || 'Active Customer',
+        meta:
+          roundMoneyUp(c.outstandingBalance || 0) > 0
+            ? `Due: ${formatPKR(roundMoneyUp(c.outstandingBalance))}`
+            : undefined,
+        keywords: [c.name, c.phone || '', c.address || ''].filter(Boolean),
+      }));
+  }, [customers]);
+
+  const frequentCustomerIds = useMemo(
+    () => computeTopActivityValues(sales, (s) => s.customerId || '', 5),
+    [sales]
+  );
+
+  const collectedPaymentSaleIds = useMemo(() => {
+    const set = new Set<string>();
+    for (const p of customerPayments) {
+      if (p.saleId) set.add(p.saleId);
+      if (Array.isArray(p.allocations)) {
+        for (const a of p.allocations) {
+          if (a?.saleId) set.add(a.saleId);
+        }
+      }
+    }
+    return set;
+  }, [customerPayments]);
 
   const productMap = useMemo(() => new Map(products.map((p) => [p.id, p])), [products]);
 
@@ -443,7 +579,26 @@ export function SalesPage() {
     return total;
   };
 
+  const handleSaleTypeChange = (nextType: SaleType) => {
+    if (nextType === saleType) return;
+    saleRequestIdRef.current = null;
+    setFormError(null);
+    setSaleType(nextType);
+    setRows((prev) =>
+      prev.map((r) => {
+        const prod = productMap.get(r.productId);
+        if (!prod) return r;
+        const meta = getSaleUnitRuleMeta(prod, r.unitName || getEffectiveBaseUnit(prod), nextType);
+        return {
+          ...r,
+          salePricePerUnit: String(meta.unitPrice),
+        };
+      })
+    );
+  };
+
   const handleQuickAddProduct = (item: SearchableProductItem) => {
+    saleRequestIdRef.current = null;
     setFormError(null);
     setFormSuccess(null);
     notifyAssistantProductAdded();
@@ -456,16 +611,26 @@ export function SalesPage() {
     const source = prod || item;
     const baseUnit = getEffectiveBaseUnit(source);
     const defUnit = getDefaultSaleUnit(source);
+    const unitMeta = getSaleUnitRuleMeta(source, defUnit.unitName, saleType);
+    if (saleType === 'wholesale' && !unitMeta.hasValidWholesalePrice) {
+      setFormError(
+        `Wholesale price is missing or zero for "${item.name}" (${unitMeta.unitName}). Set a wholesale price before adding it to a wholesale sale.`
+      );
+      return;
+    }
+
     const existing = rows.find(
       (r) =>
         r.productId === item.id &&
-        r.unitName.trim().toLowerCase() === defUnit.unitName.trim().toLowerCase()
+        r.unitName.trim().toLowerCase() === unitMeta.unitName.trim().toLowerCase()
     );
 
     if (existing) {
-      const fractional = isFractionalUnit(defUnit.unitName);
+      const fractional = isFractionalUnit(unitMeta.unitName);
       const currentQty = Math.max(0, roundStockQty(Number(existing.quantity) || 0));
-      const nextQty = fractional ? roundStockQty(currentQty + 1) : Math.max(1, Math.floor(currentQty) + 1);
+      const nextQty = fractional
+        ? roundStockQty(currentQty + 1)
+        : Math.max(1, Math.floor(currentQty) + 1);
       const otherBase = getProductUsedBaseExcludingRow(rows, item.id, existing.key);
       const totalBaseRequested = roundStockQty(otherBase + nextQty * existing.conversionFactor);
 
@@ -475,17 +640,21 @@ export function SalesPage() {
         );
         return;
       }
-      const unitPrice = roundMoneyUp(Number(existing.salePricePerUnit) || defUnit.salePrice);
+      const unitPrice = roundMoneyUp(Number(existing.salePricePerUnit) || unitMeta.unitPrice);
       setRows((prev) => {
         const updated = { ...existing, quantity: String(nextQty) };
         return [updated, ...prev.filter((r) => r.key !== existing.key)];
       });
-      triggerAddedConfirmation(existing.key, item.name, nextQty, defUnit.unitName, unitPrice);
+      triggerAddedConfirmation(existing.key, item.name, nextQty, unitMeta.unitName, unitPrice);
       return;
     }
 
+    const initialQty =
+      saleType === 'wholesale'
+        ? unitMeta.minQty || unitMeta.multipleQty || 1
+        : 1;
     const otherBase = getProductUsedBaseExcludingRow(rows, item.id);
-    const neededBase = roundStockQty(otherBase + defUnit.conversionQty);
+    const neededBase = roundStockQty(otherBase + initialQty * unitMeta.conversionQty);
     if (!allowStockOverride && neededBase > item.currentStock) {
       setFormError(
         `Cannot exceed available stock for "${item.name}" (${formatNumber(item.currentStock)} ${baseUnit}).`
@@ -493,24 +662,31 @@ export function SalesPage() {
       return;
     }
 
-    const defaultSalePrice = roundMoneyUp(defUnit.salePrice);
+    const defaultSalePrice = roundMoneyUp(unitMeta.unitPrice);
     const newKey = `row-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
     setRows((prev) => [
       {
         key: newKey,
         productId: item.id,
-        unitName: defUnit.unitName,
-        conversionFactor: defUnit.conversionQty,
-        quantity: '1',
+        unitName: unitMeta.unitName,
+        conversionFactor: unitMeta.conversionQty,
+        quantity: String(initialQty),
         salePricePerUnit: String(defaultSalePrice),
       },
       ...prev.filter((r) => Boolean(r.productId)),
     ]);
-    triggerAddedConfirmation(newKey, item.name, 1, defUnit.unitName, defaultSalePrice);
+    triggerAddedConfirmation(
+      newKey,
+      item.name,
+      initialQty,
+      unitMeta.unitName,
+      defaultSalePrice
+    );
   };
 
   const stepCreateRowQuantity = useCallback(
     (key: string, delta: number) => {
+      saleRequestIdRef.current = null;
       setRows((prev) => {
         const row = prev.find((r) => r.key === key);
         if (!row) return prev;
@@ -544,6 +720,7 @@ export function SalesPage() {
   );
 
   const updateRowField = useCallback((key: string, field: 'quantity' | 'salePricePerUnit', value: string) => {
+    saleRequestIdRef.current = null;
     setFormError(null);
     setRows((prev) => prev.map((r) => (r.key === key ? { ...r, [field]: value } : r)));
   }, []);
@@ -569,28 +746,30 @@ export function SalesPage() {
   const handleChangeRowUnit = useCallback(
     (scope: 'create' | 'edit', key: string, nextUnitName: string) => {
       const setter = scope === 'create' ? setRows : setEditRows;
-      if (scope === 'create') setFormError(null);
-      else setEditError(null);
+      if (scope === 'create') {
+        saleRequestIdRef.current = null;
+        setFormError(null);
+      } else {
+        setEditError(null);
+      }
+      const targetSaleType = scope === 'create' ? saleType : editSaleType;
 
       setter((prev) =>
         prev.map((r) => {
           if (r.key !== key) return r;
           const prod = productMap.get(r.productId);
           if (!prod) return { ...r, unitName: nextUnitName };
-          const allowed = allowedUnitsByProductId.get(prod.id) || getAllowedSaleUnits(prod);
-          const matched =
-            allowed.find((u) => u.unitName.toLowerCase() === nextUnitName.toLowerCase()) ||
-            allowed[0];
+          const meta = getSaleUnitRuleMeta(prod, nextUnitName, targetSaleType);
           return {
             ...r,
-            unitName: matched.unitName,
-            conversionFactor: matched.conversionQty,
-            salePricePerUnit: String(roundMoneyUp(matched.salePrice)),
+            unitName: meta.unitName,
+            conversionFactor: meta.conversionQty || 1,
+            salePricePerUnit: String(roundMoneyUp(meta.unitPrice)),
           };
         })
       );
     },
-    [productMap, allowedUnitsByProductId]
+    [productMap, saleType, editSaleType]
   );
 
   const handleChangeCreateUnit = useCallback(
@@ -617,38 +796,78 @@ export function SalesPage() {
         }
       }
     }
+    let amountPaid = totalAmount;
+    if (paymentMode === 'unpaid') {
+      amountPaid = 0;
+    } else if (paymentMode === 'partial') {
+      amountPaid = roundMoneyUp(Math.max(0, Number(amountPaidInput) || 0));
+    }
+    const balanceDue = roundMoneyUp(Math.max(0, totalAmount - amountPaid));
     return {
       totalAmount,
       totalCost,
       estimatedProfit: roundMoney(totalAmount - totalCost),
       itemCount,
       totalUnits: totalBaseUnits,
+      amountPaid,
+      balanceDue,
     };
-  }, [rows, productMap]);
+  }, [rows, productMap, paymentMode, amountPaidInput]);
 
   const compactSaleItems = useMemo<CompactSaleRowItem[]>(() => {
     return rows.reduce<CompactSaleRowItem[]>((acc, r) => {
       const prod = productMap.get(r.productId);
       if (prod) {
+        const baseUnit = getEffectiveBaseUnit(prod);
+        const unitLabel = r.unitName || baseUnit;
+        const qtyNum = Math.max(0, roundStockQty(Number(r.quantity) || 0));
+        const validation = validateSaleLineForSaleType(prod, unitLabel, qtyNum, saleType);
+        const priceNum = roundMoneyUp(Number(r.salePricePerUnit) || 0);
+        let ruleError = validation.valid ? undefined : validation.error;
+        if (!ruleError && saleType === 'wholesale' && priceNum <= 0) {
+          ruleError = `Wholesale selling price is missing or zero for "${prod.name}" (${unitLabel}).`;
+        }
         acc.push({
           key: r.key,
           productId: r.productId,
           name: prod.name,
           brandName: prod.brandName,
-          unit: getEffectiveBaseUnit(prod),
-          unitName: r.unitName || getEffectiveBaseUnit(prod),
+          unit: baseUnit,
+          unitName: unitLabel,
           conversionFactor: r.conversionFactor || 1,
           allowedUnits: allowedUnitsByProductId.get(prod.id) || getAllowedSaleUnits(prod),
           currentStock: prod.currentStock,
           quantity: r.quantity,
           salePricePerUnit: r.salePricePerUnit,
-          wholesalePrice: prod.wholesalePrice,
+          wholesalePrice: validation.meta.wholesalePrice,
+          wholesaleMinQty: validation.meta.minQty,
+          wholesaleMultipleQty: validation.meta.multipleQty,
+          ruleError,
           purchasePrice: prod.purchasePrice,
         });
       }
       return acc;
     }, []);
-  }, [rows, productMap, allowedUnitsByProductId]);
+  }, [rows, productMap, allowedUnitsByProductId, saleType]);
+
+  const selectedCustomer = useMemo(
+    () => (customerId ? customerMap.get(customerId) || null : null),
+    [customerId, customerMap]
+  );
+
+  const selectedCustomerCreditStatus = useMemo(() => {
+    if (!selectedCustomer || draftTotals.balanceDue <= 0) {
+      return { projected: 0, limit: 0, exceeded: false };
+    }
+    const current = roundMoneyUp(Math.max(0, selectedCustomer.outstandingBalance || 0));
+    const projected = roundMoneyUp(current + draftTotals.balanceDue);
+    const limit = roundMoneyUp(Math.max(0, selectedCustomer.creditLimit || 0));
+    return {
+      projected,
+      limit,
+      exceeded: limit > 0 && projected > limit,
+    };
+  }, [selectedCustomer, draftTotals.balanceDue]);
 
   const handleSaveSale = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -699,6 +918,18 @@ export function SalesPage() {
         return;
       }
 
+      const ruleCheck = validateSaleLineForSaleType(prod, unitLabel, qty, saleType);
+      if (!ruleCheck.valid) {
+        setFormError(ruleCheck.error);
+        return;
+      }
+      if (saleType === 'wholesale' && price <= 0) {
+        setFormError(
+          `Wholesale selling price is missing or zero for "${prod.name}" (${unitLabel}).`
+        );
+        return;
+      }
+
       const lineBaseQty = roundStockQty(qty * conv);
       const cumulativeBase = roundStockQty((baseQtyByProduct.get(r.productId) || 0) + lineBaseQty);
       baseQtyByProduct.set(r.productId, cumulativeBase);
@@ -716,6 +947,39 @@ export function SalesPage() {
         quantity: qty,
         salePricePerUnit: price,
       });
+    }
+
+    if ((paymentMode === 'partial' || paymentMode === 'unpaid') && !customerId) {
+      setFormError('Please select a customer for partial or unpaid credit sales.');
+      return;
+    }
+
+    let resolvedAmountPaid: number | undefined;
+    if (paymentMode === 'partial') {
+      const rawPaid = Number(amountPaidInput);
+      if (!Number.isFinite(rawPaid) || rawPaid < 0) {
+        setFormError('Amount paid cannot be negative.');
+        return;
+      }
+      const roundedPaid = roundMoneyUp(rawPaid);
+      if (roundedPaid > draftTotals.totalAmount) {
+        setFormError(
+          `Amount paid (${formatPKR(roundedPaid)}) cannot exceed sale total (${formatPKR(draftTotals.totalAmount)}).`
+        );
+        return;
+      }
+      resolvedAmountPaid = roundedPaid;
+    } else if (paymentMode === 'unpaid') {
+      resolvedAmountPaid = 0;
+    } else {
+      resolvedAmountPaid = draftTotals.totalAmount;
+    }
+
+    if (selectedCustomerCreditStatus.exceeded && selectedCustomer) {
+      setFormError(
+        `Credit limit exceeded for "${selectedCustomer.name}". Projected balance ${formatPKR(selectedCustomerCreditStatus.projected)} exceeds limit ${formatPKR(selectedCustomerCreditStatus.limit)}.`
+      );
+      return;
     }
 
     const candidateBatches: InventoryBatch[] = [];
@@ -751,6 +1015,9 @@ export function SalesPage() {
       { docsRead: 0 }
     );
 
+    const reqToken = saleRequestIdRef.current || createRequestToken('sale');
+    saleRequestIdRef.current = reqToken;
+
     submitLockRef.current = true;
     setSubmitting(true);
     const stopSave = startPerfTimer();
@@ -759,10 +1026,15 @@ export function SalesPage() {
         activeShopId,
         {
           saleDate,
+          saleType,
           paymentMethod,
+          customerId: customerId || undefined,
+          paymentMode,
+          amountPaid: resolvedAmountPaid,
           customerWhatsapp,
           notes,
           items,
+          clientRequestId: reqToken,
         },
         {
           allowStockOverride,
@@ -777,13 +1049,18 @@ export function SalesPage() {
         batches: prefixBatchIds.length,
       });
       const stopUiRaf = startPerfTimer();
+      saleRequestIdRef.current = null;
       setCustomerWhatsapp('');
       setNotes('');
       setRows([]);
+      setPaymentMode('paid');
+      setAmountPaidInput('');
       setExpandedRowKey(null);
       setQuickAddFeedback(null);
       notifyAssistantSaleSaved();
-      setFormSuccess('Sale saved and inventory updated.');
+      setFormSuccess(
+        `${saleType === 'wholesale' ? 'Wholesale' : 'Retail'} sale saved and inventory updated.`
+      );
       window.requestAnimationFrame(() => {
         recordPerfMetric('sales_save', 'ui_response_raf', stopUiRaf(), {
           lines: items.length,
@@ -818,11 +1095,58 @@ export function SalesPage() {
     [productMap]
   );
 
+  const handleQuickCreateCustomer = async () => {
+    if (!activeShopId || savingQuickCust) return;
+    setFormError(null);
+    const trimmed = quickCustName.trim();
+    if (!trimmed) {
+      setFormError('Customer name is required.');
+      return;
+    }
+    const parsedLimit = quickCustLimit.trim() !== '' ? Number(quickCustLimit) : 0;
+    if (!Number.isFinite(parsedLimit) || parsedLimit < 0) {
+      setFormError('Credit limit cannot be negative.');
+      return;
+    }
+    setSavingQuickCust(true);
+    try {
+      const id = await createCustomer(activeShopId, {
+        name: trimmed,
+        phone: quickCustPhone.trim(),
+        address: quickCustAddress.trim(),
+        creditLimit: parsedLimit > 0 ? parsedLimit : undefined,
+      });
+      setCustomerId(id);
+      if (!customerWhatsapp.trim() && quickCustPhone.trim()) {
+        setCustomerWhatsapp(quickCustPhone.trim());
+      }
+      setQuickCustName('');
+      setQuickCustPhone('');
+      setQuickCustAddress('');
+      setQuickCustLimit('');
+      setShowQuickCustomer(false);
+      showToast({
+        title: 'Customer added',
+        message: trimmed,
+        tone: 'success',
+      });
+    } catch (err) {
+      setFormError(err instanceof Error ? err.message : 'Failed to add customer.');
+    } finally {
+      setSavingQuickCust(false);
+    }
+  };
+
   const openEditModal = async (sale: Sale) => {
     const initialItems = saleItemsBySaleId.get(sale.id) || [];
+    const resolvedPay = resolveSaleDue(sale);
     setEditingSale(sale);
     setEditDate(sale.saleDate);
+    setEditSaleType(getEffectiveSaleType(sale.saleType));
     setEditPayment(sale.paymentMethod);
+    setEditCustomerId(sale.customerId || '');
+    setEditPaymentMode(resolvedPay.status);
+    setEditAmountPaid(String(resolvedPay.paid));
     setEditWhatsapp(sale.customerWhatsapp || '');
     setEditNotes(sale.notes);
     setEditRows(mapSaleItemsToFormRows(initialItems));
@@ -857,6 +1181,19 @@ export function SalesPage() {
       }
       const prod = productMap.get(r.productId);
       const unitLabel = r.unitName || (prod ? getEffectiveBaseUnit(prod) : 'Piece');
+      if (prod) {
+        const ruleCheck = validateSaleLineForSaleType(prod, unitLabel, qty, editSaleType);
+        if (!ruleCheck.valid) {
+          setEditError(ruleCheck.error);
+          return;
+        }
+      }
+      if (editSaleType === 'wholesale' && price <= 0) {
+        setEditError(
+          `Wholesale selling price is missing or zero for "${prod?.name || 'Product'}" (${unitLabel}).`
+        );
+        return;
+      }
       items.push({
         productId: r.productId,
         unitName: unitLabel,
@@ -864,6 +1201,31 @@ export function SalesPage() {
         quantity: qty,
         salePricePerUnit: price,
       });
+    }
+
+    if ((editPaymentMode === 'partial' || editPaymentMode === 'unpaid') && !editCustomerId) {
+      setEditError('Please select a customer for partial or unpaid credit sales.');
+      return;
+    }
+
+    const editTotalAmount = items.reduce(
+      (sum, it) => roundMoneyUp(sum + roundMoneyUp(it.quantity * it.salePricePerUnit)),
+      0
+    );
+    let resolvedEditPaid: number | undefined;
+    if (editPaymentMode === 'partial') {
+      const parsedPaid = roundMoneyUp(Number(editAmountPaid) || 0);
+      if (parsedPaid < 0 || parsedPaid > editTotalAmount) {
+        setEditError(
+          `Amount paid (${formatPKR(parsedPaid)}) cannot exceed sale total (${formatPKR(editTotalAmount)}).`
+        );
+        return;
+      }
+      resolvedEditPaid = parsedPaid;
+    } else if (editPaymentMode === 'unpaid') {
+      resolvedEditPaid = 0;
+    } else {
+      resolvedEditPaid = editTotalAmount;
     }
 
     const existingItems = saleItemsBySaleId.get(editingSale.id) || [];
@@ -904,7 +1266,11 @@ export function SalesPage() {
         existingItems,
         {
           saleDate: editDate,
+          saleType: editSaleType,
           paymentMethod: editPayment,
+          customerId: editCustomerId,
+          paymentMode: editPaymentMode,
+          amountPaid: resolvedEditPaid,
           customerWhatsapp: editWhatsapp,
           notes: editNotes,
           items,
@@ -915,6 +1281,7 @@ export function SalesPage() {
         await syncHistoricalSaleRecord(editingSale.id);
       }
       setEditingSale(null);
+      showToast({ title: 'Sale updated', message: editingSale.saleNumber, tone: 'success' });
     } catch (err) {
       setEditError(err instanceof Error ? err.message : 'Failed to update sale.');
     } finally {
@@ -957,6 +1324,7 @@ export function SalesPage() {
                 'Daily Summary',
                 'Monthly Summary',
                 'Staff Performance',
+                ...(sale.customerId ? (['Customers'] as const) : []),
               ])
               .catch(() => undefined);
           },
@@ -989,6 +1357,8 @@ export function SalesPage() {
       if (filterFrom && s.saleDate < filterFrom) return false;
       if (filterTo && s.saleDate > filterTo) return false;
       if (filterPayment && s.paymentMethod !== filterPayment) return false;
+      if (filterSaleType && getEffectiveSaleType(s.saleType) !== filterSaleType) return false;
+      if (filterPaymentStatus && resolveSaleDue(s).status !== filterPaymentStatus) return false;
       if (filterWhatsappOnly && !s.customerWhatsapp) return false;
       if (!matchesSellerFilter(s, filterStaffId)) return false;
       const items = saleItemsBySaleId.get(s.id) || [];
@@ -996,13 +1366,21 @@ export function SalesPage() {
       if (q) {
         const matchNumber = s.saleNumber.toLowerCase().includes(q);
         const matchNotes = s.notes.toLowerCase().includes(q);
+        const matchCustomer = (s.customerName || '').toLowerCase().includes(q);
         const matchStaff = formatSaleSellerLabel(s).toLowerCase().includes(q);
         const phone = (s.customerWhatsapp || '').toLowerCase();
         const phoneDigits = phone.replace(/\D/g, '');
         const matchWhatsapp =
           phone.includes(q) || (qDigits.length >= 3 && phoneDigits.includes(qDigits));
         const matchProduct = items.some((i) => i.productName.toLowerCase().includes(q));
-        if (!matchNumber && !matchNotes && !matchProduct && !matchStaff && !matchWhatsapp) {
+        if (
+          !matchNumber &&
+          !matchNotes &&
+          !matchCustomer &&
+          !matchProduct &&
+          !matchStaff &&
+          !matchWhatsapp
+        ) {
           return false;
         }
       }
@@ -1015,6 +1393,8 @@ export function SalesPage() {
     filterFrom,
     filterTo,
     filterPayment,
+    filterSaleType,
+    filterPaymentStatus,
     filterStaffId,
     filterProductId,
     filterWhatsappOnly,
@@ -1027,6 +1407,8 @@ export function SalesPage() {
     filterFrom,
     filterTo,
     filterPayment,
+    filterSaleType,
+    filterPaymentStatus,
     filterStaffId,
     filterProductId,
     filterWhatsappOnly,
@@ -1178,8 +1560,35 @@ export function SalesPage() {
         )}
 
         <form onSubmit={handleSaveSale} className="space-y-4">
-          {/* Compact Sale Metadata */}
-          <div className="grid grid-cols-2 lg:grid-cols-4 gap-2.5 sm:gap-3">
+          {/* Sale Type (Retail vs Wholesale) + Compact Sale Metadata */}
+          <div className="grid grid-cols-2 lg:grid-cols-5 gap-2.5 sm:gap-3">
+            <div className="col-span-2 sm:col-span-1">
+              <span className="block text-[11px] font-medium text-[var(--cm-text-secondary)] mb-1">
+                Sale Type
+              </span>
+              <div
+                role="group"
+                aria-label="Sale type"
+                className="grid grid-cols-2 gap-1 p-1 bg-[var(--cm-bg-subtle)] rounded-lg border border-[var(--cm-border)] min-h-[42px]"
+              >
+                {(['retail', 'wholesale'] as SaleType[]).map((mode) => (
+                  <button
+                    key={mode}
+                    type="button"
+                    aria-pressed={saleType === mode}
+                    onClick={() => handleSaleTypeChange(mode)}
+                    className={`text-xs font-semibold rounded-md transition-colors cursor-pointer capitalize whitespace-nowrap ${
+                      saleType === mode
+                        ? 'bg-[var(--cm-bg-surface)] text-[var(--cm-accent-text)] border border-[var(--cm-border)] shadow-2xs'
+                        : 'text-[var(--cm-text-secondary)] hover:text-[var(--cm-text-primary)]'
+                    }`}
+                  >
+                    {mode}
+                  </button>
+                ))}
+              </div>
+            </div>
+
             <div>
               <label htmlFor="sale-date" className="block text-[11px] font-medium text-[var(--cm-text-secondary)] mb-1">
                 Sale Date
@@ -1196,7 +1605,7 @@ export function SalesPage() {
 
             <div>
               <span className="block text-[11px] font-medium text-[var(--cm-text-secondary)] mb-1">
-                Payment
+                Method
               </span>
               <div className="grid grid-cols-2 gap-1 p-1 bg-[var(--cm-bg-subtle)] rounded-lg border border-[var(--cm-border)] min-h-[42px]">
                 {(['Cash', 'Online'] as PaymentMethod[]).map((method) => (
@@ -1252,6 +1661,183 @@ export function SalesPage() {
             </div>
           </div>
 
+          {/* Customer Account & Credit / Partial Payment Controls */}
+          <div className="p-3 cm-subtle border rounded-xl space-y-2.5">
+            <div className="grid grid-cols-1 md:grid-cols-12 gap-2.5 items-end">
+              <div className="md:col-span-5">
+                <div className="flex items-center justify-between mb-1">
+                  <label className="text-[11px] font-medium text-[var(--cm-text-secondary)]">
+                    Customer Account {paymentMode !== 'paid' ? '*' : '(Optional)'}
+                  </label>
+                  <button
+                    type="button"
+                    onClick={() => setShowQuickCustomer((v) => !v)}
+                    className="inline-flex items-center gap-1 text-[11px] font-semibold text-[var(--cm-accent-text)] hover:underline cursor-pointer"
+                  >
+                    <UserPlus className="w-3 h-3" />
+                    <span>{showQuickCustomer ? 'Close' : '+ New Customer'}</span>
+                  </button>
+                </div>
+                <SearchableSelect
+                  ariaLabel="Select customer"
+                  suggestionScope="customer"
+                  suggestedValues={frequentCustomerIds}
+                  options={customerSelectOptions}
+                  value={customerId}
+                  onChange={(val) => {
+                    saleRequestIdRef.current = null;
+                    setFormError(null);
+                    setCustomerId(val);
+                    const picked = customerMap.get(val);
+                    if (picked && !customerWhatsapp.trim() && picked.phone) {
+                      setCustomerWhatsapp(picked.phone);
+                    }
+                  }}
+                  emptyOptionLabel="Walk-in Customer"
+                  placeholder="Walk-in Customer"
+                  searchPlaceholder="Search customer name or phone..."
+                />
+              </div>
+
+              <div className={paymentMode === 'partial' ? 'md:col-span-4' : 'md:col-span-4'}>
+                <span className="block text-[11px] font-medium text-[var(--cm-text-secondary)] mb-1">
+                  Payment Status
+                </span>
+                <div className="grid grid-cols-3 gap-1 p-1 bg-[var(--cm-bg-surface)] rounded-lg border border-[var(--cm-border)] min-h-[42px]">
+                  {(['paid', 'partial', 'unpaid'] as SalePaymentStatus[]).map((pm) => (
+                    <button
+                      key={pm}
+                      type="button"
+                      onClick={() => {
+                        saleRequestIdRef.current = null;
+                        setFormError(null);
+                        setPaymentMode(pm);
+                      }}
+                      className={`text-xs font-semibold rounded-md capitalize transition-colors cursor-pointer ${
+                        paymentMode === pm
+                          ? 'bg-[var(--cm-accent-soft)] text-[var(--cm-accent-text)] border border-[var(--cm-accent-border)]'
+                          : 'text-[var(--cm-text-secondary)] hover:text-[var(--cm-text-primary)]'
+                      }`}
+                    >
+                      {pm}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              {paymentMode === 'partial' ? (
+                <div className="md:col-span-3">
+                  <label htmlFor="sale-amount-paid" className="block text-[11px] font-medium text-[var(--cm-text-secondary)] mb-1">
+                    Amount Paid Now (PKR)
+                  </label>
+                  <input
+                    id="sale-amount-paid"
+                    type="number"
+                    min={0}
+                    max={Math.max(0, draftTotals.totalAmount)}
+                    step="1"
+                    placeholder="0"
+                    value={amountPaidInput}
+                    onChange={(e) => {
+                      saleRequestIdRef.current = null;
+                      setFormError(null);
+                      setAmountPaidInput(e.target.value);
+                    }}
+                    className="w-full min-h-[42px] px-3 py-1.5 text-sm border cm-input rounded-lg font-mono-num focus:outline-none focus:border-[var(--cm-accent)]"
+                  />
+                </div>
+              ) : (
+                <div className="md:col-span-3 flex items-center justify-between md:justify-end gap-3 px-2 py-1 text-xs font-mono-num">
+                  <span className="text-[var(--cm-text-muted)]">Balance Due:</span>
+                  <span
+                    className={`font-bold ${
+                      draftTotals.balanceDue > 0 ? 'text-[var(--cm-warning)]' : 'text-[var(--cm-success)]'
+                    }`}
+                  >
+                    {formatPKR(draftTotals.balanceDue)}
+                  </span>
+                </div>
+              )}
+            </div>
+
+            {selectedCustomer && (
+              <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-[var(--cm-text-secondary)] pt-1 border-t border-[var(--cm-border)] font-mono-num">
+                <span>
+                  <strong className="font-sans text-[var(--cm-text-primary)]">{selectedCustomer.name}</strong>
+                  {' · '}Outstanding: {formatPKR(roundMoneyUp(selectedCustomer.outstandingBalance || 0))}
+                  {selectedCustomer.creditLimit && selectedCustomer.creditLimit > 0
+                    ? ` · Limit: ${formatPKR(roundMoneyUp(selectedCustomer.creditLimit))}`
+                    : ''}
+                </span>
+                {draftTotals.balanceDue > 0 && (
+                  <span
+                    className={
+                      selectedCustomerCreditStatus.exceeded
+                        ? 'font-semibold text-[var(--cm-danger)]'
+                        : 'font-semibold text-[var(--cm-warning)]'
+                    }
+                  >
+                    New Balance: {formatPKR(selectedCustomerCreditStatus.projected)}
+                    {selectedCustomerCreditStatus.exceeded ? ' (Exceeds Credit Limit!)' : ''}
+                  </span>
+                )}
+              </div>
+            )}
+
+            {showQuickCustomer && (
+              <div className="p-2.5 cm-surface border border-[var(--cm-border)] rounded-lg space-y-2">
+                <div className="text-xs font-semibold text-[var(--cm-text-primary)]">
+                  Quick Add Customer
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-4 gap-2">
+                  <input
+                    type="text"
+                    placeholder="Customer Name *"
+                    maxLength={150}
+                    value={quickCustName}
+                    onChange={(e) => setQuickCustName(e.target.value)}
+                    className="cm-input px-2.5 py-1.5 text-xs border rounded-md"
+                  />
+                  <input
+                    type="tel"
+                    placeholder="Phone / WhatsApp"
+                    maxLength={40}
+                    value={quickCustPhone}
+                    onChange={(e) => setQuickCustPhone(e.target.value)}
+                    className="cm-input px-2.5 py-1.5 text-xs border rounded-md font-mono-num"
+                  />
+                  <input
+                    type="text"
+                    placeholder="Address (optional)"
+                    maxLength={200}
+                    value={quickCustAddress}
+                    onChange={(e) => setQuickCustAddress(e.target.value)}
+                    className="cm-input px-2.5 py-1.5 text-xs border rounded-md"
+                  />
+                  <div className="flex items-center gap-1.5">
+                    <input
+                      type="number"
+                      min={0}
+                      step="1"
+                      placeholder="Credit Limit (Opt.)"
+                      value={quickCustLimit}
+                      onChange={(e) => setQuickCustLimit(e.target.value)}
+                      className="cm-input flex-1 min-w-0 px-2.5 py-1.5 text-xs border rounded-md font-mono-num"
+                    />
+                    <button
+                      type="button"
+                      disabled={savingQuickCust || !quickCustName.trim()}
+                      onClick={() => void handleQuickCreateCustomer()}
+                      className="px-3 py-1.5 text-xs font-semibold text-white bg-[var(--cm-accent)] hover:bg-[var(--cm-accent-hover)] disabled:opacity-50 rounded-md cursor-pointer shrink-0"
+                    >
+                      {savingQuickCust ? '...' : 'Save'}
+                    </button>
+                  </div>
+                </div>
+              </div>
+            )}
+          </div>
+
           {/* Searchable Quick Product Picker (Voice Search EXCLUSIVE to Sales Entry) */}
           <div className="p-3 bg-[var(--cm-accent-soft)] border border-[var(--cm-accent-border)] rounded-xl space-y-2">
             <div className="flex items-center justify-between gap-2">
@@ -1301,6 +1887,7 @@ export function SalesPage() {
             onOpenKeypad={handleOpenCreateKeypad}
             onChangePrice={handleChangeCreatePrice}
             onRemove={removeRow}
+            saleType={saleType}
             priceEditable={true}
             allowStockOverride={allowStockOverride}
             showProfit={true}
@@ -1311,11 +1898,22 @@ export function SalesPage() {
           <div className="sticky bottom-2 z-20 bg-[var(--cm-bg-surface)]/95 backdrop-blur-md border border-[var(--cm-border)] rounded-xl shadow-md px-3.5 py-2.5 sm:px-4 flex items-center justify-between gap-3">
             <div className="min-w-0 flex items-center gap-4 sm:gap-6">
               <div className="min-w-0">
-                <div className="text-[11px] text-[var(--cm-text-muted)] font-mono-num tabular-nums leading-tight">
-                  {formatNumber(draftTotals.itemCount)}{' '}
-                  {draftTotals.itemCount === 1 ? 'line' : 'lines'}
+                <div className="flex items-center gap-1.5 text-[11px] text-[var(--cm-text-muted)] font-mono-num tabular-nums leading-tight">
+                  <span
+                    className={`font-sans px-1.5 py-0.2 rounded text-[10px] font-semibold uppercase ${
+                      saleType === 'wholesale'
+                        ? 'bg-[var(--cm-accent-soft)] text-[var(--cm-accent-text)]'
+                        : 'bg-[var(--cm-bg-subtle)] text-[var(--cm-text-secondary)]'
+                    }`}
+                  >
+                    {saleType}
+                  </span>
+                  <span>
+                    {formatNumber(draftTotals.itemCount)}{' '}
+                    {draftTotals.itemCount === 1 ? 'line' : 'lines'}
+                  </span>
                   <span className="hidden sm:inline">
-                    {' '}· {formatNumber(draftTotals.totalUnits)} base qty
+                    · {formatNumber(draftTotals.totalUnits)} base qty
                   </span>
                 </div>
                 <div className="text-base sm:text-lg font-bold font-mono-num tabular-nums text-[var(--cm-text-primary)] leading-tight truncate">
@@ -1333,6 +1931,15 @@ export function SalesPage() {
                   {formatPKR(draftTotals.estimatedProfit)}
                 </div>
               </div>
+
+              {draftTotals.balanceDue > 0 && (
+                <div className="hidden md:block border-l border-[var(--cm-border)] pl-4">
+                  <div className="text-[11px] text-[var(--cm-text-muted)] leading-tight">Balance Due</div>
+                  <div className="text-sm font-bold font-mono-num tabular-nums text-[var(--cm-warning)] leading-tight">
+                    {formatPKR(draftTotals.balanceDue)}
+                  </div>
+                </div>
+              )}
             </div>
 
             <button
@@ -1340,7 +1947,11 @@ export function SalesPage() {
               disabled={submitting || products.length === 0}
               className="min-h-[44px] px-5 py-2.5 text-sm font-semibold text-white bg-[var(--cm-accent)] hover:bg-[var(--cm-accent-hover)] active:scale-[0.98] disabled:opacity-50 rounded-lg transition-all whitespace-nowrap shrink-0 cursor-pointer"
             >
-              {submitting ? 'Saving Sale...' : 'Save Sale'}
+              {submitting
+                ? 'Saving Sale...'
+                : saleType === 'wholesale'
+                  ? 'Save Wholesale Sale'
+                  : 'Save Sale'}
             </button>
           </div>
         </form>
@@ -1401,7 +2012,7 @@ export function SalesPage() {
           <div
             className={`${
               showMobileFilters ? 'grid' : 'hidden lg:grid'
-            } grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-2`}
+            } grid-cols-2 sm:grid-cols-3 lg:grid-cols-7 gap-2`}
           >
             <input
               type="date"
@@ -1417,6 +2028,27 @@ export function SalesPage() {
               onChange={(e) => setFilterTo(e.target.value)}
               className="w-full min-h-[38px] px-2.5 py-1.5 text-xs border cm-input rounded-lg font-mono-num"
             />
+            <select
+              aria-label="Filter by sale type"
+              value={filterSaleType}
+              onChange={(e) => setFilterSaleType(e.target.value as '' | SaleType)}
+              className="w-full min-h-[38px] px-2.5 py-1.5 text-xs border cm-input rounded-lg"
+            >
+              <option value="">All Sale Types</option>
+              <option value="retail">Retail</option>
+              <option value="wholesale">Wholesale</option>
+            </select>
+            <select
+              aria-label="Filter by invoice payment status"
+              value={filterPaymentStatus}
+              onChange={(e) => setFilterPaymentStatus(e.target.value as '' | SalePaymentStatus)}
+              className="w-full min-h-[38px] px-2.5 py-1.5 text-xs border cm-input rounded-lg"
+            >
+              <option value="">All Paid / Credit</option>
+              <option value="paid">Paid</option>
+              <option value="partial">Partial</option>
+              <option value="unpaid">Unpaid</option>
+            </select>
             <div className="col-span-2 sm:col-span-1">
               <SearchableSelect
                 options={historyProductOptions}
@@ -1436,8 +2068,8 @@ export function SalesPage() {
                 options={historyPaymentOptions}
                 value={filterPayment}
                 onChange={(val) => setFilterPayment(val as '' | PaymentMethod)}
-                emptyOptionLabel="All Payments"
-                placeholder="All Payments"
+                emptyOptionLabel="All Methods"
+                placeholder="All Methods"
                 searchPlaceholder="Search payment..."
                 ariaLabel="Filter by payment method"
                 showFrequentSection={false}
@@ -1449,8 +2081,8 @@ export function SalesPage() {
                 options={historyStaffOptions}
                 value={filterStaffId}
                 onChange={setFilterStaffId}
-                emptyOptionLabel="All Sellers (Admins & Staff)"
-                placeholder="All Sellers (Admins & Staff)"
+                emptyOptionLabel="All Sellers"
+                placeholder="All Sellers"
                 searchPlaceholder="Search admin or staff..."
                 ariaLabel="Filter by admin or staff member"
                 suggestionScope="staff"
@@ -1473,6 +2105,10 @@ export function SalesPage() {
                 {visibleHistorySales.map((sale) => {
                   const items = saleItemsBySaleId.get(sale.id) || [];
                   const isCancelled = sale.status === 'cancelled';
+                  const sType = getEffectiveSaleType(sale.saleType);
+                  const payInfo = resolveSaleDue(sale);
+                  const linkedCustomer = sale.customerId ? customerMap.get(sale.customerId) : undefined;
+                  const hasCollections = collectedPaymentSaleIds.has(sale.id);
                   return (
                     <CompactExpandableRow
                       key={sale.id}
@@ -1480,18 +2116,30 @@ export function SalesPage() {
                       title={
                         <span className="flex items-center gap-1.5 truncate">
                           <span className="font-mono-num">{sale.saleNumber}</span>
-                          <span className="text-[var(--cm-text-muted)]">·</span>
+                          <span
+                            className={`px-1.5 py-0.2 rounded text-[10px] font-semibold uppercase ${
+                              sType === 'wholesale'
+                                ? 'bg-[var(--cm-accent-soft)] text-[var(--cm-accent-text)]'
+                                : 'bg-[var(--cm-bg-subtle)] text-[var(--cm-text-secondary)]'
+                            }`}
+                          >
+                            {sType === 'wholesale' ? 'WS' : 'RT'}
+                          </span>
                           <span className="truncate font-normal text-[var(--cm-text-secondary)]">
                             {items[0]?.productName || `${sale.itemCount} items`}
                             {items.length > 1 ? ` +${items.length - 1}` : ''}
                           </span>
                         </span>
                       }
-                      subtitle={`${sale.saleDateTime || formatDateDDMMYYYY(sale.saleDate)} · ${sale.paymentMethod} · ${formatNumber(sale.totalQuantity)} base qty`}
+                      subtitle={`${sale.saleDateTime || formatDateDDMMYYYY(sale.saleDate)} · ${sale.customerName || 'Walk-in'} · ${sale.paymentMethod}`}
                       rightPrimary={formatPKR(sale.totalAmount)}
                       rightSecondary={
                         isCancelled ? (
                           <span className="text-[var(--cm-danger)]">Cancelled</span>
+                        ) : payInfo.due > 0 ? (
+                          <span className="text-[var(--cm-warning)] font-semibold">
+                            Due {formatPKR(payInfo.due)}
+                          </span>
                         ) : (
                           <span className={sale.totalProfit >= 0 ? 'text-[var(--cm-success)]' : 'text-[var(--cm-danger)]'}>
                             +{formatPKR(sale.totalProfit)}
@@ -1511,9 +2159,26 @@ export function SalesPage() {
                           <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-[var(--cm-text-secondary)]">
                             <span>
                               Recorded by: <strong>{formatSaleSellerLabel(sale)}</strong>
+                              {' · '}
+                              <span className="capitalize">{sType}</span>
+                              {sale.customerName ? ` · Customer: ${sale.customerName}` : ''}
                             </span>
-                            <span className={isCancelled ? 'text-[var(--cm-danger)] font-semibold' : 'text-[var(--cm-success)] font-semibold'}>
-                              {isCancelled ? 'Cancelled' : 'Completed'}
+                            <span
+                              className={
+                                isCancelled
+                                  ? 'text-[var(--cm-danger)] font-semibold'
+                                  : payInfo.status === 'paid'
+                                    ? 'text-[var(--cm-success)] font-semibold'
+                                    : 'text-[var(--cm-warning)] font-semibold'
+                              }
+                            >
+                              {isCancelled
+                                ? 'Cancelled'
+                                : payInfo.status === 'paid'
+                                  ? 'Paid'
+                                  : payInfo.status === 'partial'
+                                    ? `Partial (Paid ${formatPKR(payInfo.paid)} · Due ${formatPKR(payInfo.due)})`
+                                    : `Unpaid (Due ${formatPKR(payInfo.due)})`}
                             </span>
                           </div>
                           <div className="space-y-1 cm-surface border rounded-lg p-2">
@@ -1543,20 +2208,53 @@ export function SalesPage() {
                             <p className="text-[11px] text-[var(--cm-text-muted)]">Note: {sale.notes}</p>
                           )}
                           {!isCancelled && (
-                            <div className="flex items-center justify-end gap-2 pt-1">
+                            <div className="flex flex-wrap items-center justify-end gap-2 pt-1">
+                              {payInfo.due > 0 && linkedCustomer && (
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    collectRequestIdRef.current = null;
+                                    setCollectModal({
+                                      customer: linkedCustomer,
+                                      preselectedSaleId: sale.id,
+                                    });
+                                    setCollectSaleId(sale.id);
+                                    setCollectDate(todayIso);
+                                    setCollectMethod('Cash');
+                                    setCollectAmount(String(payInfo.due));
+                                    setCollectNotes('');
+                                    setCollectError(null);
+                                  }}
+                                  className="min-h-[36px] px-3 py-1.5 text-xs font-semibold text-white bg-[var(--cm-accent)] hover:bg-[var(--cm-accent-hover)] rounded-lg inline-flex items-center gap-1.5 cursor-pointer"
+                                >
+                                  <Wallet className="w-3.5 h-3.5" />
+                                  <span>Collect Payment</span>
+                                </button>
+                              )}
                               <button
                                 type="button"
+                                disabled={hasCollections}
+                                title={
+                                  hasCollections
+                                    ? 'Locked after customer payment collection'
+                                    : 'Edit sale'
+                                }
                                 onClick={() => openEditModal(sale)}
-                                className="min-h-[36px] px-3 py-1.5 text-xs font-medium text-[var(--cm-text-secondary)] cm-surface border hover:bg-[var(--cm-bg-hover)] rounded-lg inline-flex items-center gap-1.5 cursor-pointer"
+                                className="min-h-[36px] px-3 py-1.5 text-xs font-medium text-[var(--cm-text-secondary)] cm-surface border hover:bg-[var(--cm-bg-hover)] disabled:opacity-40 rounded-lg inline-flex items-center gap-1.5 cursor-pointer"
                               >
                                 <Edit3 className="w-3.5 h-3.5" />
                                 <span>Edit</span>
                               </button>
                               <button
                                 type="button"
-                                disabled={cancellingSaleId === sale.id}
+                                disabled={cancellingSaleId === sale.id || hasCollections}
+                                title={
+                                  hasCollections
+                                    ? 'Locked after customer payment collection'
+                                    : 'Cancel sale'
+                                }
                                 onClick={() => void handleCancelSale(sale)}
-                                className="min-h-[36px] px-3 py-1.5 text-xs font-medium text-[var(--cm-danger)] bg-[var(--cm-danger-soft)] border border-[var(--cm-danger-border)] rounded-lg inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                                className="min-h-[36px] px-3 py-1.5 text-xs font-medium text-[var(--cm-danger)] bg-[var(--cm-danger-soft)] border border-[var(--cm-danger-border)] rounded-lg inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-40"
                               >
                                 <Ban className="w-3.5 h-3.5" />
                                 <span>{cancellingSaleId === sale.id ? 'Cancelling...' : 'Cancel Sale'}</span>
@@ -1577,7 +2275,8 @@ export function SalesPage() {
                     <tr className="border-b border-[var(--cm-border)] bg-[var(--cm-bg-subtle)] text-xs font-semibold text-[var(--cm-text-secondary)]">
                       <th className="py-2.5 px-3">Date & Time</th>
                       <th className="py-2.5 px-3">Sale #</th>
-                      <th className="py-2.5 px-3">Customer WhatsApp</th>
+                      <th className="py-2.5 px-3">Type</th>
+                      <th className="py-2.5 px-3">Customer</th>
                       <th className="py-2.5 px-3">Recorded By</th>
                       <th className="py-2.5 px-3">Products</th>
                       <th className="py-2.5 px-3">Payment</th>
@@ -1595,6 +2294,12 @@ export function SalesPage() {
                         .map((i) => `${i.productName} ×${formatSaleItemQty(i)}`)
                         .join(', ');
                       const isCancelled = sale.status === 'cancelled';
+                      const sType = getEffectiveSaleType(sale.saleType);
+                      const payInfo = resolveSaleDue(sale);
+                      const linkedCustomer = sale.customerId
+                        ? customerMap.get(sale.customerId)
+                        : undefined;
+                      const hasCollections = collectedPaymentSaleIds.has(sale.id);
 
                       return (
                         <tr key={sale.id} className={`hover:bg-[var(--cm-bg-hover)] ${isCancelled ? 'opacity-60' : ''}`}>
@@ -1604,8 +2309,24 @@ export function SalesPage() {
                           <td className="py-2 px-3 font-mono-num text-xs font-medium text-[var(--cm-text-primary)] whitespace-nowrap">
                             {sale.saleNumber}
                           </td>
-                          <td className="py-2 px-3 font-mono-num text-xs text-[var(--cm-text-secondary)] whitespace-nowrap">
-                            {sale.customerWhatsapp || '—'}
+                          <td className="py-2 px-3 text-xs whitespace-nowrap">
+                            <span
+                              className={`px-2 py-0.5 rounded font-semibold capitalize ${
+                                sType === 'wholesale'
+                                  ? 'bg-[var(--cm-accent-soft)] text-[var(--cm-accent-text)]'
+                                  : 'bg-[var(--cm-bg-subtle)] text-[var(--cm-text-secondary)]'
+                              }`}
+                            >
+                              {sType}
+                            </span>
+                          </td>
+                          <td className="py-2 px-3 text-xs text-[var(--cm-text-secondary)] whitespace-nowrap">
+                            <div>{sale.customerName || 'Walk-in'}</div>
+                            {sale.customerWhatsapp && (
+                              <div className="font-mono-num text-[11px] text-[var(--cm-text-muted)]">
+                                {sale.customerWhatsapp}
+                              </div>
+                            )}
                           </td>
                           <td className="py-2 px-3 text-xs font-medium text-[var(--cm-text-secondary)] whitespace-nowrap">
                             {formatSaleSellerLabel(sale)}
@@ -1613,7 +2334,14 @@ export function SalesPage() {
                           <td className="py-2 px-3 text-[var(--cm-text-secondary)] max-w-xs truncate" title={summaryText}>
                             {summaryText || `${sale.itemCount} items`}
                           </td>
-                          <td className="py-2 px-3 text-xs text-[var(--cm-text-muted)]">{sale.paymentMethod}</td>
+                          <td className="py-2 px-3 text-xs text-[var(--cm-text-muted)] whitespace-nowrap">
+                            <div>{sale.paymentMethod}</div>
+                            {!isCancelled && payInfo.due > 0 && (
+                              <div className="text-[11px] font-mono-num font-semibold text-[var(--cm-warning)]">
+                                Due {formatPKR(payInfo.due)}
+                              </div>
+                            )}
+                          </td>
                           <td className="py-2 px-3 text-right font-mono-num text-[var(--cm-text-primary)]">
                             {formatNumber(sale.totalQuantity)}
                           </td>
@@ -1627,28 +2355,67 @@ export function SalesPage() {
                           >
                             {formatPKR(sale.totalProfit)}
                           </td>
-                          <td className="py-2 px-3 text-xs font-semibold">
-                            <span className={isCancelled ? 'text-[var(--cm-danger)]' : 'text-[var(--cm-success)]'}>
-                              {isCancelled ? 'Cancelled' : 'Completed'}
-                            </span>
+                          <td className="py-2 px-3 text-xs font-semibold whitespace-nowrap">
+                            {isCancelled ? (
+                              <span className="text-[var(--cm-danger)]">Cancelled</span>
+                            ) : payInfo.status === 'paid' ? (
+                              <span className="text-[var(--cm-success)]">Paid</span>
+                            ) : payInfo.status === 'partial' ? (
+                              <span className="text-[var(--cm-warning)]">Partial</span>
+                            ) : (
+                              <span className="text-[var(--cm-danger)]">Unpaid</span>
+                            )}
                           </td>
                           <td className="py-2 px-3 text-right whitespace-nowrap">
                             {!isCancelled && (
                               <div className="inline-flex items-center gap-1">
+                                {payInfo.due > 0 && linkedCustomer && (
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      collectRequestIdRef.current = null;
+                                      setCollectModal({
+                                        customer: linkedCustomer,
+                                        preselectedSaleId: sale.id,
+                                      });
+                                      setCollectSaleId(sale.id);
+                                      setCollectDate(todayIso);
+                                      setCollectMethod('Cash');
+                                      setCollectAmount(String(payInfo.due));
+                                      setCollectNotes('');
+                                      setCollectError(null);
+                                    }}
+                                    className="px-2 py-1 text-[11px] font-semibold text-[var(--cm-accent-text)] bg-[var(--cm-accent-soft)] border border-[var(--cm-accent-border)] rounded cursor-pointer"
+                                    title="Collect receivable payment"
+                                  >
+                                    Collect
+                                  </button>
+                                )}
                                 <button
                                   type="button"
+                                  disabled={hasCollections}
                                   onClick={() => openEditModal(sale)}
-                                  className="p-1.5 text-[var(--cm-text-muted)] hover:text-[var(--cm-accent-text)] rounded cursor-pointer"
-                                  title="Edit sale"
+                                  className="p-1.5 text-[var(--cm-text-muted)] hover:text-[var(--cm-accent-text)] rounded cursor-pointer disabled:opacity-35"
+                                  title={
+                                    hasCollections
+                                      ? 'Locked after customer payment collection'
+                                      : 'Edit sale'
+                                  }
                                 >
                                   <Edit3 className="w-4 h-4" />
                                 </button>
                                 <button
                                   type="button"
-                                  disabled={cancellingSaleId === sale.id}
+                                  disabled={cancellingSaleId === sale.id || hasCollections}
                                   onClick={() => void handleCancelSale(sale)}
-                                  className="inline-flex items-center gap-1 p-1.5 text-[var(--cm-text-muted)] hover:text-[var(--cm-danger)] rounded cursor-pointer disabled:opacity-50"
-                                  title={cancellingSaleId === sale.id ? 'Cancelling sale...' : 'Cancel sale and restore stock'}
+                                  className="inline-flex items-center gap-1 p-1.5 text-[var(--cm-text-muted)] hover:text-[var(--cm-danger)] rounded cursor-pointer disabled:opacity-35"
+                                  title={
+                                    hasCollections
+                                      ? 'Locked after customer payment collection'
+                                      : cancellingSaleId === sale.id
+                                        ? 'Cancelling sale...'
+                                        : 'Cancel sale and restore stock'
+                                  }
                                 >
                                   <Ban className="w-4 h-4" />
                                   {cancellingSaleId === sale.id && (
@@ -1707,6 +2474,637 @@ export function SalesPage() {
         )}
       </CompactSection>
 
+      {/* Customers & Receivables */}
+      {(() => {
+        const custQuery = customerSearch.trim().toLowerCase();
+        const filteredCustomers = custQuery
+          ? customers.filter(
+              (c) =>
+                c.name.toLowerCase().includes(custQuery) ||
+                (c.phone || '').toLowerCase().includes(custQuery) ||
+                (c.address || '').toLowerCase().includes(custQuery)
+            )
+          : customers;
+        const totalOutstanding = customers.reduce(
+          (sum, c) => roundMoneyUp(sum + roundMoneyUp(Math.max(0, c.outstandingBalance || 0))),
+          0
+        );
+        const creditAccountCount = customers.filter(
+          (c) => roundMoneyUp(c.outstandingBalance || 0) > 0
+        ).length;
+
+        const openAddCustomer = () => {
+          setCustomerModal({ open: true, editing: null });
+          setCustNameInput('');
+          setCustPhoneInput('');
+          setCustAddressInput('');
+          setCustCreditLimitInput('');
+          setCustNotesInput('');
+          setCustIsActiveInput(true);
+          setCustModalError(null);
+        };
+
+        const openEditCustomer = (c: Customer) => {
+          setCustomerModal({ open: true, editing: c });
+          setCustNameInput(c.name);
+          setCustPhoneInput(c.phone || '');
+          setCustAddressInput(c.address || '');
+          setCustCreditLimitInput(c.creditLimit && c.creditLimit > 0 ? String(c.creditLimit) : '');
+          setCustNotesInput(c.notes || '');
+          setCustIsActiveInput(c.isActive !== false);
+          setCustModalError(null);
+        };
+
+        const handleSaveCustomerModal = async (e: React.FormEvent) => {
+          e.preventDefault();
+          if (!activeShopId || savingCustModal) return;
+          setCustModalError(null);
+          const rawLimit = custCreditLimitInput.trim() !== '' ? Number(custCreditLimitInput) : 0;
+          if (!Number.isFinite(rawLimit) || rawLimit < 0) {
+            setCustModalError('Credit limit cannot be negative.');
+            return;
+          }
+          setSavingCustModal(true);
+          try {
+            const payload = {
+              name: custNameInput,
+              phone: custPhoneInput,
+              address: custAddressInput,
+              creditLimit: rawLimit > 0 ? rawLimit : 0,
+              notes: custNotesInput,
+              isActive: custIsActiveInput,
+            };
+            if (customerModal.editing) {
+              await updateCustomer(activeShopId, customerModal.editing.id, payload);
+              showToast({ title: 'Customer updated', message: custNameInput.trim(), tone: 'success' });
+            } else {
+              await createCustomer(activeShopId, payload);
+              showToast({ title: 'Customer added', message: custNameInput.trim(), tone: 'success' });
+            }
+            setCustomerModal({ open: false, editing: null });
+          } catch (err) {
+            setCustModalError(err instanceof Error ? err.message : 'Failed to save customer.');
+          } finally {
+            setSavingCustModal(false);
+          }
+        };
+
+        const handleDeleteCust = async (c: Customer) => {
+          if (!activeShopId || deletingCustId) return;
+          const hasLinkedRecords =
+            sales.some((s) => s.customerId === c.id) ||
+            customerPayments.some((p) => p.customerId === c.id);
+          setDeletingCustId(c.id);
+          try {
+            await deleteCustomer(
+              activeShopId,
+              c.id,
+              hasLinkedRecords ? { hasLinkedRecords: true } : undefined
+            );
+            showToast({ title: 'Customer deleted', message: c.name, tone: 'info' });
+          } catch (err) {
+            showToast({
+              title: 'Cannot delete customer',
+              message: err instanceof Error ? err.message : 'Delete blocked.',
+              tone: 'warning',
+            });
+          } finally {
+            setDeletingCustId(null);
+          }
+        };
+
+        const openCollectPaymentModal = (customer: Customer, preselectedSaleId?: string) => {
+          collectRequestIdRef.current = null;
+          setCollectModal({ customer, preselectedSaleId });
+          setCollectSaleId(preselectedSaleId || '');
+          setCollectDate(todayIso);
+          setCollectMethod('Cash');
+          const dueTarget = preselectedSaleId
+            ? resolveSaleDue(sales.find((s) => s.id === preselectedSaleId) || ({} as Sale)).due
+            : roundMoneyUp(Math.max(0, customer.outstandingBalance || 0));
+          setCollectAmount(dueTarget > 0 ? String(dueTarget) : '');
+          setCollectNotes('');
+          setCollectError(null);
+        };
+
+        const handleSubmitCollectPayment = async (e: React.FormEvent) => {
+          e.preventDefault();
+          if (!activeShopId || !collectModal || collectLockRef.current) return;
+          setCollectError(null);
+          const reqId = collectRequestIdRef.current || createRequestToken('cpay');
+          collectRequestIdRef.current = reqId;
+          collectLockRef.current = true;
+          setSavingCollect(true);
+          try {
+            await recordCustomerPayment(activeShopId, {
+              customerId: collectModal.customer.id,
+              paymentDate: collectDate,
+              amount: Number(collectAmount),
+              paymentMethod: collectMethod,
+              saleId: collectSaleId || undefined,
+              notes: collectNotes,
+              clientRequestId: reqId,
+              recordedBy: user?.email || user?.displayName || 'Owner',
+            });
+            collectRequestIdRef.current = null;
+            showToast({
+              title: 'Payment collected',
+              message: `${collectModal.customer.name} · ${formatPKR(roundMoneyUp(Number(collectAmount) || 0))}`,
+              tone: 'success',
+            });
+            setCollectModal(null);
+          } catch (err) {
+            setCollectError(err instanceof Error ? err.message : 'Failed to collect payment.');
+          } finally {
+            collectLockRef.current = false;
+            setSavingCollect(false);
+          }
+        };
+
+        return (
+          <>
+            <CompactSection
+              title="Customers & Receivables"
+              summary={`${formatNumber(customers.length)} customers · ${formatPKR(totalOutstanding)} due`}
+              collapsible={true}
+              defaultOpen={false}
+              actions={
+                <button
+                  type="button"
+                  onClick={openAddCustomer}
+                  className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-semibold text-white bg-[var(--cm-accent)] hover:bg-[var(--cm-accent-hover)] rounded-md cursor-pointer"
+                >
+                  <Plus className="w-3.5 h-3.5" />
+                  <span>Add Customer</span>
+                </button>
+              }
+            >
+              <div className="p-3 sm:p-4 border-b border-[var(--cm-border)] space-y-3">
+                <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5">
+                  <div className="p-2.5 cm-subtle border rounded-lg">
+                    <div className="text-[11px] text-[var(--cm-text-muted)]">Total Receivables</div>
+                    <div className="text-sm sm:text-base font-bold font-mono-num text-[var(--cm-warning)]">
+                      {formatPKR(totalOutstanding)}
+                    </div>
+                  </div>
+                  <div className="p-2.5 cm-subtle border rounded-lg">
+                    <div className="text-[11px] text-[var(--cm-text-muted)]">Open Credit Accounts</div>
+                    <div className="text-sm sm:text-base font-bold font-mono-num text-[var(--cm-text-primary)]">
+                      {formatNumber(creditAccountCount)} / {formatNumber(customers.length)}
+                    </div>
+                  </div>
+                  <div className="col-span-2 sm:col-span-1 p-2.5 cm-subtle border rounded-lg">
+                    <div className="text-[11px] text-[var(--cm-text-muted)]">Collected Payments</div>
+                    <div className="text-sm sm:text-base font-bold font-mono-num text-[var(--cm-success)]">
+                      {formatNumber(customerPayments.length)} recorded
+                    </div>
+                  </div>
+                </div>
+
+                <div className="relative">
+                  <Search className="w-4 h-4 text-[var(--cm-text-muted)] absolute left-3 top-1/2 -translate-y-1/2" />
+                  <input
+                    type="text"
+                    placeholder="Search customers by name, phone, or address..."
+                    value={customerSearch}
+                    onChange={(e) => setCustomerSearch(e.target.value)}
+                    className="w-full min-h-[38px] pl-9 pr-3 py-1.5 text-xs sm:text-sm border cm-input rounded-lg focus:outline-none focus:border-[var(--cm-accent)]"
+                  />
+                </div>
+              </div>
+
+              {filteredCustomers.length === 0 ? (
+                <div className="p-6 text-center text-xs sm:text-sm text-[var(--cm-text-muted)]">
+                  No customers added yet. Add a wholesale or credit customer above or while saving a sale.
+                </div>
+              ) : (
+                <div className="divide-y divide-[var(--cm-border)]">
+                  {filteredCustomers.map((cust) => {
+                    const outstanding = roundMoneyUp(Math.max(0, cust.outstandingBalance || 0));
+                    const isExp = expandedCustomerId === cust.id;
+                    return (
+                      <CompactExpandableRow
+                        key={cust.id}
+                        dimmed={cust.isActive === false}
+                        title={
+                          <span className="flex items-center gap-1.5">
+                            <span>{cust.name}</span>
+                            {cust.isActive === false && (
+                              <span className="px-1.5 py-0.2 rounded text-[10px] bg-[var(--cm-warning-soft)] text-[var(--cm-warning)]">
+                                Inactive
+                              </span>
+                            )}
+                          </span>
+                        }
+                        subtitle={[
+                          cust.phone || 'No phone',
+                          cust.creditLimit && cust.creditLimit > 0
+                            ? `Limit ${formatPKR(roundMoneyUp(cust.creditLimit))}`
+                            : '',
+                        ]
+                          .filter(Boolean)
+                          .join(' · ')}
+                        rightPrimary={
+                          <span className={outstanding > 0 ? 'text-[var(--cm-warning)]' : 'text-[var(--cm-success)]'}>
+                            {outstanding > 0 ? formatPKR(outstanding) : 'Settled'}
+                          </span>
+                        }
+                        rightSecondary={`Billed ${formatPKR(roundMoneyUp(cust.totalBilled || 0))}`}
+                        isExpanded={isExp}
+                        onToggle={() => setExpandedCustomerId(isExp ? null : cust.id)}
+                        expandedContent={
+                          <div className="space-y-2 text-xs">
+                            <div className="grid grid-cols-2 sm:grid-cols-3 gap-2 font-mono-num">
+                              <div>
+                                <span className="text-[var(--cm-text-muted)] font-sans">Billed:</span>{' '}
+                                <strong>{formatPKR(roundMoneyUp(cust.totalBilled || 0))}</strong>
+                              </div>
+                              <div>
+                                <span className="text-[var(--cm-text-muted)] font-sans">Paid:</span>{' '}
+                                <strong className="text-[var(--cm-success)]">
+                                  {formatPKR(roundMoneyUp(cust.totalPaid || 0))}
+                                </strong>
+                              </div>
+                              <div>
+                                <span className="text-[var(--cm-text-muted)] font-sans">Outstanding:</span>{' '}
+                                <strong className="text-[var(--cm-warning)]">
+                                  {formatPKR(outstanding)}
+                                </strong>
+                              </div>
+                            </div>
+                            {cust.address && (
+                              <div className="text-[11px] text-[var(--cm-text-secondary)]">
+                                Address: {cust.address}
+                              </div>
+                            )}
+                            {cust.notes && (
+                              <div className="text-[11px] text-[var(--cm-text-muted)]">
+                                Note: {cust.notes}
+                              </div>
+                            )}
+                            <div className="flex flex-wrap items-center justify-end gap-2 pt-1">
+                              {outstanding > 0 && (
+                                <button
+                                  type="button"
+                                  onClick={() => openCollectPaymentModal(cust)}
+                                  className="min-h-[34px] px-3 py-1 text-xs font-semibold text-white bg-[var(--cm-accent)] hover:bg-[var(--cm-accent-hover)] rounded-lg inline-flex items-center gap-1.5 cursor-pointer"
+                                >
+                                  <Wallet className="w-3.5 h-3.5" />
+                                  <span>Collect Payment</span>
+                                </button>
+                              )}
+                              <button
+                                type="button"
+                                onClick={() => openEditCustomer(cust)}
+                                className="min-h-[34px] px-3 py-1 text-xs font-medium text-[var(--cm-text-secondary)] cm-surface border hover:bg-[var(--cm-bg-hover)] rounded-lg inline-flex items-center gap-1.5 cursor-pointer"
+                              >
+                                <Edit3 className="w-3.5 h-3.5" />
+                                <span>Edit</span>
+                              </button>
+                              <button
+                                type="button"
+                                disabled={deletingCustId === cust.id}
+                                onClick={() => void handleDeleteCust(cust)}
+                                className="min-h-[34px] px-3 py-1 text-xs font-medium text-[var(--cm-danger)] bg-[var(--cm-danger-soft)] border border-[var(--cm-danger-border)] rounded-lg inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                                <span>{deletingCustId === cust.id ? '...' : 'Delete'}</span>
+                              </button>
+                            </div>
+                          </div>
+                        }
+                      />
+                    );
+                  })}
+                </div>
+              )}
+
+              {customerPayments.length > 0 && (
+                <div className="border-t border-[var(--cm-border)] p-3 sm:p-4 space-y-2">
+                  <div className="flex items-center justify-between">
+                    <h3 className="text-xs font-semibold text-[var(--cm-text-secondary)]">
+                      Recent Receivable Collections ({formatNumber(customerPayments.length)})
+                    </h3>
+                    {hasOlderCustomerPayments && (
+                      <button
+                        type="button"
+                        disabled={loadingOlderCustomerPayments}
+                        onClick={() => void loadOlderCustomerPayments()}
+                        className="text-xs font-medium text-[var(--cm-accent-text)] hover:underline cursor-pointer disabled:opacity-50"
+                      >
+                        {loadingOlderCustomerPayments ? 'Loading...' : 'Load Older Payments'}
+                      </button>
+                    )}
+                  </div>
+                  <div className="divide-y divide-[var(--cm-border)] cm-subtle border rounded-lg">
+                    {customerPayments.slice(0, 20).map((cp) => (
+                      <div
+                        key={cp.id}
+                        className="px-3 py-2 flex flex-wrap items-center justify-between gap-2 text-xs"
+                      >
+                        <div>
+                          <span className="font-mono-num font-semibold text-[var(--cm-text-primary)]">
+                            {cp.paymentNumber}
+                          </span>
+                          {' · '}
+                          <span className="font-medium text-[var(--cm-text-primary)]">
+                            {cp.customerName}
+                          </span>
+                          <span className="text-[var(--cm-text-muted)]">
+                            {' · '}
+                            {formatDateDDMMYYYY(cp.paymentDate)} · {cp.paymentMethod}
+                            {Array.isArray(cp.allocations) && cp.allocations.length > 0
+                              ? ` · ${cp.allocations.map((a) => a.saleNumber).join(', ')}`
+                              : ''}
+                          </span>
+                        </div>
+                        <div className="font-mono-num font-bold text-[var(--cm-success)]">
+                          +{formatPKR(roundMoneyUp(cp.amount))}
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+            </CompactSection>
+
+            {/* Customer Create / Edit Modal */}
+            {customerModal.open && (
+              <div className="fixed inset-0 z-50 bg-[var(--cm-bg-overlay)] flex items-end sm:items-center justify-center p-0 sm:p-4">
+                <div className="cm-surface border rounded-t-2xl sm:rounded-xl w-full max-w-md p-4 sm:p-5 space-y-3">
+                  <div className="flex items-center justify-between border-b border-[var(--cm-border)] pb-2.5">
+                    <h3 className="text-sm sm:text-base font-semibold text-[var(--cm-text-primary)]">
+                      {customerModal.editing ? 'Edit Customer' : 'Add Customer'}
+                    </h3>
+                    <button
+                      type="button"
+                      onClick={() => setCustomerModal({ open: false, editing: null })}
+                      className="p-1.5 text-[var(--cm-text-muted)] hover:text-[var(--cm-text-primary)] cursor-pointer"
+                    >
+                      <X className="w-5 h-5" />
+                    </button>
+                  </div>
+                  {custModalError && (
+                    <div className="p-2.5 bg-[var(--cm-danger-soft)] border border-[var(--cm-danger-border)] rounded-lg text-xs text-[var(--cm-danger)]">
+                      {custModalError}
+                    </div>
+                  )}
+                  <form onSubmit={handleSaveCustomerModal} className="space-y-3">
+                    <div>
+                      <label className="block text-xs font-medium text-[var(--cm-text-secondary)] mb-1">
+                        Customer Name *
+                      </label>
+                      <input
+                        type="text"
+                        required
+                        maxLength={150}
+                        value={custNameInput}
+                        onChange={(e) => setCustNameInput(e.target.value)}
+                        className="cm-input w-full px-3 py-2 text-sm border rounded-lg"
+                      />
+                    </div>
+                    <div className="grid grid-cols-2 gap-2.5">
+                      <div>
+                        <label className="block text-xs font-medium text-[var(--cm-text-secondary)] mb-1">
+                          Phone / WhatsApp
+                        </label>
+                        <input
+                          type="tel"
+                          maxLength={40}
+                          value={custPhoneInput}
+                          onChange={(e) => setCustPhoneInput(e.target.value)}
+                          className="cm-input w-full px-3 py-2 text-sm border rounded-lg font-mono-num"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-xs font-medium text-[var(--cm-text-secondary)] mb-1">
+                          Credit Limit (Opt.)
+                        </label>
+                        <input
+                          type="number"
+                          min={0}
+                          step="1"
+                          placeholder="No limit"
+                          value={custCreditLimitInput}
+                          onChange={(e) => setCustCreditLimitInput(e.target.value)}
+                          className="cm-input w-full px-3 py-2 text-sm border rounded-lg font-mono-num"
+                        />
+                      </div>
+                    </div>
+                    <div>
+                      <label className="block text-xs font-medium text-[var(--cm-text-secondary)] mb-1">
+                        Address
+                      </label>
+                      <input
+                        type="text"
+                        maxLength={300}
+                        value={custAddressInput}
+                        onChange={(e) => setCustAddressInput(e.target.value)}
+                        className="cm-input w-full px-3 py-2 text-sm border rounded-lg"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-xs font-medium text-[var(--cm-text-secondary)] mb-1">
+                        Notes
+                      </label>
+                      <input
+                        type="text"
+                        maxLength={500}
+                        value={custNotesInput}
+                        onChange={(e) => setCustNotesInput(e.target.value)}
+                        className="cm-input w-full px-3 py-2 text-sm border rounded-lg"
+                      />
+                    </div>
+                    {customerModal.editing && (
+                      <label className="inline-flex items-center gap-2 text-xs text-[var(--cm-text-secondary)] cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={custIsActiveInput}
+                          onChange={(e) => setCustIsActiveInput(e.target.checked)}
+                          className="accent-[var(--cm-accent)]"
+                        />
+                        <span>Active Customer Account</span>
+                      </label>
+                    )}
+                    <div className="flex justify-end gap-2 pt-2 border-t border-[var(--cm-border)]">
+                      <button
+                        type="button"
+                        onClick={() => setCustomerModal({ open: false, editing: null })}
+                        className="px-4 py-2 text-xs font-medium text-[var(--cm-text-secondary)] border border-[var(--cm-border)] rounded-lg cursor-pointer"
+                      >
+                        Cancel
+                      </button>
+                      <button
+                        type="submit"
+                        disabled={savingCustModal}
+                        className="px-4 py-2 text-xs font-semibold text-white bg-[var(--cm-accent)] hover:bg-[var(--cm-accent-hover)] rounded-lg disabled:opacity-50 cursor-pointer"
+                      >
+                        {savingCustModal ? 'Saving...' : 'Save Customer'}
+                      </button>
+                    </div>
+                  </form>
+                </div>
+              </div>
+            )}
+
+            {/* Collect Receivable Payment Modal */}
+            {collectModal && (() => {
+              const customerOpenSales = sales.filter(
+                (s) =>
+                  s.status !== 'cancelled' &&
+                  s.customerId === collectModal.customer.id &&
+                  resolveSaleDue(s).due > 0
+              );
+              const maxAllowed = collectSaleId
+                ? resolveSaleDue(
+                    customerOpenSales.find((s) => s.id === collectSaleId) || ({} as Sale)
+                  ).due || roundMoneyUp(Math.max(0, collectModal.customer.outstandingBalance || 0))
+                : roundMoneyUp(Math.max(0, collectModal.customer.outstandingBalance || 0));
+
+              return (
+                <div className="fixed inset-0 z-50 bg-[var(--cm-bg-overlay)] flex items-end sm:items-center justify-center p-0 sm:p-4">
+                  <div className="cm-surface border rounded-t-2xl sm:rounded-xl w-full max-w-md p-4 sm:p-5 space-y-3">
+                    <div className="flex items-center justify-between border-b border-[var(--cm-border)] pb-2.5">
+                      <div>
+                        <h3 className="text-sm sm:text-base font-semibold text-[var(--cm-text-primary)]">
+                          Collect Payment · {collectModal.customer.name}
+                        </h3>
+                        <p className="text-[11px] font-mono-num text-[var(--cm-text-muted)]">
+                          Outstanding: {formatPKR(roundMoneyUp(Math.max(0, collectModal.customer.outstandingBalance || 0)))}
+                        </p>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => setCollectModal(null)}
+                        className="p-1.5 text-[var(--cm-text-muted)] hover:text-[var(--cm-text-primary)] cursor-pointer"
+                      >
+                        <X className="w-5 h-5" />
+                      </button>
+                    </div>
+
+                    {collectError && (
+                      <div className="p-2.5 bg-[var(--cm-danger-soft)] border border-[var(--cm-danger-border)] rounded-lg text-xs text-[var(--cm-danger)]">
+                        {collectError}
+                      </div>
+                    )}
+
+                    <form onSubmit={handleSubmitCollectPayment} className="space-y-3">
+                      <div>
+                        <label className="block text-xs font-medium text-[var(--cm-text-secondary)] mb-1">
+                          Allocation Target
+                        </label>
+                        <select
+                          value={collectSaleId}
+                          onChange={(e) => {
+                            collectRequestIdRef.current = null;
+                            const nextId = e.target.value;
+                            setCollectSaleId(nextId);
+                            if (nextId) {
+                              const found = customerOpenSales.find((s) => s.id === nextId);
+                              if (found) setCollectAmount(String(resolveSaleDue(found).due));
+                            } else {
+                              setCollectAmount(
+                                String(roundMoneyUp(Math.max(0, collectModal.customer.outstandingBalance || 0)))
+                              );
+                            }
+                          }}
+                          className="cm-input w-full px-2.5 py-2 text-xs sm:text-sm border rounded-lg"
+                        >
+                          <option value="">Oldest Open Invoices First (FIFO)</option>
+                          {customerOpenSales.map((s) => (
+                            <option key={s.id} value={s.id}>
+                              {s.saleNumber} ({formatDateDDMMYYYY(s.saleDate)}) — Due {formatPKR(resolveSaleDue(s).due)}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+
+                      <div className="grid grid-cols-2 gap-2.5">
+                        <div>
+                          <label className="block text-xs font-medium text-[var(--cm-text-secondary)] mb-1">
+                            Payment Date
+                          </label>
+                          <input
+                            type="date"
+                            required
+                            value={collectDate}
+                            onChange={(e) => setCollectDate(e.target.value)}
+                            className="cm-input w-full px-2.5 py-2 text-xs sm:text-sm border rounded-lg font-mono-num"
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-xs font-medium text-[var(--cm-text-secondary)] mb-1">
+                            Method
+                          </label>
+                          <select
+                            value={collectMethod}
+                            onChange={(e) => setCollectMethod(e.target.value as PaymentMethod)}
+                            className="cm-input w-full px-2.5 py-2 text-xs sm:text-sm border rounded-lg"
+                          >
+                            <option value="Cash">Cash</option>
+                            <option value="Online">Online</option>
+                          </select>
+                        </div>
+                      </div>
+
+                      <div>
+                        <label className="block text-xs font-medium text-[var(--cm-text-secondary)] mb-1">
+                          Amount Received (PKR · Max {formatPKR(maxAllowed)})
+                        </label>
+                        <input
+                          type="number"
+                          required
+                          min={1}
+                          max={maxAllowed > 0 ? maxAllowed : undefined}
+                          step="1"
+                          value={collectAmount}
+                          onChange={(e) => {
+                            collectRequestIdRef.current = null;
+                            setCollectAmount(e.target.value);
+                          }}
+                          className="cm-input w-full px-3 py-2 text-sm border rounded-lg font-mono-num"
+                        />
+                      </div>
+
+                      <div>
+                        <label className="block text-xs font-medium text-[var(--cm-text-secondary)] mb-1">
+                          Notes (Optional)
+                        </label>
+                        <input
+                          type="text"
+                          maxLength={500}
+                          placeholder="Receipt or transfer ref"
+                          value={collectNotes}
+                          onChange={(e) => setCollectNotes(e.target.value)}
+                          className="cm-input w-full px-3 py-2 text-sm border rounded-lg"
+                        />
+                      </div>
+
+                      <div className="flex justify-end gap-2 pt-2 border-t border-[var(--cm-border)]">
+                        <button
+                          type="button"
+                          onClick={() => setCollectModal(null)}
+                          className="px-4 py-2 text-xs font-medium text-[var(--cm-text-secondary)] border border-[var(--cm-border)] rounded-lg cursor-pointer"
+                        >
+                          Cancel
+                        </button>
+                        <button
+                          type="submit"
+                          disabled={savingCollect}
+                          className="px-4 py-2 text-xs font-semibold text-white bg-[var(--cm-accent)] hover:bg-[var(--cm-accent-hover)] rounded-lg disabled:opacity-50 cursor-pointer"
+                        >
+                          {savingCollect ? 'Recording...' : 'Record Payment'}
+                        </button>
+                      </div>
+                    </form>
+                  </div>
+                </div>
+              );
+            })()}
+          </>
+        );
+      })()}
+
       {/* Edit Sale Modal */}
       {editingSale && (
         <div className="fixed inset-0 z-50 bg-[var(--cm-bg-overlay)] flex items-end sm:items-center justify-center p-0 sm:p-4">
@@ -1737,7 +3135,42 @@ export function SalesPage() {
                   </div>
                 )}
 
-                <div className="grid grid-cols-2 gap-3">
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                  <div>
+                    <label className="block text-xs font-medium text-[var(--cm-text-secondary)] mb-1">
+                      Sale Type
+                    </label>
+                    <div className="grid grid-cols-2 gap-1 p-1 bg-[var(--cm-bg-subtle)] rounded-lg border border-[var(--cm-border)] min-h-[40px]">
+                      {(['retail', 'wholesale'] as SaleType[]).map((mode) => (
+                        <button
+                          key={mode}
+                          type="button"
+                          onClick={() => {
+                            setEditSaleType(mode);
+                            setEditRows((prev) =>
+                              prev.map((r) => {
+                                const prod = productMap.get(r.productId);
+                                if (!prod) return r;
+                                const meta = getSaleUnitRuleMeta(
+                                  prod,
+                                  r.unitName || getEffectiveBaseUnit(prod),
+                                  mode
+                                );
+                                return { ...r, salePricePerUnit: String(meta.unitPrice) };
+                              })
+                            );
+                          }}
+                          className={`text-xs font-semibold rounded-md capitalize cursor-pointer ${
+                            editSaleType === mode
+                              ? 'bg-[var(--cm-bg-surface)] text-[var(--cm-accent-text)] border border-[var(--cm-border)]'
+                              : 'text-[var(--cm-text-secondary)]'
+                          }`}
+                        >
+                          {mode}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
                   <div>
                     <label className="block text-xs font-medium text-[var(--cm-text-secondary)] mb-1">
                       Sale Date
@@ -1763,6 +3196,53 @@ export function SalesPage() {
                       <option value="Online">Online</option>
                     </select>
                   </div>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                  <div>
+                    <label className="block text-xs font-medium text-[var(--cm-text-secondary)] mb-1">
+                      Customer Account
+                    </label>
+                    <SearchableSelect
+                      ariaLabel="Edit sale customer"
+                      options={customerSelectOptions}
+                      value={editCustomerId}
+                      onChange={setEditCustomerId}
+                      emptyOptionLabel="Walk-in Customer"
+                      placeholder="Walk-in Customer"
+                      searchPlaceholder="Search customer..."
+                      size="sm"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-medium text-[var(--cm-text-secondary)] mb-1">
+                      Payment Status
+                    </label>
+                    <select
+                      value={editPaymentMode}
+                      onChange={(e) => setEditPaymentMode(e.target.value as SalePaymentStatus)}
+                      className="w-full min-h-[38px] px-2.5 py-1.5 text-xs sm:text-sm border cm-input rounded-lg"
+                    >
+                      <option value="paid">Paid</option>
+                      <option value="partial">Partial</option>
+                      <option value="unpaid">Unpaid</option>
+                    </select>
+                  </div>
+                  {editPaymentMode === 'partial' && (
+                    <div>
+                      <label className="block text-xs font-medium text-[var(--cm-text-secondary)] mb-1">
+                        Amount Paid (PKR)
+                      </label>
+                      <input
+                        type="number"
+                        min={0}
+                        step="1"
+                        value={editAmountPaid}
+                        onChange={(e) => setEditAmountPaid(e.target.value)}
+                        className="w-full min-h-[38px] px-2.5 py-1.5 text-sm border cm-input rounded-lg font-mono-num"
+                      />
+                    </div>
+                  )}
                 </div>
 
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
@@ -1842,16 +3322,18 @@ export function SalesPage() {
                             allowOutOfStock={allowStockOverride}
                             onSelect={(item) => {
                               const picked = productMap.get(item.id);
-                              const def = getDefaultSaleUnit(picked || item);
+                              const source = picked || item;
+                              const def = getDefaultSaleUnit(source);
+                              const meta = getSaleUnitRuleMeta(source, def.unitName, editSaleType);
                               setEditRows((prev) =>
                                 prev.map((r) =>
                                   r.key === row.key
                                     ? {
                                         ...r,
                                         productId: item.id,
-                                        unitName: def.unitName,
-                                        conversionFactor: def.conversionQty,
-                                        salePricePerUnit: String(roundMoneyUp(def.salePrice)),
+                                        unitName: meta.unitName,
+                                        conversionFactor: meta.conversionQty || 1,
+                                        salePricePerUnit: String(roundMoneyUp(meta.unitPrice)),
                                       }
                                     : r
                                 )

@@ -1,4 +1,6 @@
 import type {
+  Customer,
+  CustomerPayment,
   Expense,
   InventoryBatch,
   OwnerWithdrawal,
@@ -7,6 +9,7 @@ import type {
   PurchaseReturn,
   Sale,
   SaleItem,
+  SaleType,
   ShopSettings,
   StockAdjustment,
   Supplier,
@@ -61,6 +64,16 @@ export interface DashboardSummary {
   overallCogs: number;
   overallGrossProfit: number;
   overallNetProfit: number;
+  retailSales: number;
+  retailProfit: number;
+  wholesaleSales: number;
+  wholesaleProfit: number;
+  todayRetailSales: number;
+  todayWholesaleSales: number;
+  totalCustomerReceivables: number;
+  monthlyCustomerCollections: number;
+  totalCustomerCollections: number;
+  activeCreditCustomersCount: number;
 }
 
 export function isWriteOffAdjustmentType(type: StockAdjustment['adjustmentType']): boolean {
@@ -104,6 +117,8 @@ export interface DashboardSummaryOptions {
   ownerWithdrawals?: OwnerWithdrawal[];
   stockAdjustments?: StockAdjustment[];
   suppliers?: Supplier[];
+  customers?: Customer[];
+  customerPayments?: CustomerPayment[];
 }
 
 export function computeDashboardSummary(
@@ -125,6 +140,8 @@ export function computeDashboardSummary(
   const ownerWithdrawals = options?.ownerWithdrawals || [];
   const stockAdjustments = options?.stockAdjustments || [];
   const suppliers = options?.suppliers || [];
+  const customers = options?.customers || [];
+  const customerPayments = options?.customerPayments || [];
 
   const activeSales = sales.filter((s) => s.status !== 'cancelled');
   const activeItems = saleItems.filter((i) => i.status !== 'cancelled');
@@ -132,16 +149,42 @@ export function computeDashboardSummary(
 
   let todaySales = 0;
   let todayProfit = 0;
+  let todayRetailSales = 0;
+  let todayWholesaleSales = 0;
   let monthlySales = 0;
   let monthlyCogs = 0;
   let overallRevenue = 0;
   let overallCogs = 0;
+  let retailSales = 0;
+  let retailProfit = 0;
+  let wholesaleSales = 0;
+  let wholesaleProfit = 0;
+  let fallbackReceivables = 0;
+  const creditCustomerIdsFromSales = new Set<string>();
 
   for (const s of activeSales) {
     overallRevenue = roundMoney(overallRevenue + s.totalAmount);
+    const channel: SaleType = s.saleType === 'wholesale' ? 'wholesale' : 'retail';
+    if (channel === 'wholesale') {
+      wholesaleSales = roundMoney(wholesaleSales + s.totalAmount);
+      wholesaleProfit = roundMoney(wholesaleProfit + s.totalProfit);
+    } else {
+      retailSales = roundMoney(retailSales + s.totalAmount);
+      retailProfit = roundMoney(retailProfit + s.totalProfit);
+    }
+    const due = Math.max(0, Number(s.balanceDue) || 0);
+    if (due > 0) {
+      fallbackReceivables = roundMoney(fallbackReceivables + due);
+      if (s.customerId) creditCustomerIdsFromSales.add(s.customerId);
+    }
     if (s.saleDate === todayIso) {
       todaySales = roundMoney(todaySales + s.totalAmount);
       todayProfit = roundMoney(todayProfit + s.totalProfit);
+      if (channel === 'wholesale') {
+        todayWholesaleSales = roundMoney(todayWholesaleSales + s.totalAmount);
+      } else {
+        todayRetailSales = roundMoney(todayRetailSales + s.totalAmount);
+      }
     }
     if (getMonthKey(s.saleDate) === currentMonth) {
       monthlySales = roundMoney(monthlySales + s.totalAmount);
@@ -257,6 +300,29 @@ export function computeDashboardSummary(
     else if (status.isNearingExpiry) nearingExpiryProducts.push(p);
   }
 
+  const totalCustomerReceivables =
+    customers.length > 0
+      ? customers.reduce(
+          (acc, c) => roundMoney(acc + Math.max(0, Number(c.outstandingBalance) || 0)),
+          0
+        )
+      : fallbackReceivables;
+
+  const activeCreditCustomersCount =
+    customers.length > 0
+      ? customers.filter((c) => Math.max(0, Number(c.outstandingBalance) || 0) > 0).length
+      : creditCustomerIdsFromSales.size;
+
+  let monthlyCustomerCollections = 0;
+  let totalCustomerCollections = 0;
+  for (const cp of customerPayments) {
+    const amt = Math.max(0, Number(cp.amount) || 0);
+    totalCustomerCollections = roundMoney(totalCustomerCollections + amt);
+    if (getMonthKey(cp.paymentDate) === currentMonth) {
+      monthlyCustomerCollections = roundMoney(monthlyCustomerCollections + amt);
+    }
+  }
+
   return {
     todaySales,
     todayProfit,
@@ -290,6 +356,16 @@ export function computeDashboardSummary(
     overallCogs,
     overallGrossProfit,
     overallNetProfit,
+    retailSales,
+    retailProfit,
+    wholesaleSales,
+    wholesaleProfit,
+    todayRetailSales,
+    todayWholesaleSales,
+    totalCustomerReceivables,
+    monthlyCustomerCollections,
+    totalCustomerCollections,
+    activeCreditCustomersCount,
   };
 }
 
@@ -776,6 +852,7 @@ export function computeProductPerformance(
     brandId?: string;
     productId?: string;
     supplierId?: string;
+    saleType?: '' | SaleType;
   }
 ): {
   rows: ProductPerformanceRow[];
@@ -844,6 +921,7 @@ export function computeProductPerformance(
   }
 
   for (const item of activeItems) {
+    if (filters.saleType && (item.saleType || 'retail') !== filters.saleType) continue;
     const currentProduct = productMap.get(item.productId);
     const effectiveCategoryId = currentProduct?.categoryId ?? item.categoryId;
     if (filters.productId && item.productId !== filters.productId) continue;

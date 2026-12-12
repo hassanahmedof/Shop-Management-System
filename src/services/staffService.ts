@@ -16,6 +16,7 @@ import type {
   InventoryBatch,
   PaymentMethod,
   Product,
+  SaleType,
   StaffCatalogItem,
   StaffLookup,
   StaffMember,
@@ -26,9 +27,11 @@ import type {
 import { formatDateTimeKarachi, normalizeCustomerWhatsapp, roundMoney, roundMoneyUp } from '../utils/formatters';
 import {
   allocateFifoFromBatches,
-  getAllowedSaleUnits,
+  assertSaleLineValidForSaleType,
   getEffectiveBaseUnit,
+  getEffectiveSaleType,
   roundStockQty,
+  sanitizePositiveRuleQty,
   toStaffPackagingUnits,
 } from '../utils/packaging';
 import { enqueueSheetsBackgroundTask } from './backgroundTaskQueue';
@@ -161,6 +164,8 @@ function areStaffPackagingUnitsEqual(
       Boolean(a.allowSale) !== Boolean(b.allowSale) ||
       a.salePrice !== b.salePrice ||
       (a.wholesalePrice ?? 0) !== (b.wholesalePrice ?? 0) ||
+      (a.wholesaleMinQty ?? 0) !== (b.wholesaleMinQty ?? 0) ||
+      (a.wholesaleMultipleQty ?? 0) !== (b.wholesaleMultipleQty ?? 0) ||
       Boolean(a.isDefaultSale) !== Boolean(b.isDefaultSale)
     ) {
       return false;
@@ -195,6 +200,8 @@ export async function syncStaffCatalogDocuments(
     const baseUnit = clip(getEffectiveBaseUnit(p), 40);
     const staffPkgs = toStaffPackagingUnits(p.packagingUnits, baseUnit);
     const wholesalePrice = Math.max(0, roundMoneyUp(p.wholesalePrice || 0));
+    const wholesaleMinQty = sanitizePositiveRuleQty(p.wholesaleMinQty);
+    const wholesaleMultipleQty = sanitizePositiveRuleQty(p.wholesaleMultipleQty);
     const originType = p.originType || '';
     const bottleSize = clip(p.bottleSize, 40);
     const storageLocation = clip(p.storageLocation, 80);
@@ -209,6 +216,8 @@ export async function syncStaffCatalogDocuments(
       cur.brandName !== clip(p.brandName, 100) ||
       cur.salePrice !== Math.max(0, roundMoneyUp(p.salePrice)) ||
       (cur.wholesalePrice ?? 0) !== wholesalePrice ||
+      (cur.wholesaleMinQty ?? 0) !== (wholesaleMinQty ?? 0) ||
+      (cur.wholesaleMultipleQty ?? 0) !== (wholesaleMultipleQty ?? 0) ||
       cur.currentStock !== Math.max(0, roundStockQty(p.currentStock)) ||
       cur.unit !== baseUnit ||
       (cur.baseUnit || cur.unit) !== baseUnit ||
@@ -232,6 +241,8 @@ export async function syncStaffCatalogDocuments(
           brandName: clip(p.brandName, 100),
           salePrice: Math.max(0, roundMoneyUp(p.salePrice)),
           wholesalePrice,
+          ...(wholesaleMinQty !== undefined ? { wholesaleMinQty } : {}),
+          ...(wholesaleMultipleQty !== undefined ? { wholesaleMultipleQty } : {}),
           currentStock: Math.max(0, roundStockQty(p.currentStock)),
           unit: baseUnit,
           baseUnit,
@@ -823,6 +834,7 @@ export async function createStaffSale(
   staff: StaffMember,
   input: {
     saleDate: string;
+    saleType?: SaleType;
     paymentMethod: PaymentMethod;
     customerWhatsapp?: string;
     notes: string;
@@ -843,6 +855,7 @@ export async function createStaffSale(
   if (!input.items.length) {
     throw new Error('Add at least one product to record a sale.');
   }
+  const effectiveSaleType = getEffectiveSaleType(input.saleType);
 
   const merged = new Map<
     string,
@@ -920,17 +933,15 @@ export async function createStaffSale(
 
       for (const row of merged.values()) {
         const catalogItem = catalogMap.get(row.productId)!;
-        const allowedUnits = getAllowedSaleUnits(catalogItem);
-        const matchedUnit =
-          (row.unitName
-            ? allowedUnits.find((u) => u.unitName.toLowerCase() === row.unitName.toLowerCase())
-            : undefined) || allowedUnits[0];
+        const requestedUnit = row.unitName || getEffectiveBaseUnit(catalogItem);
+        const lineMeta = assertSaleLineValidForSaleType(
+          catalogItem,
+          requestedUnit,
+          row.unitQuantity,
+          effectiveSaleType
+        );
 
-        if (!matchedUnit) {
-          throw new Error(`Invalid unit selected for "${catalogItem.name}".`);
-        }
-
-        const conv = roundStockQty(matchedUnit.conversionQty || row.conversionFactor || 1);
+        const conv = roundStockQty(lineMeta.conversionQty || row.conversionFactor || 1);
         const baseQty = roundStockQty(row.unitQuantity * conv);
         totalBaseByProduct.set(
           catalogItem.productId,
@@ -939,11 +950,11 @@ export async function createStaffSale(
 
         resolvedEntries.push({
           item: catalogItem,
-          unitName: matchedUnit.unitName,
+          unitName: lineMeta.unitName,
           unitQuantity: row.unitQuantity,
           conversionFactor: conv,
           baseQuantity: baseQty,
-          salePricePerUnit: roundMoneyUp(matchedUnit.salePrice),
+          salePricePerUnit: roundMoneyUp(lineMeta.unitPrice),
         });
       }
 
@@ -982,6 +993,7 @@ export async function createStaffSale(
           unitQuantity: entry.unitQuantity,
           conversionFactor: entry.conversionFactor,
           baseQuantity: entry.baseQuantity,
+          saleType: effectiveSaleType,
           salePricePerUnit: entry.salePricePerUnit,
           lineTotal,
         });
@@ -1014,6 +1026,7 @@ export async function createStaffSale(
         saleNumber,
         saleDate: input.saleDate,
         saleDateTime,
+        saleType: effectiveSaleType,
         paymentMethod: input.paymentMethod,
         totalAmount,
         totalQuantity,
@@ -1037,8 +1050,12 @@ export async function createStaffSale(
         saleId: saleNumber,
         saleDate: input.saleDate,
         saleDateTime,
+        saleType: effectiveSaleType,
         staffName: clip(staff.name, 120),
         paymentMethod: input.paymentMethod,
+        amountPaid: totalAmount,
+        balanceDue: 0,
+        paymentStatus: 'paid',
         items: discordItems,
         totalAmount,
         notes: clip(input.notes, 500),
@@ -1082,6 +1099,11 @@ export async function createStaffSale(
       (err.message.includes('Insufficient stock') ||
         err.message.includes('Selected product') ||
         err.message.includes('Invalid unit') ||
+        err.message.includes('not enabled for sale') ||
+        err.message.includes('Wholesale price') ||
+        err.message.includes('minimum wholesale') ||
+        err.message.includes('multiples of') ||
+        err.message.includes('Quantity') ||
         err.message.includes('permission'))
     ) {
       throw err;
@@ -1192,6 +1214,7 @@ export async function reconcileStaffSaleToOwnerLedger(
       let totalCost = 0;
       let totalQuantity = 0;
       let stockMovementWrites = 0;
+      const effectiveSaleType = getEffectiveSaleType(currentSS.saleType);
 
       for (const line of currentSS.items) {
         const prod = prodMap.get(line.productId);
@@ -1255,6 +1278,7 @@ export async function reconcileStaffSaleToOwnerLedger(
           ownerUid,
           saleId: staffSale.id,
           saleDate: currentSS.saleDate,
+          saleType: effectiveSaleType,
           productId: line.productId,
           productName: clip(line.productName, 180),
           categoryId: clip(prod?.categoryId || '', 128),
@@ -1315,8 +1339,12 @@ export async function reconcileStaffSaleToOwnerLedger(
         saleNumber: currentSS.saleNumber,
         saleDate: currentSS.saleDate,
         saleDateTime: currentSS.saleDateTime,
+        saleType: effectiveSaleType,
         paymentMethod: currentSS.paymentMethod,
         totalAmount,
+        amountPaid: totalAmount,
+        balanceDue: 0,
+        paymentStatus: 'paid',
         totalCost,
         totalProfit,
         totalQuantity,
@@ -1342,7 +1370,7 @@ export async function reconcileStaffSaleToOwnerLedger(
         entityType: 'sale',
         entityId: staffSale.id,
         summary: clip(
-          `Synced staff sale ${currentSS.saleNumber} by ${currentSS.staffName} (PKR ${totalAmount} · Profit PKR ${totalProfit})`,
+          `Synced ${effectiveSaleType} staff sale ${currentSS.saleNumber} by ${currentSS.staffName} (PKR ${totalAmount} · Profit PKR ${totalProfit})`,
           400
         ),
         createdAt: serverTimestamp(),
@@ -1364,8 +1392,12 @@ export async function reconcileStaffSaleToOwnerLedger(
           saleId: currentSS.saleNumber,
           saleDate: currentSS.saleDate,
           saleDateTime: currentSS.saleDateTime,
+          saleType: effectiveSaleType,
           staffName: clip(currentSS.staffName, 120),
           paymentMethod: currentSS.paymentMethod,
+          amountPaid: totalAmount,
+          balanceDue: 0,
+          paymentStatus: 'paid',
           items: currentSS.items.map((line) => {
             const unitQty = roundStockQty(line.unitQuantity ?? line.quantity);
             const conv = roundStockQty(line.conversionFactor ?? 1) || 1;

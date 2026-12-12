@@ -8,10 +8,13 @@ import {
 } from 'firebase/firestore';
 import { handleFirestoreError, OperationType } from '../lib/firebase';
 import type {
+  Customer,
   InventoryBatch,
   PaymentMethod,
   Product,
   SaleItem,
+  SalePaymentStatus,
+  SaleType,
 } from '../types/shop';
 import {
   formatDateTimeKarachi,
@@ -21,7 +24,9 @@ import {
 } from '../utils/formatters';
 import {
   allocateFifoFromBatches,
+  assertSaleLineValidForSaleType,
   getEffectiveBaseUnit,
+  getEffectiveSaleType,
   roundStockQty,
 } from '../utils/packaging';
 import { notifyDiscordTransaction } from './discordNotificationService';
@@ -94,7 +99,12 @@ export interface StageSaleLedgerParams {
   saleRef: ReturnType<typeof doc>;
   saleNumber: string;
   saleDate: string;
+  saleType?: SaleType;
   paymentMethod: PaymentMethod;
+  paymentMode?: SalePaymentStatus;
+  requestedAmountPaid?: number;
+  customer?: Customer | null;
+  customerRef?: ReturnType<typeof doc>;
   customerWhatsapp?: string;
   notes: string;
   sellerId: string;
@@ -114,6 +124,10 @@ export function stageValidatedSaleLedgerWrites(params: StageSaleLedgerParams): {
   totalCost: number;
   totalProfit: number;
   totalQuantity: number;
+  amountPaid: number;
+  balanceDue: number;
+  paymentStatus: SalePaymentStatus;
+  saleType: SaleType;
   itemCount: number;
   docsWritten: number;
   discordPayload: Parameters<typeof notifyDiscordTransaction>[1];
@@ -125,6 +139,10 @@ export function stageValidatedSaleLedgerWrites(params: StageSaleLedgerParams): {
     saleNumber,
     saleDate,
     paymentMethod,
+    paymentMode,
+    requestedAmountPaid,
+    customer,
+    customerRef,
     customerWhatsapp,
     notes,
     sellerId,
@@ -138,6 +156,7 @@ export function stageValidatedSaleLedgerWrites(params: StageSaleLedgerParams): {
     auditAction = 'CREATE_SALE',
     auditSummary,
   } = params;
+  const effectiveSaleType = getEffectiveSaleType(params.saleType);
 
   const requestedBaseByProduct = new Map<string, number>();
   for (const line of merged.values()) {
@@ -156,6 +175,22 @@ export function stageValidatedSaleLedgerWrites(params: StageSaleLedgerParams): {
     if (!allowStockOverride && product.currentStock < reqBase) {
       throw new Error(
         `Insufficient stock for "${product.name}". Available: ${product.currentStock} ${baseUnit}, Requested: ${reqBase} ${baseUnit}.`
+      );
+    }
+  }
+
+  for (const line of merged.values()) {
+    const product = productMap.get(line.productId)!;
+    const baseUnit = getEffectiveBaseUnit(product);
+    assertSaleLineValidForSaleType(
+      product,
+      line.unitName || baseUnit,
+      line.unitQuantity,
+      effectiveSaleType
+    );
+    if (effectiveSaleType === 'wholesale' && roundMoneyUp(line.salePricePerUnit) <= 0) {
+      throw new Error(
+        `Wholesale selling price is missing or zero for "${product.name}" (${line.unitName || baseUnit}).`
       );
     }
   }
@@ -224,6 +259,7 @@ export function stageValidatedSaleLedgerWrites(params: StageSaleLedgerParams): {
       ownerUid: uid,
       saleId: saleRef.id,
       saleDate,
+      saleType: effectiveSaleType,
       productId: line.productId,
       productName: clip(product.name, 180),
       categoryId: clip(product.categoryId, 128),
@@ -268,7 +304,58 @@ export function stageValidatedSaleLedgerWrites(params: StageSaleLedgerParams): {
     });
   }
 
-  const coreTxWrites = 2 * merged.size + runningStock.size + batchMutations.size + 2;
+  let amountPaid = totalAmount;
+  if (paymentMode === 'paid') {
+    amountPaid = totalAmount;
+  } else if (paymentMode === 'unpaid') {
+    amountPaid = 0;
+  } else if (requestedAmountPaid !== undefined) {
+    const rawPaid = Number(requestedAmountPaid);
+    if (!Number.isFinite(rawPaid) || rawPaid < 0) {
+      throw new Error('Amount paid cannot be negative.');
+    }
+    const roundedPaid = roundMoneyUp(rawPaid);
+    if (roundedPaid > totalAmount) {
+      throw new Error(
+        `Amount paid (PKR ${roundedPaid}) cannot exceed sale total (PKR ${totalAmount}).`
+      );
+    }
+    amountPaid = roundedPaid;
+  }
+  const balanceDue = roundMoneyUp(Math.max(0, totalAmount - amountPaid));
+  const paymentStatus: SalePaymentStatus =
+    balanceDue === 0 ? 'paid' : amountPaid > 0 ? 'partial' : 'unpaid';
+
+  const hasCustomerWrite = Boolean(customer && customerRef);
+  if (balanceDue > 0 && !hasCustomerWrite) {
+    throw new Error('Please select a customer for partial or unpaid credit sales.');
+  }
+
+  let nextCustomerBilled = 0;
+  let nextCustomerPaid = 0;
+  let nextCustomerOutstanding = 0;
+  if (customer && customerRef) {
+    if (customer.isActive === false) {
+      throw new Error(`Customer "${customer.name}" is inactive and cannot be assigned to new sales.`);
+    }
+    const curOutstanding = roundMoneyUp(Math.max(0, customer.outstandingBalance || 0));
+    nextCustomerOutstanding = roundMoneyUp(curOutstanding + balanceDue);
+    if (
+      balanceDue > 0 &&
+      customer.creditLimit !== undefined &&
+      customer.creditLimit > 0 &&
+      nextCustomerOutstanding > roundMoneyUp(customer.creditLimit)
+    ) {
+      throw new Error(
+        `Credit limit exceeded for "${customer.name}". Current balance: PKR ${curOutstanding}, New balance due: PKR ${balanceDue}, Credit limit: PKR ${roundMoneyUp(customer.creditLimit)}.`
+      );
+    }
+    nextCustomerBilled = roundMoneyUp((customer.totalBilled || 0) + totalAmount);
+    nextCustomerPaid = roundMoneyUp((customer.totalPaid || 0) + amountPaid);
+  }
+
+  const coreTxWrites =
+    2 * merged.size + runningStock.size + batchMutations.size + 2 + (hasCustomerWrite ? 1 : 0);
   const plannedTxWrites = coreTxWrites + extraPlannedWrites;
   if (plannedTxWrites > 500) {
     throw new Error(
@@ -291,6 +378,15 @@ export function stageValidatedSaleLedgerWrites(params: StageSaleLedgerParams): {
     });
   }
 
+  if (customer && customerRef) {
+    tx.update(customerRef, {
+      totalBilled: nextCustomerBilled,
+      totalPaid: nextCustomerPaid,
+      outstandingBalance: nextCustomerOutstanding,
+      updatedAt: serverTimestamp(),
+    });
+  }
+
   const totalProfit = roundMoney(totalAmount - totalCost);
   const saleDateTime = formatDateTimeKarachi(new Date());
   const cleanWhatsapp = normalizeCustomerWhatsapp(customerWhatsapp);
@@ -300,7 +396,12 @@ export function stageValidatedSaleLedgerWrites(params: StageSaleLedgerParams): {
     saleNumber,
     saleDate,
     saleDateTime,
+    saleType: effectiveSaleType,
     paymentMethod,
+    ...(customer ? { customerId: customer.id, customerName: clip(customer.name, 150) } : {}),
+    amountPaid,
+    balanceDue,
+    paymentStatus,
     totalAmount,
     totalCost,
     totalProfit,
@@ -324,7 +425,7 @@ export function stageValidatedSaleLedgerWrites(params: StageSaleLedgerParams): {
     entityId: saleRef.id,
     summary: clip(
       auditSummary ||
-        `Recorded sale ${saleNumber} (${paymentMethod}) by ${sellerName}: PKR ${totalAmount} · Profit PKR ${totalProfit}`,
+        `Recorded ${effectiveSaleType} sale ${saleNumber} (${paymentMethod}${balanceDue > 0 ? ` · Due PKR ${balanceDue}` : ''}) by ${sellerName}: PKR ${totalAmount} · Profit PKR ${totalProfit}`,
       400
     ),
     createdAt: serverTimestamp(),
@@ -335,6 +436,10 @@ export function stageValidatedSaleLedgerWrites(params: StageSaleLedgerParams): {
     totalCost,
     totalProfit,
     totalQuantity,
+    amountPaid,
+    balanceDue,
+    paymentStatus,
+    saleType: effectiveSaleType,
     itemCount: merged.size,
     docsWritten: coreTxWrites,
     discordPayload: {
@@ -343,8 +448,13 @@ export function stageValidatedSaleLedgerWrites(params: StageSaleLedgerParams): {
       saleId: saleNumber,
       saleDate,
       saleDateTime,
+      saleType: effectiveSaleType,
       staffName: sellerName,
+      ...(customer ? { customerName: clip(customer.name, 150) } : {}),
       paymentMethod,
+      amountPaid,
+      balanceDue,
+      paymentStatus,
       items: discordItems,
       totalAmount,
       totalProfit,
@@ -400,6 +510,10 @@ export function stageCancelSaleLedgerWrites(params: {
   saleId: string;
   saleNumber: string;
   saleTotalAmount: number;
+  saleAmountPaid?: number;
+  saleBalanceDue?: number;
+  customerRef?: ReturnType<typeof doc>;
+  customer?: Customer | null;
   existingNotes: string;
   reason: string;
   todayIso: string;
@@ -418,6 +532,10 @@ export function stageCancelSaleLedgerWrites(params: {
     saleId,
     saleNumber,
     saleTotalAmount,
+    saleAmountPaid,
+    saleBalanceDue,
+    customerRef,
+    customer,
     existingNotes,
     reason,
     todayIso,
@@ -502,9 +620,29 @@ export function stageCancelSaleLedgerWrites(params: {
     });
   }
 
+  if (customer && customerRef) {
+    const reverseBilled = roundMoneyUp(Math.max(0, saleTotalAmount || 0));
+    const reversePaid = roundMoneyUp(
+      saleAmountPaid !== undefined ? Math.max(0, saleAmountPaid) : reverseBilled
+    );
+    const reverseDue = roundMoneyUp(
+      saleBalanceDue !== undefined ? Math.max(0, saleBalanceDue) : Math.max(0, reverseBilled - reversePaid)
+    );
+    tx.update(customerRef, {
+      totalBilled: roundMoneyUp(Math.max(0, (customer.totalBilled || 0) - reverseBilled)),
+      totalPaid: roundMoneyUp(Math.max(0, (customer.totalPaid || 0) - reversePaid)),
+      outstandingBalance: roundMoneyUp(
+        Math.max(0, (customer.outstandingBalance || 0) - reverseDue)
+      ),
+      updatedAt: serverTimestamp(),
+    });
+  }
+
   const combinedNotes = existingNotes ? `${existingNotes} | Cancelled: ${reason}` : `Cancelled: ${reason}`;
   tx.update(saleRef, {
     status: 'cancelled',
+    amountPaid: 0,
+    balanceDue: 0,
     notes: clip(combinedNotes, 500),
     updatedAt: serverTimestamp(),
   });

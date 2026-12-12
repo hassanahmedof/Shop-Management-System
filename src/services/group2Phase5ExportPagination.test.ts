@@ -357,7 +357,7 @@ describe('Group 2 Phase 5: Paginated full-history backups & Excel workbook expor
     expect(exportMock.startAfterCursors.filter((c) => c.col === 'stockMovements')).toHaveLength(2);
     expect(progressEvents.length).toBeGreaterThanOrEqual(7);
 
-    // Export full paginated 14-tab Excel workbook and confirm 2024 historical records are present
+    // Export full paginated 16-tab Excel workbook and confirm 2024 historical records are present
     const wbRes = await exportAllTabsWorkbook({
       products: [],
       categories: [],
@@ -367,10 +367,10 @@ describe('Group 2 Phase 5: Paginated full-history backups & Excel workbook expor
       ...res.collections,
     });
 
-    expect(wbRes.tabCount).toBe(14);
+    expect(wbRes.tabCount).toBe(16);
     expect(exportMock.writtenWorkbooks).toHaveLength(1);
     const wb = exportMock.writtenWorkbooks[0];
-    expect(wb.sheetNames).toHaveLength(14);
+    expect(wb.sheetNames).toHaveLength(16);
     // Header + 620 sales rows
     expect(wb.sheets['Sales']).toHaveLength(621);
     // Header + 1150 sale item rows

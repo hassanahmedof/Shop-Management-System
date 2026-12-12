@@ -105,6 +105,8 @@ export function SettingsPage() {
     brands,
     productTemplates,
     suppliers,
+    customers = [],
+    customerPayments = [],
     expenseCategories,
     products,
     inventoryBatches,
@@ -383,6 +385,8 @@ export function SettingsPage() {
           brands,
           productTemplates,
           suppliers,
+          customers,
+          customerPayments,
           products,
           expenseCategories,
           inventoryBatches,
@@ -594,7 +598,7 @@ export function SettingsPage() {
       setSheetsActionFeedback({
         tone: 'success',
         message:
-          'Google Sheets synchronized with "CareMart Shop Manager – Business Records" (14 worksheets).',
+          'Google Sheets synchronized with "CareMart Shop Manager – Business Records" (16 worksheets).',
       });
     } catch (err) {
       setSheetsActionFeedback({
@@ -627,7 +631,7 @@ export function SettingsPage() {
         setSheetsActionFeedback({
           tone: 'success',
           message:
-            'Linked Google Spreadsheet initialized with all 14 tabs and synchronized with Firebase records.',
+            'Linked Google Spreadsheet initialized with all 16 tabs and synchronized with Firebase records.',
         });
       } else if (action === 'remove_sa') {
         setRemovingServiceAccount(true);
@@ -646,7 +650,7 @@ export function SettingsPage() {
         await sheetsSync.syncNow();
         setSheetsActionFeedback({
           tone: 'success',
-          message: 'All 14 worksheets in Google Sheets synchronized with Firebase records.',
+          message: 'All 16 worksheets in Google Sheets synchronized with Firebase records.',
         });
       }
     } catch (err) {
@@ -1060,7 +1064,7 @@ export function SettingsPage() {
                     Google Sheets Integration
                   </h2>
                   <p className="text-[11px] sm:text-xs text-[var(--cm-text-muted)]">
-                    Automatic secondary backup across 14 structured tabs.
+                    Automatic secondary backup across 16 structured tabs.
                   </p>
                 </div>
               </div>
@@ -1703,7 +1707,7 @@ export function SettingsPage() {
                   <Download className="w-3.5 h-3.5" />
                   {exportingWorkbook
                     ? workbookProgressText || 'Exporting...'
-                    : 'Export 14-Tab Excel (.xlsx)'}
+                    : 'Export 16-Tab Excel (.xlsx)'}
                 </button>
 
                 {sheetsSync.integration?.spreadsheetUrl && (
@@ -1853,10 +1857,10 @@ export function SettingsPage() {
               {confirmAction === 'retry_failed'
                 ? 'This will push pending and failed Firebase business records into your Google Spreadsheet.'
                 : confirmAction === 'link_sheet'
-                ? 'This will verify access to your Google Spreadsheet, ensure all 14 required tabs exist, and synchronize all live Firebase records.'
+                ? 'This will verify access to your Google Spreadsheet, ensure all 16 required tabs exist, and synchronize all live Firebase records.'
                 : confirmAction === 'remove_sa'
                 ? 'This will permanently delete your encrypted Google Service Account credentials from the server vault.'
-                : 'This will synchronize all 14 worksheets with your live Firebase records.'}
+                : 'This will synchronize all 16 worksheets with your live Firebase records.'}
             </p>
             <div className="flex items-center justify-end gap-2 pt-2">
               <button

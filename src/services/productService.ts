@@ -1,4 +1,5 @@
 import {
+  deleteField,
   doc,
   getDoc,
   getDocs,
@@ -23,6 +24,7 @@ import {
 import {
   normalizePackagingUnits,
   roundStockQty,
+  sanitizePositiveRuleQty,
   toStorefrontPackagingUnits,
 } from '../utils/packaging';
 import { enqueueSheetsBackgroundTask } from './backgroundTaskQueue';
@@ -45,6 +47,8 @@ export interface ProductInput {
   purchasePrice: number;
   salePrice: number;
   wholesalePrice: number;
+  wholesaleMinQty?: number;
+  wholesaleMultipleQty?: number;
   currentStock: number;
   minStockLevel: number;
   maxStockLevel: number;
@@ -72,6 +76,8 @@ export async function createProduct(uid: string, input: ProductInput): Promise<s
   const purchasePrice = Math.max(0, roundMoney(input.purchasePrice));
   const salePrice = Math.max(0, roundMoneyUp(input.salePrice));
   const wholesalePrice = Math.max(0, roundMoneyUp(input.wholesalePrice));
+  const wholesaleMinQty = sanitizePositiveRuleQty(input.wholesaleMinQty);
+  const wholesaleMultipleQty = sanitizePositiveRuleQty(input.wholesaleMultipleQty);
   const profitMarginPct = calcProfitMarginPct(purchasePrice, salePrice);
   const initialStock = roundStockQty(Math.max(0, Number(input.currentStock) || 0));
   const cleanImage = clip(input.image, 500);
@@ -89,6 +95,8 @@ export async function createProduct(uid: string, input: ProductInput): Promise<s
       purchasePrice,
       salePrice,
       wholesalePrice,
+      ...(wholesaleMinQty !== undefined ? { wholesaleMinQty } : {}),
+      ...(wholesaleMultipleQty !== undefined ? { wholesaleMultipleQty } : {}),
       currentStock: initialStock,
       minStockLevel: roundStockQty(Math.max(0, Number(input.minStockLevel) || 0)),
       maxStockLevel: roundStockQty(Math.max(0, Number(input.maxStockLevel) || 0)),
@@ -195,6 +203,8 @@ export async function createProduct(uid: string, input: ProductInput): Promise<s
       purchasePrice,
       salePrice,
       wholesalePrice,
+      ...(wholesaleMinQty !== undefined ? { wholesaleMinQty } : {}),
+      ...(wholesaleMultipleQty !== undefined ? { wholesaleMultipleQty } : {}),
       currentStock: initialStock,
       minStockLevel: roundStockQty(Math.max(0, Number(input.minStockLevel) || 0)),
       maxStockLevel: roundStockQty(Math.max(0, Number(input.maxStockLevel) || 0)),
@@ -251,6 +261,8 @@ export async function updateProduct(
   const purchasePrice = Math.max(0, roundMoney(input.purchasePrice));
   const salePrice = Math.max(0, roundMoneyUp(input.salePrice));
   const wholesalePrice = Math.max(0, roundMoneyUp(input.wholesalePrice));
+  const wholesaleMinQty = sanitizePositiveRuleQty(input.wholesaleMinQty);
+  const wholesaleMultipleQty = sanitizePositiveRuleQty(input.wholesaleMultipleQty);
   const profitMarginPct = calcProfitMarginPct(purchasePrice, salePrice);
   const cleanImage = input.image !== undefined ? clip(input.image, 500) : undefined;
   const nextIsActive = input.isActive !== false;
@@ -265,6 +277,8 @@ export async function updateProduct(
       purchasePrice,
       salePrice,
       wholesalePrice,
+      wholesaleMinQty: wholesaleMinQty !== undefined ? wholesaleMinQty : deleteField(),
+      wholesaleMultipleQty: wholesaleMultipleQty !== undefined ? wholesaleMultipleQty : deleteField(),
       minStockLevel: roundStockQty(Math.max(0, Number(input.minStockLevel) || 0)),
       maxStockLevel: roundStockQty(Math.max(0, Number(input.maxStockLevel) || 0)),
       unit: baseUnit,

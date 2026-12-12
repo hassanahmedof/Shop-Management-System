@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ProductsPage } from '../pages/ProductsPage';
 import { SalesPage } from '../pages/SalesPage';
@@ -274,7 +274,7 @@ describe('Active / Inactive product UI lifecycle across ProductsPage, Searchable
     await waitFor(() => {
       expect(screen.getByRole('listbox')).toBeTruthy();
     });
-    const leoOption = screen.getByRole('option');
+    const leoOption = within(screen.getByRole('listbox')).getByRole('option');
     fireEvent.click(leoOption.querySelector('button')!);
     expect(screen.getAllByText(/LEO Baby Wipes 72s/i).length).toBeGreaterThan(0);
 

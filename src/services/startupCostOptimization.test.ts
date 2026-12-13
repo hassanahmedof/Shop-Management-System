@@ -204,6 +204,7 @@ vi.mock('firebase/firestore', () => ({
   },
 }));
 
+import { db } from '../lib/firebase';
 import {
   ensureShopInitialized,
   resetShopInitializationCache,
@@ -305,6 +306,24 @@ describe('P0-4 startup Firestore read reduction', () => {
     fsMock.resetCounts();
     await ensureShopInitialized(fakeUser, 'proof_1', 'owner@caremart.pk');
     expect(fsMock.getDocCalls).toBe(0);
+
+    // Changing Firebase databaseId or projectId invalidates cached verification immediately
+    const dbMutable = db as unknown as {
+      app?: { options?: { projectId?: string } };
+      _databaseId?: { projectId?: string; database?: string };
+    };
+    const origApp = dbMutable.app;
+    const origDbId = dbMutable._databaseId;
+    try {
+      dbMutable.app = { options: { projectId: 'gen-lang-client-new' } };
+      dbMutable._databaseId = { projectId: 'gen-lang-client-new', database: 'ai-studio-reprovisioned' };
+      fsMock.resetCounts();
+      await ensureShopInitialized(fakeUser, 'proof_1', 'owner@caremart.pk');
+      expect(fsMock.getDocCalls).toBe(5);
+    } finally {
+      dbMutable.app = origApp;
+      dbMutable._databaseId = origDbId;
+    }
 
     vi.useRealTimers();
   });

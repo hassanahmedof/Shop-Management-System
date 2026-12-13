@@ -22,6 +22,7 @@ const state = vi.hoisted(() => ({
       docs: Array<{ id: string; data: () => Record<string, unknown> }>;
       data?: () => Record<string, unknown>;
     }) => void;
+    onError?: (error: unknown) => void;
     unsub: ReturnType<typeof vi.fn>;
   }>,
   fetchAllStockAdjustmentsImpl: vi.fn<
@@ -31,6 +32,7 @@ const state = vi.hoisted(() => ({
     (shopId: string, colName: string) => Promise<Array<{ id: string }>>
   >(async () => []),
   invalidateStockAdjustmentsCacheMock: vi.fn(),
+  resetShopInitializationCacheMock: vi.fn(),
 }));
 
 vi.mock('./AuthContext', () => ({
@@ -86,13 +88,15 @@ vi.mock('firebase/firestore', () => ({
         metadata: { fromCache: boolean };
         docs: Array<{ id: string; data: () => Record<string, unknown> }>;
         data?: () => Record<string, unknown>;
-      }) => void
+      }) => void,
+      onError?: (error: unknown) => void
     ) => {
       const unsub = vi.fn();
       state.snapshotSubs.push({
         path: target.path,
         constraints: target.constraints || [],
         onNext,
+        onError,
         unsub,
       });
       return unsub;
@@ -116,7 +120,8 @@ vi.mock('../services/shopBase', () => ({
 
 vi.mock('../services/shopInitService', () => ({
   recordBackupSnapshot: vi.fn(async () => undefined),
-  resetShopInitializationCache: vi.fn(),
+  resetShopInitializationCache: (uid?: string, shopId?: string) =>
+    state.resetShopInitializationCacheMock(uid, shopId),
 }));
 
 vi.mock('../services/catalogBackfillService', () => ({
@@ -262,6 +267,7 @@ describe('ShopDataContext shop-switch concurrency & supplierCredits completeness
     state.fetchDateRangeImpl.mockReset();
     state.fetchDateRangeImpl.mockResolvedValue([]);
     state.invalidateStockAdjustmentsCacheMock.mockClear();
+    state.resetShopInitializationCacheMock.mockClear();
   });
 
   it('drops late shop_A stockAdjustments & date-range results after switching to shop_B while allowing shop_B loads cleanly', async () => {
@@ -450,5 +456,44 @@ describe('ShopDataContext shop-switch concurrency & supplierCredits completeness
       supplierCredits: latestShopData!.supplierCredits,
     });
     expect(summary.availableSupplierCredits).toBe(550);
+  });
+
+  it('resets shop initialization cache when stockAdjustments listener or export hits permission-denied', async () => {
+    render(
+      <ShopDataProvider>
+        <Harness />
+      </ShopDataProvider>
+    );
+
+    await waitFor(() => {
+      expect(
+        state.snapshotSubs.some((s) => s.path === 'shops/shop_A/stockAdjustments')
+      ).toBe(true);
+    });
+
+    const adjSub = state.snapshotSubs.find(
+      (s) => s.path === 'shops/shop_A/stockAdjustments'
+    )!;
+    const permErr = Object.assign(new Error('Missing or insufficient permissions.'), {
+      code: 'permission-denied',
+    });
+
+    expect(() => adjSub.onError?.(permErr)).toThrow(/Missing or insufficient permissions/i);
+    expect(state.resetShopInitializationCacheMock).toHaveBeenCalledWith('owner_a', 'shop_A');
+
+    // Also verify ensureAllStockAdjustmentsLoaded permission-denied invalidates cache
+    state.resetShopInitializationCacheMock.mockClear();
+    const fullPageA = Array.from({ length: 100 }, (_, i) =>
+      makeAdjustment('shop_A', `adj_live_${i}`)
+    );
+    await act(async () => {
+      emitLiveStockAdjustments('shop_A', fullPageA);
+    });
+    state.fetchAllStockAdjustmentsImpl.mockRejectedValueOnce(permErr);
+
+    await expect(latestShopData!.ensureAllStockAdjustmentsLoaded()).rejects.toThrow(
+      /Missing or insufficient permissions/i
+    );
+    expect(state.resetShopInitializationCacheMock).toHaveBeenCalledWith('owner_a', 'shop_A');
   });
 });

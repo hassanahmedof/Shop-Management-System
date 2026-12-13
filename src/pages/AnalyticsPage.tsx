@@ -320,7 +320,9 @@ export function AnalyticsPage() {
 
   useEffect(() => {
     if (stockAdjustmentsHasMore) {
-      void ensureAllStockAdjustmentsLoaded();
+      void ensureAllStockAdjustmentsLoaded().catch((err) => {
+        console.warn('Full stockAdjustments load skipped:', err);
+      });
     }
   }, [stockAdjustmentsHasMore, ensureAllStockAdjustmentsLoaded]);
 

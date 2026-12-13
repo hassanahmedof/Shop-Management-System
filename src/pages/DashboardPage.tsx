@@ -114,7 +114,9 @@ export function DashboardPage({ onNavigate }: DashboardPageProps) {
 
   useEffect(() => {
     if (stockAdjustmentsHasMore) {
-      void ensureAllStockAdjustmentsLoaded();
+      void ensureAllStockAdjustmentsLoaded().catch((err) => {
+        console.warn('Full stockAdjustments load skipped:', err);
+      });
     }
   }, [stockAdjustmentsHasMore, ensureAllStockAdjustmentsLoaded]);
 

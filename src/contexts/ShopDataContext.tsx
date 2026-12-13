@@ -238,6 +238,19 @@ function timestampToMillis(ts?: Timestamp): number {
   return 0;
 }
 
+function isFirestorePermissionOrAuthError(err: unknown): boolean {
+  if (!err || typeof err !== 'object') return false;
+  const code = 'code' in err ? String((err as { code?: unknown }).code || '').toLowerCase() : '';
+  const msg = err instanceof Error ? err.message.toLowerCase() : String(err).toLowerCase();
+  return (
+    code === 'permission-denied' ||
+    code === 'unauthenticated' ||
+    msg.includes('permission-denied') ||
+    msg.includes('missing or insufficient permissions') ||
+    msg.includes('unauthenticated')
+  );
+}
+
 export function ShopDataProvider({ children }: { children: ReactNode }) {
   const { user, sessionRole, shopId, staffProfile, initializingShop, shopReady } = useAuth();
   const [settings, setSettings] = useState<ShopSettings | null>(null);
@@ -957,6 +970,9 @@ function isStaffCatalogSameForIntelligence(
             setLoading(false);
             return;
           }
+          if (isFirestorePermissionOrAuthError(error)) {
+            resetShopInitializationCache(user?.uid, uid);
+          }
           handleFirestoreError(error, OperationType.LIST, path);
         }
       );
@@ -981,6 +997,9 @@ function isStaffCatalogSameForIntelligence(
         if (isNetworkOrOfflineError(error)) {
           setLoading(false);
           return;
+        }
+        if (isFirestorePermissionOrAuthError(error)) {
+          resetShopInitializationCache(user?.uid, uid);
         }
         handleFirestoreError(error, OperationType.GET, settingsPath);
       }
@@ -1404,13 +1423,16 @@ function isStaffCatalogSameForIntelligence(
       setLifetimeKPIs(kpis);
     } catch (err) {
       if (!isCurrentScope()) return;
+      if (isFirestorePermissionOrAuthError(err)) {
+        resetShopInitializationCache(user?.uid, targetShopId);
+      }
       console.warn('Failed to refresh lifetime KPIs:', err);
     } finally {
       if (isCurrentScope()) {
         setLifetimeKPIsLoading(false);
       }
     }
-  }, [sessionRole, shopId]);
+  }, [sessionRole, shopId, user?.uid]);
 
   const ensureAllStockAdjustmentsLoaded = useCallback(async (): Promise<void> => {
     if (sessionRole !== 'owner' || !shopId || !stockAdjustmentsHasMore) return;
@@ -1454,6 +1476,9 @@ function isStaffCatalogSameForIntelligence(
           console.warn('Full stockAdjustments load skipped while offline/unavailable:', err);
           return;
         }
+        if (isFirestorePermissionOrAuthError(err)) {
+          resetShopInitializationCache(user?.uid, targetShopId);
+        }
         throw err;
       } finally {
         if (allStockAdjustmentsInFlightRef.current === flightEntry) {
@@ -1465,7 +1490,7 @@ function isStaffCatalogSameForIntelligence(
     flightEntry.promise = task;
     allStockAdjustmentsInFlightRef.current = flightEntry;
     await task;
-  }, [sessionRole, shopId, stockAdjustmentsHasMore]);
+  }, [sessionRole, shopId, stockAdjustmentsHasMore, user?.uid]);
 
   const ensureDateRangeLoaded = useCallback(
     async (
@@ -1628,12 +1653,15 @@ function isStaffCatalogSameForIntelligence(
           console.warn('Historical range load skipped while offline/unavailable:', err);
           return;
         }
+        if (isFirestorePermissionOrAuthError(err)) {
+          resetShopInitializationCache(user?.uid, targetShopId);
+        }
         throw err;
       } finally {
         setRangeLoadingCount((c) => Math.max(0, c - 1));
       }
     },
-    [sessionRole, shopId, hotWindowCutoffIso, stockAdjustmentsHasMore, ensureAllStockAdjustmentsLoaded]
+    [sessionRole, shopId, user?.uid, hotWindowCutoffIso, stockAdjustmentsHasMore, ensureAllStockAdjustmentsLoaded]
   );
 
   const loadOlderSales = useCallback(async () => {

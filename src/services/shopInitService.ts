@@ -42,6 +42,19 @@ const DEFAULT_EXPENSE_CATEGORIES: Array<{ id: string; name: string }> = [
 const SHOP_INIT_CACHE_PREFIX = 'cm_shop_init_verified_v1_';
 export const SHOP_INIT_CACHE_TTL_MS = 24 * 60 * 60 * 1000;
 
+function getShopInitScopeId(): string {
+  const dbAny = db as unknown as {
+    app?: { options?: { projectId?: unknown } };
+    _databaseId?: { projectId?: unknown; database?: unknown };
+  } | null;
+  const projectId =
+    String(dbAny?.app?.options?.projectId || dbAny?._databaseId?.projectId || '').trim() ||
+    'default-project';
+  const databaseId =
+    String(dbAny?._databaseId?.database || '').trim() || '(default)';
+  return `${projectId}:${databaseId}`;
+}
+
 function getShopInitCacheKey(uid: string, shopId: string): string {
   return `${SHOP_INIT_CACHE_PREFIX}${uid}_${shopId}`;
 }
@@ -51,7 +64,8 @@ function isShopInitVerifiedCached(uid: string, shopId: string): boolean {
     if (typeof localStorage === 'undefined') return false;
     const raw = localStorage.getItem(getShopInitCacheKey(uid, shopId));
     if (!raw) return false;
-    const parsed = JSON.parse(raw) as { verifiedAt?: number } | null;
+    const parsed = JSON.parse(raw) as { verifiedAt?: number; scope?: string } | null;
+    if (parsed?.scope !== getShopInitScopeId()) return false;
     const verifiedAt = Number(parsed?.verifiedAt || 0);
     if (!Number.isFinite(verifiedAt) || verifiedAt <= 0) return false;
     return Date.now() - verifiedAt < SHOP_INIT_CACHE_TTL_MS;
@@ -65,7 +79,7 @@ function markShopInitVerifiedCached(uid: string, shopId: string): void {
     if (typeof localStorage === 'undefined') return;
     localStorage.setItem(
       getShopInitCacheKey(uid, shopId),
-      JSON.stringify({ verifiedAt: Date.now() })
+      JSON.stringify({ verifiedAt: Date.now(), scope: getShopInitScopeId() })
     );
   } catch {
     // Ignore storage errors

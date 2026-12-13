@@ -378,7 +378,9 @@ export function ReportsPage() {
         reportType === 'monthly_business' ||
         reportType === 'yearly_business')
     ) {
-      void ensureAllStockAdjustmentsLoaded();
+      void ensureAllStockAdjustmentsLoaded().catch((err) => {
+        console.warn('Full stockAdjustments load skipped:', err);
+      });
     }
   }, [reportType, stockAdjustmentsHasMore, ensureAllStockAdjustmentsLoaded]);
 

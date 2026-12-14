@@ -708,6 +708,29 @@ export function getSaleUnitRuleMeta(
   };
 }
 
+export interface SaleLineValidationOptions {
+  allowCustomPrice?: boolean;
+  customUnitPrice?: number;
+}
+
+export function validateWholesaleMoqAndMultiple(
+  unitLabel: string,
+  minQty?: number,
+  multipleQty?: number
+): string | null {
+  if (minQty !== undefined && minQty > 0 && multipleQty !== undefined && multipleQty > 0) {
+    const minScaled = Math.round(minQty * 1000);
+    const multScaled = Math.round(multipleQty * 1000);
+    if (minScaled < multScaled) {
+      return `Wholesale Min Qty for ${unitLabel} (${formatNumber(minQty)}) must be greater than or equal to Wholesale Multiple Qty (${formatNumber(multipleQty)}).`;
+    }
+    if (multScaled > 0 && minScaled % multScaled !== 0) {
+      return `Wholesale Min Qty for ${unitLabel} (${formatNumber(minQty)}) must be an exact multiple of Wholesale Multiple Qty (${formatNumber(multipleQty)}).`;
+    }
+  }
+  return null;
+}
+
 export function validateSaleLineForSaleType(
   item: Pick<
     Product | StaffCatalogItem,
@@ -721,7 +744,8 @@ export function validateSaleLineForSaleType(
   },
   unitName: string | undefined,
   unitQuantity: number,
-  saleType: SaleType = 'retail'
+  saleType: SaleType = 'retail',
+  options?: SaleLineValidationOptions
 ): SaleLineRuleValidationResult {
   const effectiveType = getEffectiveSaleType(saleType);
   const meta = getSaleUnitRuleMeta(item, unitName, effectiveType);
@@ -745,10 +769,23 @@ export function validateSaleLineForSaleType(
   }
 
   if (effectiveType === 'wholesale') {
-    if (!meta.hasValidWholesalePrice) {
+    const allowCustomPrice = Boolean(options?.allowCustomPrice);
+    const customPrice =
+      options?.customUnitPrice !== undefined && Number.isFinite(Number(options.customUnitPrice))
+        ? Math.max(0, roundMoneyUp(Number(options.customUnitPrice)))
+        : undefined;
+    const effectiveWholesalePrice = allowCustomPrice
+      ? (customPrice ?? meta.wholesalePrice)
+      : meta.wholesalePrice;
+
+    if (effectiveWholesalePrice <= 0) {
       return {
         valid: false,
-        error: `Wholesale price is missing or zero for "${productLabel}" (${meta.unitName}). Set a wholesale price before making a wholesale sale.`,
+        error: `Wholesale price is missing or zero for "${productLabel}" (${meta.unitName}). ${
+          allowCustomPrice
+            ? 'Enter a wholesale price greater than zero.'
+            : 'Set a wholesale price before making a wholesale sale.'
+        }`,
         meta,
       };
     }
@@ -784,9 +821,10 @@ export function assertSaleLineValidForSaleType(
   item: Parameters<typeof validateSaleLineForSaleType>[0],
   unitName: string | undefined,
   unitQuantity: number,
-  saleType: SaleType = 'retail'
+  saleType: SaleType = 'retail',
+  options?: SaleLineValidationOptions
 ): SaleUnitRuleMeta {
-  const result = validateSaleLineForSaleType(item, unitName, unitQuantity, saleType);
+  const result = validateSaleLineForSaleType(item, unitName, unitQuantity, saleType, options);
   if (!result.valid) {
     throw new Error(result.error);
   }

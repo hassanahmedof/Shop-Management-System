@@ -213,10 +213,6 @@ export function getSheetsQueueTasks(shopId?: string): BackgroundSheetsTask[] {
   return readTasks().filter((t) => (!shopId ? true : t.shopId === shopId));
 }
 
-export function getPendingSheetsTasks(shopId: string): BackgroundSheetsTask[] {
-  return readTasks().filter((t) => t.shopId === shopId && t.status === 'pending');
-}
-
 export function getDueSheetsTasks(shopId: string, now = Date.now()): BackgroundSheetsTask[] {
   return readTasks().filter(
     (t) => t.shopId === shopId && t.status === 'pending' && t.nextAttemptAt <= now
@@ -230,19 +226,6 @@ export function getNextSheetsRetryAt(shopId: string): number | null {
       (min, t) => (min === null || t.nextAttemptAt < min ? t.nextAttemptAt : min),
       null
     );
-}
-
-export function getSheetsQueueStats(shopId?: string): {
-  pending: number;
-  completed: number;
-  failed: number;
-} {
-  const list = getSheetsQueueTasks(shopId);
-  return {
-    pending: list.filter((t) => t.status === 'pending').length,
-    completed: list.filter((t) => t.status === 'completed').length,
-    failed: list.filter((t) => t.status === 'failed').length,
-  };
 }
 
 export interface PendingSheetsDeltaMetadata {

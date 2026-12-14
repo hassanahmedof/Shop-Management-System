@@ -1001,11 +1001,6 @@ export function enqueueCooccurrenceMutationReconcile(shopId: string, saleId: str
   }, 0);
 }
 
-export function isCooccurrenceRebuildDirty(shopId: string): boolean {
-  if (!shopId) return false;
-  return getOrCreateRuntimeState(shopId).dirtyRebuild;
-}
-
 export function isSaleHandledIncrementally(shopId: string, saleId: string): boolean {
   if (!shopId || !saleId) return false;
   const state = getOrCreateRuntimeState(shopId);

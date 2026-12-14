@@ -51,6 +51,7 @@ import {
   roundStockQty,
   sanitizePositiveRuleQty,
   STANDARD_UNITS,
+  validateWholesaleMoqAndMultiple,
 } from '../utils/packaging';
 import {
   createTemplateSearchIndex,
@@ -841,6 +842,11 @@ export function ProductFormModal({
       }
       const pkgMinQty = sanitizePositiveRuleQty(pkg.wholesaleMinQty);
       const pkgMultQty = sanitizePositiveRuleQty(pkg.wholesaleMultipleQty);
+      const pkgMoqErr = validateWholesaleMoqAndMultiple(unitName, pkgMinQty, pkgMultQty);
+      if (pkgMoqErr) {
+        setError(pkgMoqErr);
+        return;
+      }
       packagingUnits.push({
         unitName,
         conversionQty: resolved.conversionQty,
@@ -874,6 +880,15 @@ export function ProductFormModal({
     }
     const baseWholesaleMinQty = sanitizePositiveRuleQty(form.wholesaleMinQty);
     const baseWholesaleMultipleQty = sanitizePositiveRuleQty(form.wholesaleMultipleQty);
+    const baseMoqErr = validateWholesaleMoqAndMultiple(
+      baseUnit,
+      baseWholesaleMinQty,
+      baseWholesaleMultipleQty
+    );
+    if (baseMoqErr) {
+      setError(baseMoqErr);
+      return;
+    }
 
     const fallbackOtherCat = categories.find(
       (c) => c.id === 'cat_other' || normalizeCategoryKey(c.name) === 'other products'
@@ -2116,7 +2131,7 @@ export function ProductFormModal({
                                 </label>
                                 <input
                                   type="number"
-                                  min="0.001"
+                                  min={isFractionalUnit(pkg.unitName) ? '0.001' : '1'}
                                   step={isFractionalUnit(pkg.unitName) ? '0.001' : '1'}
                                   placeholder="No minimum"
                                   value={pkg.wholesaleMinQty}
@@ -2134,7 +2149,7 @@ export function ProductFormModal({
                                 </label>
                                 <input
                                   type="number"
-                                  min="0.001"
+                                  min={isFractionalUnit(pkg.unitName) ? '0.001' : '1'}
                                   step={isFractionalUnit(pkg.unitName) ? '0.001' : '1'}
                                   placeholder="Any quantity"
                                   value={pkg.wholesaleMultipleQty}
@@ -2369,7 +2384,7 @@ export function ProductFormModal({
                     </label>
                     <input
                       type="number"
-                      min="0.001"
+                      min={isFractionalUnit(form.baseUnit) ? '0.001' : '1'}
                       step={isFractionalUnit(form.baseUnit) ? '0.001' : '1'}
                       placeholder="No minimum"
                       value={form.wholesaleMinQty}
@@ -2384,7 +2399,7 @@ export function ProductFormModal({
                     </label>
                     <input
                       type="number"
-                      min="0.001"
+                      min={isFractionalUnit(form.baseUnit) ? '0.001' : '1'}
                       step={isFractionalUnit(form.baseUnit) ? '0.001' : '1'}
                       placeholder="Any quantity"
                       value={form.wholesaleMultipleQty}

@@ -17,6 +17,16 @@ import type {
 const state = vi.hoisted(() => ({
   docs: new Map<string, Record<string, unknown>>(),
   autoIdSeq: 1,
+  getDocsLog: [] as Array<{
+    path: string;
+    wheres: Array<{ field: string; op: string; value: unknown }>;
+    orderBys: Array<{ field: string; dir: 'asc' | 'desc' }>;
+    limitCount?: number;
+    hasStartAfter: boolean;
+    returned: number;
+  }>,
+  getDocPaths: [] as string[],
+  beforeTxPhaseRead: null as null | ((docs: Map<string, Record<string, unknown>>) => void),
 }));
 
 vi.mock('../lib/firebase', () => ({
@@ -100,11 +110,23 @@ vi.mock('firebase/firestore', () => {
     field,
     dir,
   });
+  const startAfter = (cursorDoc: { id: string; ref?: { path: string } }) => ({
+    __type: 'startAfter',
+    cursorId: cursorDoc.id,
+  });
   const limit = (count: number) => ({ __type: 'limit', count });
   const documentId = () => '__name__';
   const query = (
     colRef: { __type: string; path: string },
-    ...constraints: Array<{ __type: string; field?: string; op?: string; value?: unknown; count?: number }>
+    ...constraints: Array<{
+      __type: string;
+      field?: string;
+      op?: string;
+      value?: unknown;
+      count?: number;
+      dir?: 'asc' | 'desc';
+      cursorId?: string;
+    }>
   ) => ({
     __type: 'query',
     path: colRef.path,
@@ -136,33 +158,92 @@ vi.mock('firebase/firestore', () => {
     return next;
   };
 
-  const getDoc = async (ref: { path: string }) => makeSnap(ref.path, state.docs.get(ref.path));
+  const getDoc = async (ref: { path: string }) => {
+    state.getDocPaths.push(ref.path);
+    return makeSnap(ref.path, state.docs.get(ref.path));
+  };
 
   const getDocs = async (q: {
     path: string;
-    constraints?: Array<{ __type: string; field?: string; op?: string; value?: unknown; count?: number }>;
+    constraints?: Array<{
+      __type: string;
+      field?: string;
+      op?: string;
+      value?: unknown;
+      count?: number;
+      dir?: 'asc' | 'desc';
+      cursorId?: string;
+    }>;
   }) => {
     const prefix = `${q.path}/`;
-    const matches: Array<ReturnType<typeof makeSnap>> = [];
+    const wheres: Array<{ field: string; op: string; value: unknown }> = [];
+    const orderBys: Array<{ field: string; dir: 'asc' | 'desc' }> = [];
+    for (const c of q.constraints || []) {
+      if (c.__type === 'where' && c.field && c.op) {
+        wheres.push({ field: c.field, op: c.op, value: c.value });
+      }
+      if (c.__type === 'orderBy' && c.field) {
+        orderBys.push({ field: c.field, dir: c.dir || 'asc' });
+      }
+    }
+
+    let matches: Array<{ snap: ReturnType<typeof makeSnap>; raw: Record<string, unknown> }> = [];
     for (const [docPath, raw] of state.docs.entries()) {
       if (!docPath.startsWith(prefix)) continue;
       const remainder = docPath.slice(prefix.length);
       if (remainder.includes('/')) continue;
       let ok = true;
-      for (const c of q.constraints || []) {
-        if (c.__type === 'where' && c.field) {
-          const val = c.field === '__name__' ? remainder : raw[c.field];
-          if (c.op === '==' && val !== c.value) ok = false;
-          if (c.op === 'in' && Array.isArray(c.value) && !c.value.includes(val)) ok = false;
-          if (!ok) break;
+      for (const w of wheres) {
+        const val = w.field === '__name__' ? remainder : raw[w.field];
+        if (w.op === '==' && val !== w.value) ok = false;
+        if (w.op === 'in' && Array.isArray(w.value) && !w.value.includes(val)) ok = false;
+        if (w.op === '>' && !(typeof val === 'number' && typeof w.value === 'number' && val > w.value)) {
+          ok = false;
         }
+        if (w.op === '>=' && !(String(val ?? '') >= String(w.value ?? ''))) ok = false;
+        if (w.op === '<=' && !(String(val ?? '') <= String(w.value ?? ''))) ok = false;
+        if (!ok) break;
       }
       if (ok) {
-        matches.push(makeSnap(docPath, raw));
+        matches.push({ snap: makeSnap(docPath, raw), raw });
       }
     }
+
+    if (orderBys.length > 0) {
+      matches.sort((a, b) => {
+        for (const ob of orderBys) {
+          const av = ob.field === '__name__' ? a.snap.id : a.raw[ob.field];
+          const bv = ob.field === '__name__' ? b.snap.id : b.raw[ob.field];
+          let cmp = 0;
+          if (typeof av === 'number' && typeof bv === 'number') {
+            cmp = av - bv;
+          } else {
+            cmp = String(av ?? '').localeCompare(String(bv ?? ''));
+          }
+          if (cmp !== 0) return ob.dir === 'desc' ? -cmp : cmp;
+        }
+        return 0;
+      });
+    }
+
+    const startAfterC = (q.constraints || []).find((c) => c.__type === 'startAfter');
+    if (startAfterC?.cursorId) {
+      const idx = matches.findIndex((m) => m.snap.id === startAfterC.cursorId);
+      matches = idx >= 0 ? matches.slice(idx + 1) : [];
+    }
+
     const limitC = (q.constraints || []).find((c) => c.__type === 'limit');
-    const sliced = limitC?.count !== undefined ? matches.slice(0, limitC.count) : matches;
+    const sliced = (limitC?.count !== undefined ? matches.slice(0, limitC.count) : matches).map(
+      (m) => m.snap
+    );
+    state.getDocsLog.push({
+      path: q.path,
+      wheres,
+      orderBys,
+      limitCount: limitC?.count,
+      hasStartAfter: Boolean(startAfterC),
+      returned: sliced.length,
+    });
     return {
       empty: sliced.length === 0,
       size: sliced.length,
@@ -171,6 +252,11 @@ vi.mock('firebase/firestore', () => {
   };
 
   const runTransaction = async (_db: unknown, updateFn: (tx: unknown) => Promise<unknown>) => {
+    if (state.beforeTxPhaseRead) {
+      const hook = state.beforeTxPhaseRead;
+      state.beforeTxPhaseRead = null;
+      hook(state.docs);
+    }
     const ops: Array<() => void> = [];
     const tx = {
       get: async (ref: { path: string }) => makeSnap(ref.path, state.docs.get(ref.path)),
@@ -232,6 +318,7 @@ vi.mock('firebase/firestore', () => {
     setDoc: async (ref: { path: string }, data: Record<string, unknown>) => {
       state.docs.set(ref.path, applyPayload(undefined, data));
     },
+    startAfter,
     updateDoc: async (ref: { path: string }, patch: Record<string, unknown>) => {
       const cur = state.docs.get(ref.path);
       if (!cur) throw new Error(`Missing doc for updateDoc: ${ref.path}`);
@@ -246,13 +333,21 @@ import {
   createCustomer,
   deleteCustomer,
   recordCustomerPayment,
+  updateCustomer,
 } from './customerService';
 import { mapCustomerPaymentsRows, mapCustomersRows } from './googleSheetsMapper';
 import { cancelSale, createSale, editSale } from './salesService';
 import { createStaffSale, reconcileStaffSaleToOwnerLedger } from './staffService';
 import { computeDashboardSummary } from '../utils/analytics';
-import { getKarachiDateIso } from '../utils/formatters';
-import { validateSaleLineForSaleType } from '../utils/packaging';
+import {
+  getKarachiDateIso,
+  validateOptionalCustomerWhatsapp,
+  validateRequiredCustomerPhone,
+} from '../utils/formatters';
+import {
+  validateSaleLineForSaleType,
+  validateWholesaleMoqAndMultiple,
+} from '../utils/packaging';
 import { buildReportData } from '../utils/reports';
 
 const SHOP_ID = 'shop_ws_1';
@@ -379,6 +474,9 @@ describe('Wholesale + Retail Sales, Packaging Rules & Customer Receivables', () 
   beforeEach(() => {
     state.docs.clear();
     state.autoIdSeq = 1;
+    state.getDocsLog = [];
+    state.getDocPaths = [];
+    state.beforeTxPhaseRead = null;
   });
 
   it('enforces wholesale price (no fallback to retail), min qty, and multiple qty per unit level', () => {
@@ -808,5 +906,609 @@ describe('Wholesale + Retail Sales, Packaging Rules & Customer Receivables', () 
     expect(customerSheetRows[0]).toHaveLength(SHEET_TAB_MAP['Customers'].headers.length);
     const paymentSheetRows = mapCustomerPaymentsRows(customerPayments);
     expect(paymentSheetRows[0]).toHaveLength(SHEET_TAB_MAP['Customer Payments'].headers.length);
+  });
+
+  it('settles >50 and >100 open invoices FIFO without 50-invoice cap, filters paid/cancelled via indexed query, and stays idempotent on chunk retries', async () => {
+    const custId = await createCustomer(SHOP_ID, {
+      name: 'High Volume Distributor',
+      phone: '03009876543',
+      address: 'Wholesale Market',
+    });
+
+    // Seed 105 open invoices (1000 each = 105,000), plus 10 paid and 5 cancelled bills
+    for (let i = 1; i <= 105; i += 1) {
+      const day = String(((i - 1) % 28) + 1).padStart(2, '0');
+      const month = i <= 28 ? '09' : i <= 56 ? '10' : i <= 84 ? '11' : '12';
+      state.docs.set(`shops/${SHOP_ID}/sales/open_${String(i).padStart(3, '0')}`, {
+        ownerUid: SHOP_ID,
+        saleNumber: `SL-${String(i).padStart(4, '0')}`,
+        saleDate: `2026-${month}-${day}`,
+        saleType: 'wholesale',
+        customerId: custId,
+        customerName: 'High Volume Distributor',
+        paymentMethod: 'Cash',
+        totalAmount: 1000,
+        amountPaid: 0,
+        balanceDue: 1000,
+        paymentStatus: 'unpaid',
+        status: 'completed',
+      });
+    }
+    for (let i = 1; i <= 10; i += 1) {
+      state.docs.set(`shops/${SHOP_ID}/sales/paid_${i}`, {
+        ownerUid: SHOP_ID,
+        saleNumber: `SL-P${i}`,
+        saleDate: '2026-08-01',
+        customerId: custId,
+        totalAmount: 500,
+        amountPaid: 500,
+        balanceDue: 0,
+        paymentStatus: 'paid',
+        status: 'completed',
+      });
+    }
+    for (let i = 1; i <= 5; i += 1) {
+      state.docs.set(`shops/${SHOP_ID}/sales/canc_${i}`, {
+        ownerUid: SHOP_ID,
+        saleNumber: `SL-C${i}`,
+        saleDate: '2026-08-02',
+        customerId: custId,
+        totalAmount: 500,
+        amountPaid: 0,
+        balanceDue: 0,
+        paymentStatus: 'paid',
+        status: 'cancelled',
+      });
+    }
+    state.docs.set(`shops/${SHOP_ID}/customers/${custId}`, {
+      ...(state.docs.get(`shops/${SHOP_ID}/customers/${custId}`) as Record<string, unknown>),
+      totalBilled: 110000,
+      totalPaid: 5000,
+      outstandingBalance: 105000,
+    });
+
+    state.getDocsLog = [];
+    // Pay 105,000 across all 105 open invoices -> splits into <=100-allocation atomic chunks
+    const primaryPayId = await recordCustomerPayment(SHOP_ID, {
+      customerId: custId,
+      paymentDate: '2026-12-10',
+      amount: 105000,
+      paymentMethod: 'Online',
+      clientRequestId: 'bulk_pay_105',
+    });
+
+    // Verify indexed query used balanceDue > 0 (paid & cancelled docs excluded from server results)
+    const openSalesQuery = state.getDocsLog.find((l) => l.path === `shops/${SHOP_ID}/sales`);
+    expect(openSalesQuery?.wheres).toContainEqual({ field: 'balanceDue', op: '>', value: 0 });
+    expect(openSalesQuery?.returned).toBe(105);
+
+    // Every open invoice should be settled to paid
+    for (let i = 1; i <= 105; i += 1) {
+      const s = state.docs.get(`shops/${SHOP_ID}/sales/open_${String(i).padStart(3, '0')}`) as unknown as Sale;
+      expect(s.balanceDue).toBe(0);
+      expect(s.paymentStatus).toBe('paid');
+    }
+
+    const custFinal = state.docs.get(`shops/${SHOP_ID}/customers/${custId}`) as unknown as Customer;
+    expect(custFinal.outstandingBalance).toBe(0);
+    expect(custFinal.totalPaid).toBe(110000);
+
+    // Two CustomerPayment documents created: 100 allocations + 5 allocations (matching rule limit <= 100)
+    const paymentDocs = Array.from(state.docs.entries())
+      .filter(([k]) => k.startsWith(`shops/${SHOP_ID}/customerPayments/`))
+      .map(([, v]) => v as unknown as CustomerPayment);
+    expect(paymentDocs).toHaveLength(2);
+    expect(paymentDocs.map((p) => p.allocations?.length).sort((a, b) => (b || 0) - (a || 0))).toEqual([100, 5]);
+
+    // Deterministic clientRequestId replay does not double-apply when primary payment exists
+    state.docs.set(`shops/${SHOP_ID}/customers/${custId}`, {
+      ...(state.docs.get(`shops/${SHOP_ID}/customers/${custId}`) as Record<string, unknown>),
+      outstandingBalance: 500,
+    });
+    const replayId = await recordCustomerPayment(SHOP_ID, {
+      customerId: custId,
+      paymentDate: '2026-12-10',
+      amount: 100000,
+      paymentMethod: 'Online',
+      clientRequestId: 'bulk_pay_105',
+    });
+    expect(replayId).toBe(primaryPayId);
+  });
+
+  it('blocks concurrent TOCTOU race between CustomerPayment and editSale / cancelSale inside transaction', async () => {
+    seedProductWithPackaging();
+    const custId = await createCustomer(SHOP_ID, {
+      name: 'Concurrent Pharmacy',
+      phone: '03001234567',
+      address: 'Mall Road',
+    });
+
+    const saleId = await createSale(SHOP_ID, {
+      saleDate: '2026-12-01',
+      saleType: 'wholesale',
+      paymentMethod: 'Cash',
+      customerId: custId,
+      paymentMode: 'unpaid',
+      notes: 'Unpaid bill',
+      items: [{ productId: 'prod_ws_1', unitName: 'Pack', conversionFactor: 1, quantity: 3, salePricePerUnit: 1000 }],
+    });
+
+    const staleSaleSnapshot = {
+      id: saleId,
+      ...(state.docs.get(`shops/${SHOP_ID}/sales/${saleId}`) as Record<string, unknown>),
+    } as unknown as Sale;
+
+    // Simulate a payment committed right after hasCollectedPaymentsForSale passes & before editSale tx reads liveSale
+    state.beforeTxPhaseRead = (docs) => {
+      const cur = docs.get(`shops/${SHOP_ID}/sales/${saleId}`)!;
+      docs.set(`shops/${SHOP_ID}/sales/${saleId}`, {
+        ...cur,
+        amountPaid: 1000,
+        balanceDue: 2000,
+        paymentStatus: 'partial',
+      });
+    };
+
+    await expect(
+      editSale(SHOP_ID, staleSaleSnapshot, [], {
+        saleDate: '2026-12-01',
+        saleType: 'wholesale',
+        paymentMethod: 'Cash',
+        customerId: custId,
+        paymentMode: 'unpaid',
+        notes: 'Stale edit',
+        items: [{ productId: 'prod_ws_1', unitName: 'Pack', conversionFactor: 1, quantity: 6, salePricePerUnit: 1000 }],
+      })
+    ).rejects.toThrow(/changed concurrently/i);
+
+    // Same concurrency guard for cancelSale
+    state.beforeTxPhaseRead = (docs) => {
+      const cur = docs.get(`shops/${SHOP_ID}/sales/${saleId}`)!;
+      docs.set(`shops/${SHOP_ID}/sales/${saleId}`, {
+        ...cur,
+        amountPaid: 1500,
+        balanceDue: 1500,
+        paymentStatus: 'partial',
+      });
+    };
+
+    await expect(cancelSale(SHOP_ID, staleSaleSnapshot)).rejects.toThrow(/changed concurrently/i);
+    const liveSaleAfterAbort = state.docs.get(`shops/${SHOP_ID}/sales/${saleId}`) as unknown as Sale;
+    expect(liveSaleAfterAbort.status).toBe('completed');
+  });
+
+  it('requires valid customer phone for partial/unpaid sales (create & edit) while keeping paid walk-in sales phone-optional', async () => {
+    seedProductWithPackaging();
+    const custWithoutPhoneId = await createCustomer(SHOP_ID, {
+      name: 'No Phone Customer',
+      phone: '',
+      address: 'Lahore',
+    });
+    const custWithPhoneId = await createCustomer(SHOP_ID, {
+      name: 'Valid Phone Customer',
+      phone: '03217778899',
+      address: 'Karachi',
+    });
+
+    // Helper checks
+    expect(validateRequiredCustomerPhone('', '')).toMatch(/required/i);
+    expect(validateRequiredCustomerPhone('123', '')).toMatch(/valid/i);
+    expect(validateRequiredCustomerPhone('', '03001234567')).toBeNull();
+    expect(validateOptionalCustomerWhatsapp('')).toBeNull();
+    expect(validateOptionalCustomerWhatsapp('abc')).toMatch(/valid/i);
+
+    // 1) Paid walk-in sale succeeds with no customer & no phone
+    const paidWalkinId = await createSale(SHOP_ID, {
+      saleDate: '2026-12-06',
+      saleType: 'retail',
+      paymentMethod: 'Cash',
+      paymentMode: 'paid',
+      notes: 'Walk-in cash',
+      items: [{ productId: 'prod_ws_1', unitName: 'Pack', conversionFactor: 1, quantity: 1, salePricePerUnit: 1200 }],
+    });
+    expect(paidWalkinId).toBeTruthy();
+
+    // 2) Unpaid sale fails if neither sale WhatsApp nor customer.phone is valid
+    await expect(
+      createSale(SHOP_ID, {
+        saleDate: '2026-12-06',
+        saleType: 'wholesale',
+        paymentMethod: 'Cash',
+        customerId: custWithoutPhoneId,
+        paymentMode: 'unpaid',
+        notes: 'Missing phone',
+        items: [{ productId: 'prod_ws_1', unitName: 'Pack', conversionFactor: 1, quantity: 3, salePricePerUnit: 1000 }],
+      })
+    ).rejects.toThrow(/phone|WhatsApp/i);
+
+    // 3) Partial sale succeeds when customer.phone is valid even if sale.customerWhatsapp is omitted
+    const creditSaleId = await createSale(SHOP_ID, {
+      saleDate: '2026-12-06',
+      saleType: 'wholesale',
+      paymentMethod: 'Cash',
+      customerId: custWithPhoneId,
+      paymentMode: 'partial',
+      amountPaid: 500,
+      notes: 'Has profile phone',
+      items: [{ productId: 'prod_ws_1', unitName: 'Pack', conversionFactor: 1, quantity: 3, salePricePerUnit: 1000 }],
+    });
+
+    // 4) Edit sale to unpaid customer without phone rejects unless customerWhatsapp is provided
+    const creditSale = {
+      id: creditSaleId,
+      ...(state.docs.get(`shops/${SHOP_ID}/sales/${creditSaleId}`) as Record<string, unknown>),
+    } as unknown as Sale;
+    await expect(
+      editSale(SHOP_ID, creditSale, [], {
+        saleDate: '2026-12-06',
+        saleType: 'wholesale',
+        paymentMethod: 'Cash',
+        customerId: custWithoutPhoneId,
+        paymentMode: 'unpaid',
+        notes: 'Reassign without phone',
+        items: [{ productId: 'prod_ws_1', unitName: 'Pack', conversionFactor: 1, quantity: 3, salePricePerUnit: 1000 }],
+      })
+    ).rejects.toThrow(/phone|WhatsApp/i);
+
+    // Providing customerWhatsapp directly on edit succeeds
+    await editSale(SHOP_ID, creditSale, [], {
+      saleDate: '2026-12-06',
+      saleType: 'wholesale',
+      paymentMethod: 'Cash',
+      customerId: custWithoutPhoneId,
+      paymentMode: 'unpaid',
+      customerWhatsapp: '+92 300 5556677',
+      notes: 'Reassign with sale WhatsApp',
+      items: [{ productId: 'prod_ws_1', unitName: 'Pack', conversionFactor: 1, quantity: 3, salePricePerUnit: 1000 }],
+    });
+    expect(
+      (state.docs.get(`shops/${SHOP_ID}/sales/${creditSaleId}`) as unknown as Sale).customerWhatsapp
+    ).toBe('+92 300 5556677');
+  });
+
+  it('prevents duplicate customer creation/rename using bounded indexed query without full collection scan', async () => {
+    for (let i = 1; i <= 25; i += 1) {
+      state.docs.set(`shops/${SHOP_ID}/customers/c_${i}`, {
+        ownerUid: SHOP_ID,
+        name: `Existing Shop ${i}`,
+        phone: '03001111111',
+        address: '',
+        totalBilled: 0,
+        totalPaid: 0,
+        outstandingBalance: 0,
+      });
+    }
+
+    state.getDocsLog = [];
+    const targetId = await createCustomer(SHOP_ID, {
+      name: 'Medplus Store',
+      phone: '03001234567',
+      address: 'Lahore',
+    });
+
+    // Verify bounded query (name in candidates + limit(5)), NOT unbounded full scan returning 25 docs
+    const custQueries = state.getDocsLog.filter((q) => q.path === `shops/${SHOP_ID}/customers`);
+    expect(custQueries).toHaveLength(1);
+    expect(custQueries[0].limitCount).toBe(5);
+    expect(custQueries[0].wheres.some((w) => w.field === 'name' && w.op === 'in')).toBe(true);
+
+    // Lowercase / uppercase variants blocked cleanly via bounded server query (exact, lower, Title, UPPER)
+    await expect(
+      createCustomer(SHOP_ID, {
+        name: 'medplus store',
+        phone: '03009998888',
+        address: 'Karachi',
+      })
+    ).rejects.toThrow(/already exists/i);
+
+    const otherId = await createCustomer(SHOP_ID, {
+      name: 'CareFirst Pharmacy',
+      phone: '03002223333',
+      address: 'Islamabad',
+    });
+    await expect(
+      updateCustomer(SHOP_ID, otherId, {
+        name: 'MEDPLUS STORE',
+        phone: '03002223333',
+        address: 'Islamabad',
+      })
+    ).rejects.toThrow(/already exists/i);
+
+    // Passed existingCustomers option detects arbitrary mixed-case duplicates (e.g. MedPlus Store) in O(n) memory without extra queries
+    state.getDocsLog = [];
+    await expect(
+      createCustomer(
+        SHOP_ID,
+        { name: 'medplus store', phone: '03001112222', address: '' },
+        { existingCustomers: [{ id: targetId, name: 'MedPlus Store' }] }
+      )
+    ).rejects.toThrow(/already exists/i);
+    expect(state.getDocsLog).toHaveLength(0);
+  });
+
+  it('short-circuits hasCollectedPaymentsForSale on unpaid bills and uses targeted + paginated lookups without full payment dump', async () => {
+    seedProductWithPackaging();
+    const custId = await createCustomer(SHOP_ID, {
+      name: 'Fast Check Store',
+      phone: '03004445566',
+      address: 'Multan',
+    });
+
+    const unpaidId = await createSale(SHOP_ID, {
+      saleDate: '2026-12-07',
+      saleType: 'wholesale',
+      paymentMethod: 'Cash',
+      customerId: custId,
+      paymentMode: 'unpaid',
+      notes: 'Zero paid',
+      items: [{ productId: 'prod_ws_1', unitName: 'Pack', conversionFactor: 1, quantity: 3, salePricePerUnit: 1000 }],
+    });
+    const unpaidSale = {
+      id: unpaidId,
+      ...(state.docs.get(`shops/${SHOP_ID}/sales/${unpaidId}`) as Record<string, unknown>),
+    } as unknown as Sale;
+
+    // Short-circuit: amountPaid === 0 -> 0 customerPayments queries!
+    state.getDocsLog = [];
+    state.getDocPaths = [];
+    await editSale(SHOP_ID, unpaidSale, [], {
+      saleDate: '2026-12-07',
+      saleType: 'wholesale',
+      paymentMethod: 'Online',
+      customerId: custId,
+      paymentMode: 'unpaid',
+      notes: 'Edited safely',
+      items: [{ productId: 'prod_ws_1', unitName: 'Pack', conversionFactor: 1, quantity: 3, salePricePerUnit: 1000 }],
+    });
+    expect(
+      state.getDocsLog.filter((q) => q.path === `shops/${SHOP_ID}/customerPayments`)
+    ).toHaveLength(0);
+
+    // Seed 120 older FIFO customerPayments, with a matching allocation on the oldest page (page 2)
+    const partialId = await createSale(SHOP_ID, {
+      saleDate: '2026-12-08',
+      saleType: 'wholesale',
+      paymentMethod: 'Cash',
+      customerId: custId,
+      paymentMode: 'partial',
+      amountPaid: 500,
+      notes: 'Settled FIFO',
+      items: [{ productId: 'prod_ws_1', unitName: 'Pack', conversionFactor: 1, quantity: 3, salePricePerUnit: 1000 }],
+    });
+    for (let i = 1; i <= 115; i += 1) {
+      const m = i <= 30 ? '09' : i <= 60 ? '10' : i <= 90 ? '11' : '12';
+      const d = String(((i - 1) % 28) + 1).padStart(2, '0');
+      state.docs.set(`shops/${SHOP_ID}/customerPayments/cp_hist_${String(i).padStart(3, '0')}`, {
+        ownerUid: SHOP_ID,
+        paymentNumber: `CP-${i}`,
+        paymentDate: `2026-${m}-${d}`,
+        customerId: custId,
+        customerName: 'Fast Check Store',
+        amount: 100,
+        paymentMethod: 'Cash',
+        allocations:
+          i === 5
+            ? [{ saleId: partialId, saleNumber: 'SL-X', amountApplied: 100 }]
+            : [{ saleId: 'other_sale', saleNumber: 'SL-O', amountApplied: 100 }],
+      });
+    }
+    const partialSale = {
+      id: partialId,
+      ...(state.docs.get(`shops/${SHOP_ID}/sales/${partialId}`) as Record<string, unknown>),
+    } as unknown as Sale;
+
+    state.getDocsLog = [];
+    await expect(cancelSale(SHOP_ID, partialSale)).rejects.toThrow(/already been collected/i);
+
+    const cpQueries = state.getDocsLog.filter(
+      (q) => q.path === `shops/${SHOP_ID}/customerPayments`
+    );
+    // 1 targeted limit(1) query + 2 descending paginated queries (limit 100, then startAfter limit 100)
+    expect(cpQueries[0].limitCount).toBe(1);
+    expect(cpQueries[0].wheres).toContainEqual({ field: 'saleId', op: '==', value: partialId });
+    expect(cpQueries[1].limitCount).toBe(100);
+    expect(cpQueries[1].orderBys).toContainEqual({ field: 'paymentDate', dir: 'desc' });
+    expect(cpQueries[2].hasStartAfter).toBe(true);
+    expect(cpQueries[2].limitCount).toBe(100);
+  });
+
+  it('allows owner POS wholesale custom price > 0 when catalog wholesalePrice is 0 while keeping staff catalog prices locked', async () => {
+    const customProd = seedProductWithPackaging({
+      id: 'prod_custom_ws',
+      name: 'Loose Milk Powder',
+      salePrice: 1200,
+      wholesalePrice: 0,
+      wholesaleMinQty: 2,
+      wholesaleMultipleQty: 1,
+      packagingUnits: [],
+    });
+
+    // Default (staff / website): strictly rejected when catalog wholesalePrice is 0
+    expect(validateSaleLineForSaleType(customProd, 'Pack', 2, 'wholesale').valid).toBe(false);
+    await expect(
+      createStaffSale(SHOP_ID, STAFF_MEMBER, {
+        saleDate: '2026-12-09',
+        saleType: 'wholesale',
+        paymentMethod: 'Cash',
+        notes: 'Staff cannot bypass missing wholesale price',
+        items: [{ productId: 'prod_custom_ws', unitName: 'Pack', conversionFactor: 1, quantity: 2 }],
+      })
+    ).rejects.toThrow(/Wholesale price is missing or zero/i);
+
+    // Owner custom pricing: allowed when customUnitPrice > 0, still rejects 0 and MOQ violations
+    expect(
+      validateSaleLineForSaleType(customProd, 'Pack', 2, 'wholesale', {
+        allowCustomPrice: true,
+        customUnitPrice: 0,
+      }).valid
+    ).toBe(false);
+    expect(
+      validateSaleLineForSaleType(customProd, 'Pack', 1, 'wholesale', {
+        allowCustomPrice: true,
+        customUnitPrice: 950,
+      }).valid
+    ).toBe(false);
+    expect(
+      validateSaleLineForSaleType(customProd, 'Pack', 2, 'wholesale', {
+        allowCustomPrice: true,
+        customUnitPrice: 950,
+      }).valid
+    ).toBe(true);
+
+    // End-to-end owner createSale & editSale succeed with custom wholesale price
+    const saleId = await createSale(SHOP_ID, {
+      saleDate: '2026-12-09',
+      saleType: 'wholesale',
+      paymentMethod: 'Cash',
+      notes: 'Owner custom wholesale',
+      items: [
+        {
+          productId: 'prod_custom_ws',
+          unitName: 'Pack',
+          conversionFactor: 1,
+          quantity: 2,
+          salePricePerUnit: 950,
+        },
+      ],
+    });
+    const saved = {
+      id: saleId,
+      ...(state.docs.get(`shops/${SHOP_ID}/sales/${saleId}`) as Record<string, unknown>),
+    } as unknown as Sale;
+    expect(saved.totalAmount).toBe(1900);
+
+    await editSale(SHOP_ID, saved, [], {
+      saleDate: '2026-12-09',
+      saleType: 'wholesale',
+      paymentMethod: 'Cash',
+      notes: 'Edited custom price',
+      items: [
+        {
+          productId: 'prod_custom_ws',
+          unitName: 'Pack',
+          conversionFactor: 1,
+          quantity: 4,
+          salePricePerUnit: 925,
+        },
+      ],
+    });
+    expect(
+      (state.docs.get(`shops/${SHOP_ID}/sales/${saleId}`) as unknown as Sale).totalAmount
+    ).toBe(3700);
+  });
+
+  it('validates wholesale MOQ >= Multiple and exact divisibility including decimal rules and counts Open Bills accurately in customer_receivables report', () => {
+    expect(validateWholesaleMoqAndMultiple('Pack', 6, 3)).toBeNull();
+    expect(validateWholesaleMoqAndMultiple('Kg', 1.5, 0.5)).toBeNull();
+    expect(validateWholesaleMoqAndMultiple('Pack', 2, 3)).toMatch(/greater than or equal/i);
+    expect(validateWholesaleMoqAndMultiple('Kg', 1.0, 0.3)).toMatch(/exact multiple/i);
+
+    const todayIso = getKarachiDateIso();
+    const customers: Customer[] = [
+      {
+        id: 'c1',
+        ownerUid: SHOP_ID,
+        name: 'Alpha Medical',
+        phone: '03001112233',
+        address: '',
+        totalBilled: 5000,
+        totalPaid: 2000,
+        outstandingBalance: 3000,
+        notes: '',
+        isActive: true,
+        createdAt: mockTs('2026-12-01T00:00:00Z'),
+        updatedAt: mockTs('2026-12-01T00:00:00Z'),
+      },
+    ];
+    const sales = [
+      {
+        id: 's_open_1',
+        ownerUid: SHOP_ID,
+        saleNumber: 'SL-1',
+        saleDate: todayIso,
+        saleDateTime: '01-12-2026 10:00',
+        customerId: 'c1',
+        paymentMethod: 'Cash',
+        totalAmount: 2000,
+        amountPaid: 500,
+        balanceDue: 1500,
+        totalCost: 1200,
+        totalProfit: 800,
+        totalQuantity: 1,
+        itemCount: 1,
+        notes: '',
+        status: 'completed',
+      },
+      {
+        id: 's_open_legacy',
+        ownerUid: SHOP_ID,
+        saleNumber: 'SL-2',
+        saleDate: todayIso,
+        saleDateTime: '02-12-2026 10:00',
+        customerId: 'c1',
+        paymentMethod: 'Cash',
+        totalAmount: 2000,
+        amountPaid: 500,
+        // balanceDue omitted to test fallback computation
+        totalCost: 1200,
+        totalProfit: 800,
+        totalQuantity: 1,
+        itemCount: 1,
+        notes: '',
+        status: 'completed',
+      },
+      {
+        id: 's_paid',
+        ownerUid: SHOP_ID,
+        saleNumber: 'SL-3',
+        saleDate: todayIso,
+        saleDateTime: '03-12-2026 10:00',
+        customerId: 'c1',
+        paymentMethod: 'Cash',
+        totalAmount: 1000,
+        amountPaid: 1000,
+        balanceDue: 0,
+        totalCost: 600,
+        totalProfit: 400,
+        totalQuantity: 1,
+        itemCount: 1,
+        notes: '',
+        status: 'completed',
+      },
+      {
+        id: 's_cancelled',
+        ownerUid: SHOP_ID,
+        saleNumber: 'SL-4',
+        saleDate: todayIso,
+        saleDateTime: '04-12-2026 10:00',
+        customerId: 'c1',
+        paymentMethod: 'Cash',
+        totalAmount: 1000,
+        amountPaid: 0,
+        balanceDue: 1000,
+        totalCost: 0,
+        totalProfit: 0,
+        totalQuantity: 1,
+        itemCount: 1,
+        notes: '',
+        status: 'cancelled',
+      },
+    ] as unknown as Sale[];
+
+    const rep = buildReportData('customer_receivables', {
+      fromDate: todayIso,
+      toDate: todayIso,
+      settings: null,
+      products: [],
+      sales,
+      saleItems: [],
+      purchases: [],
+      expenses: [],
+      stockMovements: [],
+      customers,
+      customerPayments: [],
+    });
+    expect(rep.rows[0][5]).toBe(3000); // Outstanding (PKR)
+    expect(rep.rows[0][7]).toBe(2); // Open Bills = s_open_1 + s_open_legacy (excludes s_paid and s_cancelled)
   });
 });

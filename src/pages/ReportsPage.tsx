@@ -617,7 +617,7 @@ export function ReportsPage() {
         toDate,
         settings,
         products: filteredProducts,
-        sales: filteredSales,
+        sales: reportType === 'customer_receivables' ? sales : filteredSales,
         saleItems: filteredSaleItems,
         purchases: filteredPurchases,
         expenses: filteredExpenses,
@@ -629,9 +629,10 @@ export function ReportsPage() {
         stockAdjustments: filteredStockAdjustments,
         suppliers,
         customers,
-        customerPayments: filterPaymentMethod
-          ? customerPayments.filter((cp) => cp.paymentMethod === filterPaymentMethod)
-          : customerPayments,
+        customerPayments:
+          reportType === 'customer_receivables' || !filterPaymentMethod
+            ? customerPayments
+            : customerPayments.filter((cp) => cp.paymentMethod === filterPaymentMethod),
         staffMembers,
         adminMembers,
         user,
@@ -643,6 +644,7 @@ export function ReportsPage() {
       toDate,
       settings,
       filteredProducts,
+      sales,
       filteredSales,
       filteredSaleItems,
       filteredPurchases,

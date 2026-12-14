@@ -57,6 +57,7 @@ import {
   roundMoney,
   roundMoneyUp,
   validateOptionalCustomerWhatsapp,
+  validateRequiredCustomerPhone,
 } from '../utils/formatters';
 import {
   formatStockBreakdown,
@@ -612,12 +613,7 @@ export function SalesPage() {
     const baseUnit = getEffectiveBaseUnit(source);
     const defUnit = getDefaultSaleUnit(source);
     const unitMeta = getSaleUnitRuleMeta(source, defUnit.unitName, saleType);
-    if (saleType === 'wholesale' && !unitMeta.hasValidWholesalePrice) {
-      setFormError(
-        `Wholesale price is missing or zero for "${item.name}" (${unitMeta.unitName}). Set a wholesale price before adding it to a wholesale sale.`
-      );
-      return;
-    }
+    const missingCatalogWholesale = saleType === 'wholesale' && !unitMeta.hasValidWholesalePrice;
 
     const existing = rows.find(
       (r) =>
@@ -645,7 +641,18 @@ export function SalesPage() {
         const updated = { ...existing, quantity: String(nextQty) };
         return [updated, ...prev.filter((r) => r.key !== existing.key)];
       });
-      triggerAddedConfirmation(existing.key, item.name, nextQty, unitMeta.unitName, unitPrice);
+      if (missingCatalogWholesale && unitPrice <= 0) {
+        setExpandedRowKey(existing.key);
+        showToast({
+          id: 'sale-product-added',
+          title: 'Enter custom wholesale price',
+          message: `${item.name} (${unitMeta.unitName}) has no catalog wholesale price. Enter a custom price before saving.`,
+          tone: 'warning',
+          durationMs: 3600,
+        });
+      } else {
+        triggerAddedConfirmation(existing.key, item.name, nextQty, unitMeta.unitName, unitPrice);
+      }
       return;
     }
 
@@ -675,13 +682,24 @@ export function SalesPage() {
       },
       ...prev.filter((r) => Boolean(r.productId)),
     ]);
-    triggerAddedConfirmation(
-      newKey,
-      item.name,
-      initialQty,
-      unitMeta.unitName,
-      defaultSalePrice
-    );
+    if (missingCatalogWholesale) {
+      setExpandedRowKey(newKey);
+      showToast({
+        id: 'sale-product-added',
+        title: 'Enter custom wholesale price',
+        message: `${item.name} (${unitMeta.unitName}) has no catalog wholesale price. Enter a custom price before saving.`,
+        tone: 'warning',
+        durationMs: 3600,
+      });
+    } else {
+      triggerAddedConfirmation(
+        newKey,
+        item.name,
+        initialQty,
+        unitMeta.unitName,
+        defaultSalePrice
+      );
+    }
   };
 
   const stepCreateRowQuantity = useCallback(
@@ -821,8 +839,11 @@ export function SalesPage() {
         const baseUnit = getEffectiveBaseUnit(prod);
         const unitLabel = r.unitName || baseUnit;
         const qtyNum = Math.max(0, roundStockQty(Number(r.quantity) || 0));
-        const validation = validateSaleLineForSaleType(prod, unitLabel, qtyNum, saleType);
         const priceNum = roundMoneyUp(Number(r.salePricePerUnit) || 0);
+        const validation = validateSaleLineForSaleType(prod, unitLabel, qtyNum, saleType, {
+          allowCustomPrice: true,
+          customUnitPrice: priceNum,
+        });
         let ruleError = validation.valid ? undefined : validation.error;
         if (!ruleError && saleType === 'wholesale' && priceNum <= 0) {
           ruleError = `Wholesale selling price is missing or zero for "${prod.name}" (${unitLabel}).`;
@@ -869,6 +890,23 @@ export function SalesPage() {
     };
   }, [selectedCustomer, draftTotals.balanceDue]);
 
+  const editSelectedCustomer = useMemo(
+    () => (editCustomerId ? customerMap.get(editCustomerId) || null : null),
+    [editCustomerId, customerMap]
+  );
+
+  const editDraftBalanceDue = useMemo(() => {
+    const editTotal = editRows.reduce((sum, r) => {
+      const qty = Math.max(0, roundStockQty(Number(r.quantity) || 0));
+      const price = roundMoneyUp(Number(r.salePricePerUnit) || 0);
+      return r.productId && qty > 0 ? roundMoneyUp(sum + roundMoneyUp(qty * price)) : sum;
+    }, 0);
+    if (editPaymentMode === 'paid') return 0;
+    if (editPaymentMode === 'unpaid') return editTotal;
+    const paid = roundMoneyUp(Math.max(0, Number(editAmountPaid) || 0));
+    return roundMoneyUp(Math.max(0, editTotal - paid));
+  }, [editRows, editPaymentMode, editAmountPaid]);
+
   const handleSaveSale = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!activeShopId || submitLockRef.current) return;
@@ -882,9 +920,9 @@ export function SalesPage() {
       return;
     }
 
-    const phoneError = validateOptionalCustomerWhatsapp(customerWhatsapp);
-    if (phoneError) {
-      setFormError(phoneError);
+    const optPhoneError = validateOptionalCustomerWhatsapp(customerWhatsapp);
+    if (optPhoneError) {
+      setFormError(optPhoneError);
       return;
     }
 
@@ -918,7 +956,10 @@ export function SalesPage() {
         return;
       }
 
-      const ruleCheck = validateSaleLineForSaleType(prod, unitLabel, qty, saleType);
+      const ruleCheck = validateSaleLineForSaleType(prod, unitLabel, qty, saleType, {
+        allowCustomPrice: true,
+        customUnitPrice: price,
+      });
       if (!ruleCheck.valid) {
         setFormError(ruleCheck.error);
         return;
@@ -980,6 +1021,20 @@ export function SalesPage() {
         `Credit limit exceeded for "${selectedCustomer.name}". Projected balance ${formatPKR(selectedCustomerCreditStatus.projected)} exceeds limit ${formatPKR(selectedCustomerCreditStatus.limit)}.`
       );
       return;
+    }
+
+    const computedBalanceDue = roundMoneyUp(
+      Math.max(0, draftTotals.totalAmount - (resolvedAmountPaid ?? draftTotals.totalAmount))
+    );
+    if (computedBalanceDue > 0) {
+      const reqPhoneError = validateRequiredCustomerPhone(
+        customerWhatsapp,
+        selectedCustomer?.phone
+      );
+      if (reqPhoneError) {
+        setFormError(reqPhoneError);
+        return;
+      }
     }
 
     const candidateBatches: InventoryBatch[] = [];
@@ -1110,12 +1165,16 @@ export function SalesPage() {
     }
     setSavingQuickCust(true);
     try {
-      const id = await createCustomer(activeShopId, {
-        name: trimmed,
-        phone: quickCustPhone.trim(),
-        address: quickCustAddress.trim(),
-        creditLimit: parsedLimit > 0 ? parsedLimit : undefined,
-      });
+      const id = await createCustomer(
+        activeShopId,
+        {
+          name: trimmed,
+          phone: quickCustPhone.trim(),
+          address: quickCustAddress.trim(),
+          creditLimit: parsedLimit > 0 ? parsedLimit : undefined,
+        },
+        { existingCustomers: customers }
+      );
       setCustomerId(id);
       if (!customerWhatsapp.trim() && quickCustPhone.trim()) {
         setCustomerWhatsapp(quickCustPhone.trim());
@@ -1182,7 +1241,10 @@ export function SalesPage() {
       const prod = productMap.get(r.productId);
       const unitLabel = r.unitName || (prod ? getEffectiveBaseUnit(prod) : 'Piece');
       if (prod) {
-        const ruleCheck = validateSaleLineForSaleType(prod, unitLabel, qty, editSaleType);
+        const ruleCheck = validateSaleLineForSaleType(prod, unitLabel, qty, editSaleType, {
+          allowCustomPrice: true,
+          customUnitPrice: price,
+        });
         if (!ruleCheck.valid) {
           setEditError(ruleCheck.error);
           return;
@@ -1251,7 +1313,14 @@ export function SalesPage() {
       }
     }
 
-    const editPhoneError = validateOptionalCustomerWhatsapp(editWhatsapp);
+    const editBalanceDue = roundMoneyUp(
+      Math.max(0, editTotalAmount - (resolvedEditPaid ?? editTotalAmount))
+    );
+    const editTargetCustomer = editCustomerId ? customerMap.get(editCustomerId) || null : null;
+    const editPhoneError =
+      editBalanceDue > 0
+        ? validateRequiredCustomerPhone(editWhatsapp, editTargetCustomer?.phone)
+        : validateOptionalCustomerWhatsapp(editWhatsapp);
     if (editPhoneError) {
       setEditError(editPhoneError);
       return;
@@ -1627,7 +1696,7 @@ export function SalesPage() {
 
             <div className="col-span-2 sm:col-span-1">
               <label htmlFor="sale-customer-whatsapp" className="block text-[11px] font-medium text-[var(--cm-text-secondary)] mb-1">
-                Customer WhatsApp (Optional)
+                Customer WhatsApp {draftTotals.balanceDue > 0 && !selectedCustomer?.phone ? '*' : '(Optional)'}
               </label>
               <input
                 id="sale-customer-whatsapp"
@@ -2535,10 +2604,12 @@ export function SalesPage() {
               isActive: custIsActiveInput,
             };
             if (customerModal.editing) {
-              await updateCustomer(activeShopId, customerModal.editing.id, payload);
+              await updateCustomer(activeShopId, customerModal.editing.id, payload, {
+                existingCustomers: customers,
+              });
               showToast({ title: 'Customer updated', message: custNameInput.trim(), tone: 'success' });
             } else {
-              await createCustomer(activeShopId, payload);
+              await createCustomer(activeShopId, payload, { existingCustomers: customers });
               showToast({ title: 'Customer added', message: custNameInput.trim(), tone: 'success' });
             }
             setCustomerModal({ open: false, editing: null });
@@ -3207,7 +3278,14 @@ export function SalesPage() {
                       ariaLabel="Edit sale customer"
                       options={customerSelectOptions}
                       value={editCustomerId}
-                      onChange={setEditCustomerId}
+                      onChange={(val) => {
+                        setEditError(null);
+                        setEditCustomerId(val);
+                        const picked = customerMap.get(val);
+                        if (picked && !editWhatsapp.trim() && picked.phone) {
+                          setEditWhatsapp(picked.phone);
+                        }
+                      }}
                       emptyOptionLabel="Walk-in Customer"
                       placeholder="Walk-in Customer"
                       searchPlaceholder="Search customer..."
@@ -3248,7 +3326,7 @@ export function SalesPage() {
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                   <div>
                     <label htmlFor="edit-sale-whatsapp" className="block text-xs font-medium text-[var(--cm-text-secondary)] mb-1">
-                      Customer WhatsApp (Optional)
+                      Customer WhatsApp {editDraftBalanceDue > 0 && !editSelectedCustomer?.phone ? '*' : '(Optional)'}
                     </label>
                     <input
                       id="edit-sale-whatsapp"

@@ -21,6 +21,8 @@ import {
   normalizeCustomerWhatsapp,
   roundMoney,
   roundMoneyUp,
+  validateOptionalCustomerWhatsapp,
+  validateRequiredCustomerPhone,
 } from '../utils/formatters';
 import {
   allocateFifoFromBatches,
@@ -179,6 +181,7 @@ export function stageValidatedSaleLedgerWrites(params: StageSaleLedgerParams): {
     }
   }
 
+  const allowOwnerCustomPrice = recordedByRole === 'owner';
   for (const line of merged.values()) {
     const product = productMap.get(line.productId)!;
     const baseUnit = getEffectiveBaseUnit(product);
@@ -186,7 +189,10 @@ export function stageValidatedSaleLedgerWrites(params: StageSaleLedgerParams): {
       product,
       line.unitName || baseUnit,
       line.unitQuantity,
-      effectiveSaleType
+      effectiveSaleType,
+      allowOwnerCustomPrice
+        ? { allowCustomPrice: true, customUnitPrice: line.salePricePerUnit }
+        : undefined
     );
     if (effectiveSaleType === 'wholesale' && roundMoneyUp(line.salePricePerUnit) <= 0) {
       throw new Error(
@@ -329,6 +335,17 @@ export function stageValidatedSaleLedgerWrites(params: StageSaleLedgerParams): {
   const hasCustomerWrite = Boolean(customer && customerRef);
   if (balanceDue > 0 && !hasCustomerWrite) {
     throw new Error('Please select a customer for partial or unpaid credit sales.');
+  }
+  if (balanceDue > 0) {
+    const phoneErr = validateRequiredCustomerPhone(customerWhatsapp, customer?.phone);
+    if (phoneErr) {
+      throw new Error(phoneErr);
+    }
+  } else {
+    const optPhoneErr = validateOptionalCustomerWhatsapp(customerWhatsapp);
+    if (optPhoneErr) {
+      throw new Error(optPhoneErr);
+    }
   }
 
   let nextCustomerBilled = 0;

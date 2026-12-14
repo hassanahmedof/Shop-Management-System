@@ -3,9 +3,15 @@ import {
   doc,
   getDoc,
   getDocs,
+  limit,
+  orderBy,
   query,
+  type QueryConstraint,
+  type QueryDocumentSnapshot,
+  type QuerySnapshot,
   runTransaction,
   serverTimestamp,
+  startAfter,
   where,
 } from 'firebase/firestore';
 import { auth, db, handleFirestoreError, OperationType } from '../lib/firebase';
@@ -26,6 +32,8 @@ import {
   normalizeCustomerWhatsapp,
   roundMoney,
   roundMoneyUp,
+  validateOptionalCustomerWhatsapp,
+  validateRequiredCustomerPhone,
 } from '../utils/formatters';
 import {
   allocateFifoFromBatches,
@@ -76,28 +84,85 @@ function toDeterministicSaleId(clientRequestId?: string): string | null {
   return `sale_${cleaned}`.slice(0, 96);
 }
 
+function extractComparableSalePaymentState(sale: Pick<Sale, 'totalAmount' | 'amountPaid' | 'balanceDue' | 'paymentStatus'>) {
+  const billed = roundMoneyUp(Math.max(0, sale.totalAmount || 0));
+  const paid =
+    sale.amountPaid !== undefined
+      ? roundMoneyUp(Math.min(billed, Math.max(0, sale.amountPaid)))
+      : billed;
+  const due =
+    sale.balanceDue !== undefined
+      ? roundMoneyUp(Math.max(0, sale.balanceDue))
+      : roundMoneyUp(Math.max(0, billed - paid));
+  const status: SalePaymentStatus =
+    sale.paymentStatus || (due === 0 ? 'paid' : paid > 0 ? 'partial' : 'unpaid');
+  return { billed, paid, due, status };
+}
+
 async function hasCollectedPaymentsForSale(
   uid: string,
   customerId: string | undefined,
-  saleId: string
+  saleId: string,
+  saleHint?: Pick<Sale, 'totalAmount' | 'amountPaid' | 'balanceDue' | 'paymentStatus'>
 ): Promise<boolean> {
   const cleanCustId = (customerId || '').trim();
   if (!cleanCustId) return false;
   try {
-    const snap = await getDocs(
+    // Fast 1-read short-circuit: if sale is still completely unpaid live (amountPaid === 0),
+    // no customer payment allocation can have been recorded against it.
+    if (
+      saleHint &&
+      saleHint.amountPaid !== undefined &&
+      roundMoneyUp(Math.max(0, saleHint.amountPaid)) <= 0
+    ) {
+      const liveSnap = await getDoc(shopDoc(uid, 'sales', saleId));
+      if (!liveSnap.exists()) return false;
+      const liveState = extractComparableSalePaymentState(liveSnap.data() as Sale);
+      if (liveState.paid <= 0) {
+        return false;
+      }
+    }
+
+    // Targeted direct saleId match (1 read max when payment targeted this invoice)
+    const targetedSnap = await getDocs(
       query(
         shopCol(uid, 'customerPayments'),
         where('ownerUid', '==', uid),
-        where('customerId', '==', cleanCustId)
+        where('saleId', '==', saleId),
+        limit(1)
       )
     );
-    return snap.docs.some((d) => {
-      const p = d.data() as CustomerPayment;
-      return (
-        p.saleId === saleId ||
-        (Array.isArray(p.allocations) && p.allocations.some((a) => a.saleId === saleId))
-      );
-    });
+    if (!targetedSnap.empty) {
+      return true;
+    }
+
+    // Bounded paginated scan ordered most-recent first for FIFO multi-invoice allocations
+    const PAGE_SIZE = 100;
+    let cursor: QueryDocumentSnapshot | null = null;
+    while (true) {
+      const constraints: QueryConstraint[] = [
+        where('ownerUid', '==', uid),
+        where('customerId', '==', cleanCustId),
+        orderBy('paymentDate', 'desc'),
+        ...(cursor ? [startAfter(cursor)] : []),
+        limit(PAGE_SIZE),
+      ];
+      const snap: QuerySnapshot = await getDocs(query(shopCol(uid, 'customerPayments'), ...constraints));
+      if (snap.empty) return false;
+      for (const d of snap.docs) {
+        const p = d.data() as CustomerPayment;
+        if (
+          p.saleId === saleId ||
+          (Array.isArray(p.allocations) && p.allocations.some((a) => a.saleId === saleId))
+        ) {
+          return true;
+        }
+      }
+      if (snap.docs.length < PAGE_SIZE) {
+        return false;
+      }
+      cursor = snap.docs[snap.docs.length - 1];
+    }
   } catch (err) {
     handleFirestoreError(err, OperationType.LIST, `shops/${uid}/customerPayments`);
   }
@@ -550,6 +615,9 @@ export async function createSale(
         err.message.includes('Amount paid') ||
         err.message.includes('is not enabled for sale') ||
         err.message.includes('is inactive') ||
+        err.message.includes('WhatsApp') ||
+        err.message.includes('phone') ||
+        err.message.includes('Phone') ||
         err.message.includes('500-write atomic transaction limit'))
     ) {
       throw err;
@@ -584,11 +652,12 @@ export async function editSale(
     throw new Error('A sale must contain at least one product.');
   }
 
-  if (await hasCollectedPaymentsForSale(uid, sale.customerId, sale.id)) {
+  if (await hasCollectedPaymentsForSale(uid, sale.customerId, sale.id, sale)) {
     throw new Error(
       'Cannot edit this sale because customer receivable payments have already been collected against it.'
     );
   }
+  const expectedPaymentState = extractComparableSalePaymentState(sale);
 
   const nextSaleType = getEffectiveSaleType(updated.saleType ?? sale.saleType);
   const oldCustomerId = (sale.customerId || '').trim();
@@ -727,8 +796,17 @@ export async function editSale(
 
           const liveSale = { id: saleSnap.id, ...(saleSnap.data() as Omit<Sale, 'id'>) };
           const liveOldCustomerId = (liveSale.customerId || '').trim();
-          if (liveOldCustomerId !== oldCustomerId) {
-            throw new Error('Sale customer changed concurrently. Please refresh and try again.');
+          const livePaymentState = extractComparableSalePaymentState(liveSale);
+          if (
+            liveOldCustomerId !== oldCustomerId ||
+            livePaymentState.billed !== expectedPaymentState.billed ||
+            livePaymentState.paid !== expectedPaymentState.paid ||
+            livePaymentState.due !== expectedPaymentState.due ||
+            livePaymentState.status !== expectedPaymentState.status
+          ) {
+            throw new Error(
+              'Sale payment or customer state changed concurrently. Please refresh and try again.'
+            );
           }
 
           const customerMap = new Map<string, Customer>();
@@ -761,7 +839,8 @@ export async function editSale(
                 prod,
                 line.unitName || getEffectiveBaseUnit(prod),
                 line.unitQuantity,
-                nextSaleType
+                nextSaleType,
+                { allowCustomPrice: true, customUnitPrice: line.salePricePerUnit }
               );
             }
             if (nextSaleType === 'wholesale' && roundMoneyUp(line.salePricePerUnit) <= 0) {
@@ -1046,6 +1125,21 @@ export async function editSale(
       const targetCustomer = targetCustomerId ? customerMap.get(targetCustomerId) || null : null;
       const oldCustomer = oldCustomerId ? customerMap.get(oldCustomerId) || null : null;
 
+      if (nextDue > 0) {
+        const phoneErr = validateRequiredCustomerPhone(
+          updated.customerWhatsapp,
+          targetCustomer?.phone
+        );
+        if (phoneErr) {
+          throw new Error(phoneErr);
+        }
+      } else {
+        const optPhoneErr = validateOptionalCustomerWhatsapp(updated.customerWhatsapp);
+        if (optPhoneErr) {
+          throw new Error(optPhoneErr);
+        }
+      }
+
       if (targetCustomer && targetCustomerId !== oldCustomerId && targetCustomer.isActive === false) {
         throw new Error(
           `Customer "${targetCustomer.name}" is inactive and cannot be assigned to new sales.`
@@ -1227,6 +1321,9 @@ export async function editSale(
         err.message.includes('Amount paid') ||
         err.message.includes('is not enabled for sale') ||
         err.message.includes('is inactive') ||
+        err.message.includes('WhatsApp') ||
+        err.message.includes('phone') ||
+        err.message.includes('Phone') ||
         err.message.includes('changed concurrently') ||
         err.message.includes('already been collected'))
     ) {
@@ -1240,11 +1337,12 @@ export async function cancelSale(uid: string, sale: Sale, reason = 'Cancelled by
   if (sale.status === 'cancelled') return;
 
   const cleanCustomerId = (sale.customerId || '').trim();
-  if (await hasCollectedPaymentsForSale(uid, cleanCustomerId, sale.id)) {
+  if (await hasCollectedPaymentsForSale(uid, cleanCustomerId, sale.id, sale)) {
     throw new Error(
       'Cannot cancel this sale because customer receivable payments have already been collected against it.'
     );
   }
+  const expectedPaymentState = extractComparableSalePaymentState(sale);
 
   const { items, uniqueProdIds, referencedBatchIds } = await fetchSaleItemsAndReferencedBatches(
     uid,
@@ -1275,8 +1373,17 @@ export async function cancelSale(uid: string, sale: Sale, reason = 'Cancelled by
             throw new Error('Sale is already cancelled.');
           }
           const liveSale = { id: saleSnap.id, ...(saleSnap.data() as Omit<Sale, 'id'>) };
-          if ((liveSale.customerId || '').trim() !== cleanCustomerId) {
-            throw new Error('Sale customer changed concurrently. Please refresh and try again.');
+          const livePaymentState = extractComparableSalePaymentState(liveSale);
+          if (
+            (liveSale.customerId || '').trim() !== cleanCustomerId ||
+            livePaymentState.billed !== expectedPaymentState.billed ||
+            livePaymentState.paid !== expectedPaymentState.paid ||
+            livePaymentState.due !== expectedPaymentState.due ||
+            livePaymentState.status !== expectedPaymentState.status
+          ) {
+            throw new Error(
+              'Sale payment or customer state changed concurrently. Please refresh and try again.'
+            );
           }
 
           const customer =

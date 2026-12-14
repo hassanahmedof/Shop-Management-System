@@ -452,11 +452,6 @@ export function loadCachedOwnerCatalog(shopId: string): CachedOwnerCatalogSnapsh
   };
 }
 
-export function clearCachedOwnerCatalog(shopId: string): void {
-  if (!shopId) return;
-  removeKey(ownerCatalogCacheKey(shopId));
-}
-
 // ---------------------------------------------------------------------------
 // Offline Pending Sales Queue
 // ---------------------------------------------------------------------------

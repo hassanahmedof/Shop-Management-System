@@ -252,14 +252,6 @@ function getCatalogPrecompute(catalog: SearchableProductItem[]): CatalogPrecompu
   return cached;
 }
 
-export function isCandidateInLiveStock(candidate: SearchableProductItem): boolean {
-  if (candidate.isActive === false) return false;
-  const availableBaseStock = roundStockQty(Math.max(0, Number(candidate.currentStock) || 0));
-  if (availableBaseStock <= 0) return false;
-  const defaultSaleUnit = getDefaultSaleUnit(candidate);
-  return availableBaseStock >= defaultSaleUnit.conversionQty;
-}
-
 export interface EligibleCandidatesFilterResult {
   normalizedCart: CartAssistantItem[];
   cartCatalogItems: SearchableProductItem[];
@@ -1030,21 +1022,6 @@ export function getProductRelatedSuggestions(params: {
   } catch {
     return [];
   }
-}
-
-/**
- * Legacy helper alias retained for backwards compatibility with any callers/tests.
- * Delegates to the multi-layer hybrid engine.
- */
-export function getHistoricalUpsellSuggestion(params: {
-  shopId: string;
-  cartItems?: CartAssistantItem[];
-  cartProductIds?: string[];
-  catalog: SearchableProductItem[];
-  dismissedProductIds?: string[];
-  removedProductIds?: string[];
-}): UpsellSuggestion | null {
-  return getHybridUpsellSuggestion(params).suggestion;
 }
 
 /**

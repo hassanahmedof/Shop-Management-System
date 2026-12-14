@@ -25,6 +25,7 @@ import {
   getKarachiDateIso,
   getMonthKey,
   roundMoney,
+  roundMoneyUp,
 } from './formatters';
 import {
   computeInventoryValuationSummary,
@@ -264,7 +265,19 @@ export function buildReportData(
       const openInvoicesByCustomer = new Map<string, number>();
       for (const s of sales) {
         if (s.status === 'cancelled' || !s.customerId) continue;
-        if (Math.max(0, Number(s.balanceDue) || 0) > 0) {
+        const due =
+          s.balanceDue !== undefined
+            ? roundMoneyUp(Math.max(0, Number(s.balanceDue) || 0))
+            : roundMoneyUp(
+                Math.max(
+                  0,
+                  (Number(s.totalAmount) || 0) -
+                    (s.amountPaid !== undefined
+                      ? Number(s.amountPaid) || 0
+                      : Number(s.totalAmount) || 0)
+                )
+              );
+        if (due > 0) {
           openInvoicesByCustomer.set(
             s.customerId,
             (openInvoicesByCustomer.get(s.customerId) || 0) + 1

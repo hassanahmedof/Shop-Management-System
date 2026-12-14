@@ -198,3 +198,23 @@ export function validateOptionalCustomerWhatsapp(raw?: string | null): string | 
   return null;
 }
 
+export function validateRequiredCustomerPhone(
+  raw?: string | null,
+  fallbackCustomerPhone?: string | null
+): string | null {
+  const direct = normalizeCustomerWhatsapp(raw);
+  const fallback = normalizeCustomerWhatsapp(fallbackCustomerPhone);
+
+  if (direct) {
+    return validateOptionalCustomerWhatsapp(direct);
+  }
+  if (!fallback) {
+    return 'Customer phone/WhatsApp number is required for partial or unpaid credit sales.';
+  }
+  const fallbackError = validateOptionalCustomerWhatsapp(fallback);
+  if (fallbackError) {
+    return 'Selected customer does not have a valid phone/mobile number (7-15 digits). Enter a valid Customer WhatsApp / phone number on this sale.';
+  }
+  return null;
+}
+

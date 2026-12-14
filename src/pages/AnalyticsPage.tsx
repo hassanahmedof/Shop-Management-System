@@ -296,7 +296,6 @@ export function AnalyticsPage() {
   }, [insightView, perf]);
 
   useEffect(() => {
-    if (tab === 'comparison') return;
     if (!fromDate || !toDate) return;
     const startMs = Date.parse(`${fromDate}T00:00:00Z`);
     const endMs = Date.parse(`${toDate}T00:00:00Z`);
@@ -311,9 +310,11 @@ export function AnalyticsPage() {
       const cols: Array<'sales' | 'saleItems' | 'purchases' | 'expenses' | 'customerPayments'> =
         tab === 'pnl'
           ? ['sales', 'saleItems', 'expenses', 'customerPayments']
-          : supplierId
-            ? ['sales', 'saleItems', 'purchases', 'expenses']
-            : ['sales', 'saleItems'];
+          : tab === 'comparison'
+            ? ['sales', 'customerPayments']
+            : supplierId
+              ? ['sales', 'saleItems', 'purchases', 'expenses', 'customerPayments']
+              : ['sales', 'saleItems', 'customerPayments'];
       void ensureDateRangeLoaded(minStart, toDate, cols);
     }
   }, [tab, fromDate, toDate, supplierId, hotWindowCutoffIso, ensureDateRangeLoaded]);

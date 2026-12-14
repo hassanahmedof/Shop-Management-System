@@ -135,17 +135,6 @@ export function getCatalogAllowedUids(staffList: StaffMember[]): string[] {
   return uids.slice(0, 50);
 }
 
-export async function fetchActiveStaffUids(ownerUid: string): Promise<string[]> {
-  try {
-    const q = query(collection(db, 'shops', ownerUid, 'staff'), where('ownerUid', '==', ownerUid));
-    const snap = await getDocs(q);
-    const list = snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<StaffMember, 'id'>) }));
-    return getCatalogAllowedUids(list);
-  } catch (err) {
-    handleFirestoreError(err, OperationType.LIST, `shops/${ownerUid}/staff`);
-  }
-}
-
 function areStaffPackagingUnitsEqual(
   curPkgs: StaffCatalogItem['packagingUnits'],
   nextPkgs: ReturnType<typeof toStaffPackagingUnits>

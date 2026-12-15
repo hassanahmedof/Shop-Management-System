@@ -10,7 +10,12 @@ import type {
   StaffSale,
   StaffSaleLine,
 } from '../types/shop';
-import { formatDateTimeKarachi, normalizeCustomerWhatsapp, roundMoneyUp } from '../utils/formatters';
+import {
+  formatDateTimeKarachi,
+  normalizeCustomerWhatsapp,
+  roundMoneyUp,
+  validateOptionalCustomerWhatsapp,
+} from '../utils/formatters';
 import {
   assertSaleLineValidForSaleType,
   getEffectiveBaseUnit,
@@ -509,6 +514,10 @@ export function createAndEnqueueOfflineSale(
   }
   if (!input.items.length) {
     throw new Error('Add at least one product to record a sale.');
+  }
+  const phoneErr = validateOptionalCustomerWhatsapp(input.customerWhatsapp);
+  if (phoneErr) {
+    throw new Error(phoneErr);
   }
   const effectiveSaleType = getEffectiveSaleType(input.saleType);
 

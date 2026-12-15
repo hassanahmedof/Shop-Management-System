@@ -180,18 +180,82 @@ export function csvSafe(value: string): string {
 }
 
 export function normalizeCustomerWhatsapp(raw?: string | null): string | undefined {
-  const cleaned = (raw || '').trim().replace(/\s+/g, ' ');
-  if (!cleaned) return undefined;
-  return cleaned.slice(0, 30);
+  const trimmed = (raw || '').trim();
+  if (!trimmed) return undefined;
+  if (/[a-zA-Z]/.test(trimmed)) {
+    return trimmed.replace(/\s+/g, ' ').slice(0, 30);
+  }
+  let compact = trimmed.replace(/[\s\-().]/g, '');
+  if (compact.startsWith('00')) {
+    compact = `+${compact.slice(2)}`;
+  }
+  if (compact.startsWith('+')) {
+    let digits = compact.slice(1).replace(/\D/g, '');
+    if (digits.startsWith('9203') && digits.length === 14) {
+      digits = `92${digits.slice(3)}`;
+    }
+    if (!digits) return trimmed.slice(0, 30);
+    return `+${digits}`.slice(0, 20);
+  }
+  const digits = compact.replace(/\D/g, '');
+  if (!digits) return trimmed.slice(0, 30);
+  if (digits.startsWith('9203') && digits.length === 14) {
+    return `+92${digits.slice(3)}`.slice(0, 20);
+  }
+  if (digits.startsWith('92') && digits.length >= 12 && digits.length <= 15) {
+    return `+${digits}`.slice(0, 20);
+  }
+  if (digits.startsWith('03') && digits.length === 11) {
+    return `+92${digits.slice(1)}`;
+  }
+  if (digits.startsWith('3') && digits.length === 10) {
+    return `+92${digits}`;
+  }
+  return digits.slice(0, 20);
+}
+
+export function toCustomerPhoneLockId(normalizedPhone?: string | null): string | undefined {
+  const normalized = normalizeCustomerWhatsapp(normalizedPhone);
+  if (!normalized) return undefined;
+  const digits = normalized.replace(/\D/g, '');
+  if (digits.length < 7) return undefined;
+  return `wa_${digits}`;
+}
+
+export function getCustomerPhoneQueryCandidates(raw?: string | null): string[] {
+  const trimmed = (raw || '').trim();
+  if (!trimmed) return [];
+  const normalized = normalizeCustomerWhatsapp(trimmed);
+  const candidates = new Set<string>();
+  if (normalized) candidates.add(normalized);
+  candidates.add(trimmed);
+  const compact = trimmed.replace(/[\s\-().]/g, '');
+  if (compact) candidates.add(compact);
+  if (normalized && normalized.startsWith('+92') && normalized.length >= 13) {
+    const rest = normalized.slice(3);
+    candidates.add(`0${rest}`);
+    candidates.add(`92${rest}`);
+    candidates.add(`0092${rest}`);
+    if (rest.length === 10) {
+      candidates.add(`0${rest.slice(0, 3)}-${rest.slice(3)}`);
+      candidates.add(`0${rest.slice(0, 3)} ${rest.slice(3)}`);
+      candidates.add(`+92 ${rest.slice(0, 3)} ${rest.slice(3)}`);
+    }
+  } else if (normalized && normalized.startsWith('+')) {
+    candidates.add(normalized.slice(1));
+    candidates.add(`00${normalized.slice(1)}`);
+  }
+  return Array.from(candidates).slice(0, 10);
 }
 
 export function validateOptionalCustomerWhatsapp(raw?: string | null): string | null {
-  const cleaned = normalizeCustomerWhatsapp(raw);
-  if (!cleaned) return null;
-  if (!/^\+?[\d(][\d\s\-().]{4,29}$/.test(cleaned)) {
+  const trimmed = (raw || '').trim();
+  if (!trimmed) return null;
+  if (!/^\+?[\d(][\d\s\-().]{4,29}$/.test(trimmed) || /[a-zA-Z]/.test(trimmed)) {
     return 'Enter a valid WhatsApp/mobile number (e.g. +92 300 1234567 or 03001234567), or leave blank.';
   }
-  const digitsOnly = cleaned.replace(/\D/g, '');
+  const normalized = normalizeCustomerWhatsapp(trimmed) || '';
+  const digitsOnly = normalized.replace(/\D/g, '');
   if (digitsOnly.length < 7 || digitsOnly.length > 15) {
     return 'Phone number should contain between 7 and 15 digits, or leave blank.';
   }
@@ -202,14 +266,14 @@ export function validateRequiredCustomerPhone(
   raw?: string | null,
   fallbackCustomerPhone?: string | null
 ): string | null {
-  const direct = normalizeCustomerWhatsapp(raw);
-  const fallback = normalizeCustomerWhatsapp(fallbackCustomerPhone);
+  const direct = (raw || '').trim();
+  const fallback = (fallbackCustomerPhone || '').trim();
 
   if (direct) {
     return validateOptionalCustomerWhatsapp(direct);
   }
   if (!fallback) {
-    return 'Customer phone/WhatsApp number is required for partial or unpaid credit sales.';
+    return 'Customer phone/WhatsApp number is required for unpaid credit sales.';
   }
   const fallbackError = validateOptionalCustomerWhatsapp(fallback);
   if (fallbackError) {

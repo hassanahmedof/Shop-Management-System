@@ -4,6 +4,7 @@ import type {
   Brand,
   Category,
   Customer,
+  CustomerCredit,
   CustomerPayment,
   Expense,
   Product,
@@ -11,6 +12,7 @@ import type {
   PurchaseItem,
   Sale,
   SaleItem,
+  SaleReturn,
   StaffMember,
   StockAdjustment,
   StockMovement,
@@ -18,6 +20,11 @@ import type {
 } from '../types/shop';
 import {
   calcGrowthPct,
+  getNetSaleAmount,
+  getNetSaleCost,
+  getNetSaleDamagedWriteOffCost,
+  getNetSaleItemStats,
+  getNetSaleQuantity,
   getStockAdjustmentWriteOffCost,
   isWriteOffAdjustmentType,
 } from '../utils/analytics';
@@ -30,12 +37,14 @@ import {
   roundMoney,
 } from '../utils/formatters';
 import { formatSaleSellerLabel, getSaleSellerKey } from '../utils/sellerAttribution';
-import { getEffectiveBaseUnit } from '../utils/packaging';
+import { getEffectiveBaseUnit, roundStockQty } from '../utils/packaging';
 
 export interface ShopSnapshotData {
   products: Product[];
   sales: Sale[];
   saleItems: SaleItem[];
+  salesReturns?: SaleReturn[];
+  customerCredits?: CustomerCredit[];
   purchases: Purchase[];
   purchaseItems: PurchaseItem[];
   expenses: Expense[];
@@ -91,6 +100,10 @@ function formatMovementTypeLabel(type: StockMovement['movementType']): string {
       return 'Sale Edit';
     case 'sale_cancel':
       return 'Sale Cancelled';
+    case 'sale_return':
+      return 'Sale Return (Saleable)';
+    case 'sale_return_damaged':
+      return 'Sale Return (Damaged)';
     case 'purchase':
       return 'Purchase';
     case 'purchase_cancel':
@@ -175,9 +188,9 @@ export function mapSalesRows(sales: Sale[]): SheetCellValue[][] {
         s.id,
         formatDateDDMMYYYY(s.saleDate),
         formatSaleSellerLabel(s),
-        roundMoney(s.totalAmount),
+        getNetSaleAmount(s),
         s.paymentMethod,
-        s.totalQuantity,
+        getNetSaleQuantity(s),
         s.notes || '',
         isCancelled ? 'Cancelled' : 'Completed',
         formatTsDateTime(s.createdAt) || s.saleDateTime || formatDateDDMMYYYY(s.saleDate),
@@ -217,17 +230,22 @@ export function mapSalesDetailsRows(saleItems: SaleItem[], sales: Sale[]): Sheet
           recordedByRole: saleRoleMap.get(item.saleId),
         });
       const effectiveSaleType = item.saleType || saleTypeMap.get(item.saleId) || 'retail';
+      const stats = getNetSaleItemStats(item);
+      const displayQty =
+        (Number(item.returnedBaseQty) || 0) > 0
+          ? roundStockQty(stats.netBase / (item.conversionFactor || 1))
+          : (item.unitQuantity ?? item.quantity);
       return [
         item.id,
         item.saleId,
         formatDateDDMMYYYY(item.saleDate),
         item.unitName ? `${item.productName} (${item.unitName})` : item.productName,
         item.productId,
-        item.unitQuantity ?? item.quantity,
+        displayQty,
         roundMoney(item.salePricePerUnit),
         roundMoney(item.purchasePriceAtSale),
-        roundMoney(item.lineTotal),
-        roundMoney(item.lineProfit),
+        stats.netLineTotal,
+        stats.netLineProfit,
         sellerLabel,
         isCancelled ? 'Cancelled' : 'Completed',
         effectiveSaleType === 'wholesale' ? 'Wholesale' : 'Retail',
@@ -431,6 +449,7 @@ export function mapDailySummaryRows(data: ShopSnapshotData): SheetCellValue[][] 
   const writeOffAdjustments = data.stockAdjustments.filter((a) =>
     isWriteOffAdjustmentType(a.adjustmentType)
   );
+  const salesReturns = data.salesReturns || [];
 
   const dateSet = new Set<string>();
   const todayIso = getKarachiDateIso();
@@ -439,6 +458,7 @@ export function mapDailySummaryRows(data: ShopSnapshotData): SheetCellValue[][] 
     activePurchases.length > 0 ||
     data.expenses.length > 0 ||
     writeOffAdjustments.length > 0 ||
+    salesReturns.length > 0 ||
     data.products.length > 0
   ) {
     dateSet.add(todayIso);
@@ -447,6 +467,13 @@ export function mapDailySummaryRows(data: ShopSnapshotData): SheetCellValue[][] 
   for (const p of activePurchases) dateSet.add(p.purchaseDate);
   for (const e of data.expenses) dateSet.add(e.expenseDate);
   for (const a of writeOffAdjustments) dateSet.add(a.adjustmentDate);
+  if (salesReturns.length > 0) {
+    for (const r of salesReturns) {
+      if ((Number(r.totalDamagedCost) || 0) > 0 && r.returnDate) {
+        dateSet.add(r.returnDate);
+      }
+    }
+  }
 
   if (dateSet.size === 0) return [];
 
@@ -506,17 +533,34 @@ export function mapDailySummaryRows(data: ShopSnapshotData): SheetCellValue[][] 
     });
   }
 
+  const hasExplicitSalesReturns = salesReturns.length > 0;
   for (const s of activeSales) {
     const b = dailyBuckets.get(s.saleDate);
     if (!b) continue;
-    b.totalSales = roundMoney(b.totalSales + s.totalAmount);
+    const netAmt = getNetSaleAmount(s);
+    const netCost = getNetSaleCost(s);
+    const netQty = getNetSaleQuantity(s);
+    b.totalSales = roundMoney(b.totalSales + netAmt);
     if (s.paymentMethod === 'Cash') {
-      b.cashSales = roundMoney(b.cashSales + s.totalAmount);
+      b.cashSales = roundMoney(b.cashSales + netAmt);
     } else {
-      b.onlineSales = roundMoney(b.onlineSales + s.totalAmount);
+      b.onlineSales = roundMoney(b.onlineSales + netAmt);
     }
-    b.totalCost = roundMoney(b.totalCost + s.totalCost);
-    b.productsSold += s.totalQuantity;
+    b.totalCost = roundMoney(b.totalCost + netCost);
+    b.productsSold = roundStockQty(b.productsSold + netQty);
+    if (!hasExplicitSalesReturns) {
+      b.totalWriteOffs = roundMoney(b.totalWriteOffs + getNetSaleDamagedWriteOffCost(s));
+    }
+  }
+
+  if (hasExplicitSalesReturns) {
+    for (const r of salesReturns) {
+      const dmg = roundMoney(Number(r.totalDamagedCost) || 0);
+      if (dmg <= 0) continue;
+      const b = dailyBuckets.get(r.returnDate);
+      if (!b) continue;
+      b.totalWriteOffs = roundMoney(b.totalWriteOffs + dmg);
+    }
   }
 
   for (const p of activePurchases) {
@@ -564,12 +608,18 @@ export function mapMonthlySummaryRows(data: ShopSnapshotData): SheetCellValue[][
   const writeOffAdjustments = data.stockAdjustments.filter((a) =>
     isWriteOffAdjustmentType(a.adjustmentType)
   );
+  const salesReturns = data.salesReturns || [];
 
   const monthSet = new Set<string>();
   for (const s of activeSales) monthSet.add(getMonthKey(s.saleDate));
   for (const p of activePurchases) monthSet.add(getMonthKey(p.purchaseDate));
   for (const e of data.expenses) monthSet.add(getMonthKey(e.expenseDate));
   for (const a of writeOffAdjustments) monthSet.add(getMonthKey(a.adjustmentDate));
+  for (const r of salesReturns) {
+    if ((Number(r.totalDamagedCost) || 0) > 0 && r.returnDate) {
+      monthSet.add(getMonthKey(r.returnDate));
+    }
+  }
 
   if (monthSet.size === 0) {
     monthSet.add(getMonthKey(getKarachiDateIso()));
@@ -604,12 +654,26 @@ export function mapMonthlySummaryRows(data: ShopSnapshotData): SheetCellValue[][
     });
   }
 
+  const hasExplicitSalesReturns = salesReturns.length > 0;
   for (const s of activeSales) {
     const b = totalsByMonth.get(getMonthKey(s.saleDate));
     if (!b) continue;
-    b.totalSales = roundMoney(b.totalSales + s.totalAmount);
-    b.totalCost = roundMoney(b.totalCost + s.totalCost);
-    b.unitsSold += s.totalQuantity;
+    b.totalSales = roundMoney(b.totalSales + getNetSaleAmount(s));
+    b.totalCost = roundMoney(b.totalCost + getNetSaleCost(s));
+    b.unitsSold = roundStockQty(b.unitsSold + getNetSaleQuantity(s));
+    if (!hasExplicitSalesReturns) {
+      b.totalWriteOffs = roundMoney(b.totalWriteOffs + getNetSaleDamagedWriteOffCost(s));
+    }
+  }
+
+  if (hasExplicitSalesReturns) {
+    for (const r of salesReturns) {
+      const dmg = roundMoney(Number(r.totalDamagedCost) || 0);
+      if (dmg <= 0) continue;
+      const b = totalsByMonth.get(getMonthKey(r.returnDate));
+      if (!b) continue;
+      b.totalWriteOffs = roundMoney(b.totalWriteOffs + dmg);
+    }
   }
 
   for (const p of activePurchases) {
@@ -706,13 +770,15 @@ export function mapStaffPerformanceRows(data: ShopSnapshotData): SheetCellValue[
       txCount: 0,
     };
 
-    cur.totalSales = roundMoney(cur.totalSales + s.totalAmount);
+    const netAmt = getNetSaleAmount(s);
+    const netQty = getNetSaleQuantity(s);
+    cur.totalSales = roundMoney(cur.totalSales + netAmt);
     if (s.paymentMethod === 'Cash') {
-      cur.cashSales = roundMoney(cur.cashSales + s.totalAmount);
+      cur.cashSales = roundMoney(cur.cashSales + netAmt);
     } else {
-      cur.onlineSales = roundMoney(cur.onlineSales + s.totalAmount);
+      cur.onlineSales = roundMoney(cur.onlineSales + netAmt);
     }
-    cur.productsSold += s.totalQuantity;
+    cur.productsSold = roundStockQty(cur.productsSold + netQty);
     cur.txCount += 1;
     buckets.set(key, cur);
   }
@@ -747,6 +813,7 @@ export function getNextMonthKey(monthKey: string): string {
 export function buildDeltaDailySummaryRows(params: {
   products: Product[];
   sales: Sale[];
+  salesReturns?: SaleReturn[];
   purchases: Purchase[];
   expenses: Expense[];
   stockMovements: StockMovement[];
@@ -765,6 +832,7 @@ export function buildDeltaDailySummaryRows(params: {
   const writeOffAdjustments = (params.stockAdjustments || []).filter((a) =>
     isWriteOffAdjustmentType(a.adjustmentType)
   );
+  const salesReturns = params.salesReturns || [];
   const todayIso = params.todayIso || getKarachiDateIso();
 
   const dateSet = new Set<string>(cleanTargetDates);
@@ -773,6 +841,7 @@ export function buildDeltaDailySummaryRows(params: {
     activePurchases.length > 0 ||
     params.expenses.length > 0 ||
     writeOffAdjustments.length > 0 ||
+    salesReturns.length > 0 ||
     params.products.length > 0
   ) {
     dateSet.add(todayIso);
@@ -788,6 +857,11 @@ export function buildDeltaDailySummaryRows(params: {
   }
   for (const a of writeOffAdjustments) {
     if (a.adjustmentDate >= minTargetDate) dateSet.add(a.adjustmentDate);
+  }
+  for (const r of salesReturns) {
+    if ((Number(r.totalDamagedCost) || 0) > 0 && r.returnDate >= minTargetDate) {
+      dateSet.add(r.returnDate);
+    }
   }
 
   const productCostMap = new Map<string, number>();
@@ -845,17 +919,34 @@ export function buildDeltaDailySummaryRows(params: {
     });
   }
 
+  const hasExplicitSalesReturns = salesReturns.length > 0;
   for (const s of activeSales) {
     if (!targetDateSet.has(s.saleDate)) continue;
     const b = dailyBuckets.get(s.saleDate)!;
-    b.totalSales = roundMoney(b.totalSales + s.totalAmount);
+    const netAmt = getNetSaleAmount(s);
+    const netCost = getNetSaleCost(s);
+    const netQty = getNetSaleQuantity(s);
+    b.totalSales = roundMoney(b.totalSales + netAmt);
     if (s.paymentMethod === 'Cash') {
-      b.cashSales = roundMoney(b.cashSales + s.totalAmount);
+      b.cashSales = roundMoney(b.cashSales + netAmt);
     } else {
-      b.onlineSales = roundMoney(b.onlineSales + s.totalAmount);
+      b.onlineSales = roundMoney(b.onlineSales + netAmt);
     }
-    b.totalCost = roundMoney(b.totalCost + s.totalCost);
-    b.productsSold += s.totalQuantity;
+    b.totalCost = roundMoney(b.totalCost + netCost);
+    b.productsSold = roundStockQty(b.productsSold + netQty);
+    if (!hasExplicitSalesReturns) {
+      b.totalWriteOffs = roundMoney(b.totalWriteOffs + getNetSaleDamagedWriteOffCost(s));
+    }
+  }
+
+  if (hasExplicitSalesReturns) {
+    for (const r of salesReturns) {
+      if (!targetDateSet.has(r.returnDate)) continue;
+      const dmg = roundMoney(Number(r.totalDamagedCost) || 0);
+      if (dmg <= 0) continue;
+      const b = dailyBuckets.get(r.returnDate)!;
+      b.totalWriteOffs = roundMoney(b.totalWriteOffs + dmg);
+    }
   }
 
   for (const p of activePurchases) {
@@ -1004,13 +1095,15 @@ export function buildDeltaStaffPerformanceRows(params: {
     };
 
     if (s.status !== 'cancelled') {
-      cur.totalSales = roundMoney(cur.totalSales + s.totalAmount);
+      const netAmt = getNetSaleAmount(s);
+      const netQty = getNetSaleQuantity(s);
+      cur.totalSales = roundMoney(cur.totalSales + netAmt);
       if (s.paymentMethod === 'Cash') {
-        cur.cashSales = roundMoney(cur.cashSales + s.totalAmount);
+        cur.cashSales = roundMoney(cur.cashSales + netAmt);
       } else {
-        cur.onlineSales = roundMoney(cur.onlineSales + s.totalAmount);
+        cur.onlineSales = roundMoney(cur.onlineSales + netAmt);
       }
-      cur.productsSold += s.totalQuantity;
+      cur.productsSold = roundStockQty(cur.productsSold + netQty);
       cur.txCount += 1;
     }
 
@@ -1143,6 +1236,14 @@ export function countSheetSyncRecords(
       hasActiveDaily = true;
       if (dailyDates) dailyDates.add(a.adjustmentDate);
       if (monthlyKeys) monthlyKeys.add(getMonthKey(a.adjustmentDate));
+    }
+    const returnsList = data.salesReturns || [];
+    for (let i = 0; i < returnsList.length; i += 1) {
+      const r = returnsList[i];
+      if ((Number(r.totalDamagedCost) || 0) <= 0 || !r.returnDate) continue;
+      hasActiveDaily = true;
+      if (dailyDates) dailyDates.add(r.returnDate);
+      if (monthlyKeys) monthlyKeys.add(getMonthKey(r.returnDate));
     }
   }
 

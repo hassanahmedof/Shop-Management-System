@@ -26,6 +26,10 @@ import {
   computeMonthlyComparison,
   computeProductPerformance,
   computeYearlyComparison,
+  getNetSaleAmount,
+  getNetSaleDamagedWriteOffCost,
+  getNetSaleItemStats,
+  getNetSaleProfit,
   getStockAdjustmentWriteOffCost,
   type PeriodComparison,
 } from '../utils/analytics';
@@ -63,6 +67,7 @@ export function AnalyticsPage() {
     expenses,
     customers = [],
     customerPayments = [],
+    salesReturns = [],
     stockAdjustments = [],
     stockAdjustmentsHasMore,
     settings,
@@ -250,6 +255,27 @@ export function AnalyticsPage() {
     return stockAdjustments.filter((a) => matchingProductIds.has(a.productId));
   }, [stockAdjustments, staffId, paymentMethod, saleTypeFilter, matchingProductIds]);
 
+  const filteredSalesReturns = useMemo(() => {
+    if (!staffId && !paymentMethod && !saleTypeFilter && !matchingProductIds) {
+      return salesReturns;
+    }
+    const saleById = new Map(sales.map((s) => [s.id, s]));
+    return salesReturns.filter((r) => {
+      const linkedSale = saleById.get(r.saleId);
+      if (staffId && linkedSale && !matchesSellerFilter(linkedSale, staffId)) return false;
+      if (saleTypeFilter && linkedSale && (linkedSale.saleType || 'retail') !== saleTypeFilter) {
+        return false;
+      }
+      if (paymentMethod && r.cashRefundAmount > 0 && r.paymentMethod !== paymentMethod) {
+        return false;
+      }
+      if (matchingProductIds && !r.items.some((it) => matchingProductIds.has(it.productId))) {
+        return false;
+      }
+      return true;
+    });
+  }, [salesReturns, sales, staffId, paymentMethod, saleTypeFilter, matchingProductIds]);
+
   const perf = useMemo(
     () =>
       computeProductPerformance(products, filteredSaleItems, {
@@ -307,14 +333,16 @@ export function AnalyticsPage() {
     const prevFrom = addDaysToIso(prevTo, -(spanDays - 1));
     const minStart = tab === 'products' && prevFrom < fromDate ? prevFrom : fromDate;
     if (minStart < hotWindowCutoffIso) {
-      const cols: Array<'sales' | 'saleItems' | 'purchases' | 'expenses' | 'customerPayments'> =
+      const cols: Array<
+        'sales' | 'saleItems' | 'purchases' | 'expenses' | 'customerPayments' | 'salesReturns'
+      > =
         tab === 'pnl'
-          ? ['sales', 'saleItems', 'expenses', 'customerPayments']
+          ? ['sales', 'saleItems', 'expenses', 'customerPayments', 'salesReturns']
           : tab === 'comparison'
-            ? ['sales', 'customerPayments']
+            ? ['sales', 'customerPayments', 'salesReturns']
             : supplierId
-              ? ['sales', 'saleItems', 'purchases', 'expenses', 'customerPayments']
-              : ['sales', 'saleItems', 'customerPayments'];
+              ? ['sales', 'saleItems', 'purchases', 'expenses', 'customerPayments', 'salesReturns']
+              : ['sales', 'saleItems', 'customerPayments', 'salesReturns'];
       void ensureDateRangeLoaded(minStart, toDate, cols);
     }
   }, [tab, fromDate, toDate, supplierId, hotWindowCutoffIso, ensureDateRangeLoaded]);
@@ -337,6 +365,7 @@ export function AnalyticsPage() {
           'sales',
           'purchases',
           'expenses',
+          'salesReturns',
         ]);
       }
     }
@@ -362,6 +391,7 @@ export function AnalyticsPage() {
         'sales',
         'purchases',
         'expenses',
+        'salesReturns',
       ]);
       return;
     }
@@ -419,6 +449,7 @@ export function AnalyticsPage() {
             'sales',
             'purchases',
             'expenses',
+            'salesReturns',
           ]);
         }
       });
@@ -446,9 +477,18 @@ export function AnalyticsPage() {
         filteredPurchases,
         filteredExpenses,
         selectedMonth,
-        filteredStockAdjustments
+        filteredStockAdjustments,
+        undefined,
+        filteredSalesReturns
       ),
-    [filteredSales, filteredPurchases, filteredExpenses, selectedMonth, filteredStockAdjustments]
+    [
+      filteredSales,
+      filteredPurchases,
+      filteredExpenses,
+      selectedMonth,
+      filteredStockAdjustments,
+      filteredSalesReturns,
+    ]
   );
 
   const localYearlyComp = useMemo(
@@ -458,9 +498,18 @@ export function AnalyticsPage() {
         filteredPurchases,
         filteredExpenses,
         selectedYear,
-        filteredStockAdjustments
+        filteredStockAdjustments,
+        undefined,
+        filteredSalesReturns
       ),
-    [filteredSales, filteredPurchases, filteredExpenses, selectedYear, filteredStockAdjustments]
+    [
+      filteredSales,
+      filteredPurchases,
+      filteredExpenses,
+      selectedYear,
+      filteredStockAdjustments,
+      filteredSalesReturns,
+    ]
   );
 
   const yearlyComp = isComparisonUnfiltered && serverYearlyComp ? serverYearlyComp : localYearlyComp;
@@ -478,15 +527,32 @@ export function AnalyticsPage() {
     const periodWriteOffs = filteredStockAdjustments.filter(
       (a) => a.adjustmentDate >= fromDate && a.adjustmentDate <= toDate
     );
+    const periodSalesReturns = filteredSalesReturns.filter(
+      (r) => r.returnDate >= fromDate && r.returnDate <= toDate
+    );
 
-    const revenue = activeSales.reduce((acc, s) => roundMoney(acc + s.totalAmount), 0);
-    const cogs = activeItems.reduce((acc, i) => roundMoney(acc + i.lineCost), 0);
+    const revenue = activeSales.reduce((acc, s) => roundMoney(acc + getNetSaleAmount(s)), 0);
+    const cogs = activeItems.reduce(
+      (acc, i) => roundMoney(acc + getNetSaleItemStats(i).netLineCost),
+      0
+    );
     const grossProfit = roundMoney(revenue - cogs);
     const totalExpenses = periodExp.reduce((acc, e) => roundMoney(acc + e.amount), 0);
-    const writeOffLoss = periodWriteOffs.reduce(
+    const adjustmentWriteOffLoss = periodWriteOffs.reduce(
       (acc, a) => roundMoney(acc + getStockAdjustmentWriteOffCost(a)),
       0
     );
+    const useSalesReturnDocs = filteredSalesReturns.length > 0;
+    const damagedReturnWriteOffLoss = useSalesReturnDocs
+      ? periodSalesReturns.reduce(
+          (acc, r) => roundMoney(acc + Math.max(0, Number(r.totalDamagedCost) || 0)),
+          0
+        )
+      : activeSales.reduce(
+          (acc, s) => roundMoney(acc + getNetSaleDamagedWriteOffCost(s)),
+          0
+        );
+    const writeOffLoss = roundMoney(adjustmentWriteOffLoss + damagedReturnWriteOffLoss);
     const netProfit = roundMoney(grossProfit - totalExpenses - writeOffLoss);
     const grossMargin = revenue > 0 ? Math.round((grossProfit / revenue) * 10000) / 100 : 0;
     const netMargin = revenue > 0 ? Math.round((netProfit / revenue) * 10000) / 100 : 0;
@@ -501,7 +567,15 @@ export function AnalyticsPage() {
       grossMargin,
       netMargin,
     };
-  }, [filteredSales, filteredSaleItems, filteredExpenses, filteredStockAdjustments, fromDate, toDate]);
+  }, [
+    filteredSales,
+    filteredSaleItems,
+    filteredExpenses,
+    filteredStockAdjustments,
+    filteredSalesReturns,
+    fromDate,
+    toDate,
+  ]);
 
   const profitTrendSeries = useMemo(
     () =>
@@ -511,9 +585,19 @@ export function AnalyticsPage() {
         profitGranularity,
         fromDate,
         toDate,
-        filteredStockAdjustments
+        filteredStockAdjustments,
+        undefined,
+        filteredSalesReturns
       ),
-    [filteredSales, filteredExpenses, profitGranularity, fromDate, toDate, filteredStockAdjustments]
+    [
+      filteredSales,
+      filteredExpenses,
+      profitGranularity,
+      fromDate,
+      toDate,
+      filteredStockAdjustments,
+      filteredSalesReturns,
+    ]
   );
 
   const profitTrendSummary = useMemo(() => {
@@ -566,13 +650,15 @@ export function AnalyticsPage() {
     let wholesaleBills = 0;
     let periodBalanceDue = 0;
     for (const s of activePeriodSales) {
+      const netAmt = getNetSaleAmount(s);
+      const netProfit = getNetSaleProfit(s);
       if ((s.saleType || 'retail') === 'wholesale') {
-        wholesaleRevenue = roundMoney(wholesaleRevenue + s.totalAmount);
-        wholesaleProfit = roundMoney(wholesaleProfit + s.totalProfit);
+        wholesaleRevenue = roundMoney(wholesaleRevenue + netAmt);
+        wholesaleProfit = roundMoney(wholesaleProfit + netProfit);
         wholesaleBills += 1;
       } else {
-        retailRevenue = roundMoney(retailRevenue + s.totalAmount);
-        retailProfit = roundMoney(retailProfit + s.totalProfit);
+        retailRevenue = roundMoney(retailRevenue + netAmt);
+        retailProfit = roundMoney(retailProfit + netProfit);
         retailBills += 1;
       }
       periodBalanceDue = roundMoney(periodBalanceDue + Math.max(0, Number(s.balanceDue) || 0));

@@ -24,7 +24,13 @@ import type {
   StaffSale,
   StaffSaleLine,
 } from '../types/shop';
-import { formatDateTimeKarachi, normalizeCustomerWhatsapp, roundMoney, roundMoneyUp } from '../utils/formatters';
+import {
+  formatDateTimeKarachi,
+  normalizeCustomerWhatsapp,
+  roundMoney,
+  roundMoneyUp,
+  validateOptionalCustomerWhatsapp,
+} from '../utils/formatters';
 import {
   allocateFifoFromBatches,
   assertSaleLineValidForSaleType,
@@ -844,6 +850,10 @@ export async function createStaffSale(
   if (!input.items.length) {
     throw new Error('Add at least one product to record a sale.');
   }
+  const phoneErr = validateOptionalCustomerWhatsapp(input.customerWhatsapp);
+  if (phoneErr) {
+    throw new Error(phoneErr);
+  }
   const effectiveSaleType = getEffectiveSaleType(input.saleType);
 
   const merged = new Map<
@@ -1093,6 +1103,9 @@ export async function createStaffSale(
         err.message.includes('minimum wholesale') ||
         err.message.includes('multiples of') ||
         err.message.includes('Quantity') ||
+        err.message.includes('WhatsApp') ||
+        err.message.includes('phone') ||
+        err.message.includes('Phone') ||
         err.message.includes('permission'))
     ) {
       throw err;
@@ -1341,7 +1354,12 @@ export async function reconcileStaffSaleToOwnerLedger(
         staffId: currentSS.staffId,
         staffName: clip(currentSS.staffName, 120),
         recordedByRole: 'staff',
-        ...(cleanWhatsapp ? { customerWhatsapp: clip(cleanWhatsapp, 32) } : {}),
+        ...(cleanWhatsapp
+          ? {
+              customerWhatsapp: clip(cleanWhatsapp, 32),
+              customerWhatsappNormalized: clip(cleanWhatsapp, 32),
+            }
+          : {}),
         notes: clip(currentSS.notes, 500),
         status: currentSS.status,
         createdAt: serverTimestamp(),

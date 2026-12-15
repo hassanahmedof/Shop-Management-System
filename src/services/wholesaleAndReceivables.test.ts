@@ -644,7 +644,7 @@ describe('Wholesale + Retail Sales, Packaging Rules & Customer Receivables', () 
 
     expect(s1AfterPay.paymentStatus).toBe('paid');
     expect(s1AfterPay.balanceDue).toBe(0);
-    expect(s2AfterPay.paymentStatus).toBe('partial');
+    expect(s2AfterPay.paymentStatus).toBe('unpaid');
     expect(s2AfterPay.amountPaid).toBe(1500);
     expect(s2AfterPay.balanceDue).toBe(1500);
     expect(custAfterFifo.totalPaid).toBe(7500);
@@ -1163,15 +1163,16 @@ describe('Wholesale + Retail Sales, Packaging Rules & Customer Receivables', () 
     });
     expect(
       (state.docs.get(`shops/${SHOP_ID}/sales/${creditSaleId}`) as unknown as Sale).customerWhatsapp
-    ).toBe('+92 300 5556677');
+    ).toBe('+923005556677');
   });
 
-  it('prevents duplicate customer creation/rename using bounded indexed query without full collection scan', async () => {
+  it('prevents duplicate customer creation/update by normalized WhatsApp number using bounded indexed queries without full collection scan', async () => {
     for (let i = 1; i <= 25; i += 1) {
       state.docs.set(`shops/${SHOP_ID}/customers/c_${i}`, {
         ownerUid: SHOP_ID,
         name: `Existing Shop ${i}`,
-        phone: '03001111111',
+        phone: `0300111${String(i).padStart(4, '0')}`,
+        phoneNormalized: `+92300111${String(i).padStart(4, '0')}`,
         address: '',
         totalBilled: 0,
         totalPaid: 0,
@@ -1186,41 +1187,46 @@ describe('Wholesale + Retail Sales, Packaging Rules & Customer Receivables', () 
       address: 'Lahore',
     });
 
-    // Verify bounded query (name in candidates + limit(5)), NOT unbounded full scan returning 25 docs
+    // Verify bounded queries (phoneNormalized == +92... limit(5) and phone in candidates limit(10)), NOT unbounded full scan returning 25 docs
     const custQueries = state.getDocsLog.filter((q) => q.path === `shops/${SHOP_ID}/customers`);
-    expect(custQueries).toHaveLength(1);
+    expect(custQueries).toHaveLength(2);
     expect(custQueries[0].limitCount).toBe(5);
-    expect(custQueries[0].wheres.some((w) => w.field === 'name' && w.op === 'in')).toBe(true);
+    expect(custQueries[0].wheres.some((w) => w.field === 'phoneNormalized' && w.op === '==')).toBe(true);
+    expect(custQueries[1].limitCount).toBe(10);
+    expect(custQueries[1].wheres.some((w) => w.field === 'phone' && w.op === 'in')).toBe(true);
 
-    // Lowercase / uppercase variants blocked cleanly via bounded server query (exact, lower, Title, UPPER)
+    // Same WhatsApp in different format blocked cleanly even when customer name differs
     await expect(
       createCustomer(SHOP_ID, {
-        name: 'medplus store',
-        phone: '03009998888',
+        name: 'Different Name Pharmacy',
+        phone: '+92 300-1234567',
         address: 'Karachi',
       })
     ).rejects.toThrow(/already exists/i);
 
+    // Same customer name with a distinct WhatsApp number IS allowed (dedupe key is normalized WhatsApp, not name)
     const otherId = await createCustomer(SHOP_ID, {
-      name: 'CareFirst Pharmacy',
+      name: 'Medplus Store',
       phone: '03002223333',
       address: 'Islamabad',
     });
+    expect(otherId).toBeTruthy();
+
     await expect(
       updateCustomer(SHOP_ID, otherId, {
-        name: 'MEDPLUS STORE',
-        phone: '03002223333',
+        name: 'Medplus Store Branch 2',
+        phone: '0300 1234567',
         address: 'Islamabad',
       })
     ).rejects.toThrow(/already exists/i);
 
-    // Passed existingCustomers option detects arbitrary mixed-case duplicates (e.g. MedPlus Store) in O(n) memory without extra queries
+    // Passed existingCustomers option detects normalized WhatsApp duplicates in O(n) memory without extra queries
     state.getDocsLog = [];
     await expect(
       createCustomer(
         SHOP_ID,
-        { name: 'medplus store', phone: '03001112222', address: '' },
-        { existingCustomers: [{ id: targetId, name: 'MedPlus Store' }] }
+        { name: 'Another Store', phone: '+92 300 1234567', address: '' },
+        { existingCustomers: [{ id: targetId, name: 'Medplus Store', phone: '+923001234567' }] }
       )
     ).rejects.toThrow(/already exists/i);
     expect(state.getDocsLog).toHaveLength(0);

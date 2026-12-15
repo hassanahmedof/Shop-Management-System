@@ -313,8 +313,27 @@ export function stageValidatedSaleLedgerWrites(params: StageSaleLedgerParams): {
   let amountPaid = totalAmount;
   if (paymentMode === 'paid') {
     amountPaid = totalAmount;
-  } else if (paymentMode === 'unpaid') {
-    amountPaid = 0;
+  } else if (paymentMode === 'unpaid' || paymentMode === 'partial') {
+    if (requestedAmountPaid !== undefined) {
+      const rawPaid = Number(requestedAmountPaid);
+      if (!Number.isFinite(rawPaid) || rawPaid < 0) {
+        throw new Error('Amount paid cannot be negative.');
+      }
+      const roundedPaid = roundMoneyUp(rawPaid);
+      if (roundedPaid > totalAmount) {
+        throw new Error(
+          `Amount paid (PKR ${roundedPaid}) cannot exceed sale total (PKR ${totalAmount}).`
+        );
+      }
+      if (totalAmount > 0 && roundedPaid >= totalAmount) {
+        throw new Error(
+          `Amount paid (PKR ${roundedPaid}) equals sale total (PKR ${totalAmount}). Select Paid status for full settlement.`
+        );
+      }
+      amountPaid = roundedPaid;
+    } else {
+      amountPaid = 0;
+    }
   } else if (requestedAmountPaid !== undefined) {
     const rawPaid = Number(requestedAmountPaid);
     if (!Number.isFinite(rawPaid) || rawPaid < 0) {
@@ -329,15 +348,15 @@ export function stageValidatedSaleLedgerWrites(params: StageSaleLedgerParams): {
     amountPaid = roundedPaid;
   }
   const balanceDue = roundMoneyUp(Math.max(0, totalAmount - amountPaid));
-  const paymentStatus: SalePaymentStatus =
-    balanceDue === 0 ? 'paid' : amountPaid > 0 ? 'partial' : 'unpaid';
+  const paymentStatus: SalePaymentStatus = balanceDue === 0 ? 'paid' : 'unpaid';
 
   const hasCustomerWrite = Boolean(customer && customerRef);
   if (balanceDue > 0 && !hasCustomerWrite) {
-    throw new Error('Please select a customer for partial or unpaid credit sales.');
+    throw new Error('Please select a customer for unpaid credit sales.');
   }
+  const existingCustomerPhone = customer?.phoneNormalized || customer?.phone;
   if (balanceDue > 0) {
-    const phoneErr = validateRequiredCustomerPhone(customerWhatsapp, customer?.phone);
+    const phoneErr = validateRequiredCustomerPhone(customerWhatsapp, existingCustomerPhone);
     if (phoneErr) {
       throw new Error(phoneErr);
     }
@@ -406,7 +425,9 @@ export function stageValidatedSaleLedgerWrites(params: StageSaleLedgerParams): {
 
   const totalProfit = roundMoney(totalAmount - totalCost);
   const saleDateTime = formatDateTimeKarachi(new Date());
-  const cleanWhatsapp = normalizeCustomerWhatsapp(customerWhatsapp);
+  const cleanWhatsapp =
+    normalizeCustomerWhatsapp(customerWhatsapp) ||
+    normalizeCustomerWhatsapp(existingCustomerPhone);
 
   tx.set(saleRef, {
     ownerUid: uid,
@@ -427,7 +448,12 @@ export function stageValidatedSaleLedgerWrites(params: StageSaleLedgerParams): {
     staffId: sellerId,
     staffName: sellerName,
     recordedByRole,
-    ...(cleanWhatsapp ? { customerWhatsapp: clip(cleanWhatsapp, 32) } : {}),
+    ...(cleanWhatsapp
+      ? {
+          customerWhatsapp: clip(cleanWhatsapp, 32),
+          customerWhatsappNormalized: clip(cleanWhatsapp, 32),
+        }
+      : {}),
     notes: clip(notes, 500),
     status: 'completed',
     createdAt: serverTimestamp(),

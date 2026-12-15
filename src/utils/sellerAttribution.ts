@@ -393,15 +393,22 @@ export function computeSellerPerformanceBreakdown(params: {
     if (roleType === 'owner_admin' && s.staffName && !isGenericOwnerLabel(s.staffName)) {
       row.sellerLabel = formatSaleSellerLabel(s);
     }
+    const netQty = roundStockQty(Math.max(0, (s.totalQuantity || 0) - (s.returnedQuantity || 0)));
+    const netRevenue = roundMoney(Math.max(0, (s.totalAmount || 0) - (s.returnedAmount || 0)));
+    const netCost = roundMoney(Math.max(0, (s.totalCost || 0) - (s.returnedCost || 0)));
+    const netProfit = roundMoney(
+      (s.totalProfit ?? roundMoney((s.totalAmount || 0) - (s.totalCost || 0))) -
+        (s.returnedProfit || 0)
+    );
     row.orders += 1;
-    row.unitsSold = roundStockQty(row.unitsSold + s.totalQuantity);
-    row.revenue = roundMoney(row.revenue + s.totalAmount);
-    row.cost = roundMoney(row.cost + s.totalCost);
-    row.grossProfit = roundMoney(row.grossProfit + s.totalProfit);
+    row.unitsSold = roundStockQty(row.unitsSold + netQty);
+    row.revenue = roundMoney(row.revenue + netRevenue);
+    row.cost = roundMoney(row.cost + netCost);
+    row.grossProfit = roundMoney(row.grossProfit + netProfit);
     if (s.paymentMethod === 'Cash') {
-      row.cashTotal = roundMoney(row.cashTotal + s.totalAmount);
+      row.cashTotal = roundMoney(row.cashTotal + netRevenue);
     } else {
-      row.onlineTotal = roundMoney(row.onlineTotal + s.totalAmount);
+      row.onlineTotal = roundMoney(row.onlineTotal + netRevenue);
     }
   }
 

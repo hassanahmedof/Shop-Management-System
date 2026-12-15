@@ -46,6 +46,7 @@ import { recordPerfMetric, startPerfTimer } from '../utils/perfMonitor';
 import { formatOwnerAdminLabel, OWNER_PRIMARY_ID } from '../utils/sellerAttribution';
 import { enqueueSheetsBackgroundTask } from './backgroundTaskQueue';
 import { scheduleCatalogProjectionSync } from './catalogProjectionService';
+import { resolveOrCreateCustomerForSale } from './customerService';
 import { notifyDiscordTransaction } from './discordNotificationService';
 import { fetchCandidateActiveBatchIdsWithStats } from './inventoryBatchService';
 import {
@@ -175,6 +176,7 @@ export async function createSale(
     saleType?: SaleType;
     paymentMethod: PaymentMethod;
     customerId?: string;
+    customerName?: string;
     paymentMode?: SalePaymentStatus;
     amountPaid?: number;
     customerWhatsapp?: string;
@@ -187,6 +189,7 @@ export async function createSale(
     activeBatchIds?: string[];
     expectedStockByProduct?: Record<string, number>;
     hasMoreActiveBatchesByProduct?: Record<string, boolean>;
+    existingCustomers?: Customer[];
     recordedBy?: {
       staffId?: string;
       staffName?: string;
@@ -197,12 +200,31 @@ export async function createSale(
     throw new Error('Add at least one product to record a sale.');
   }
   const effectiveSaleType = getEffectiveSaleType(input.saleType);
-  const cleanCustomerId = (input.customerId || '').trim();
-  if (
-    (input.paymentMode === 'unpaid' || input.paymentMode === 'partial') &&
-    !cleanCustomerId
-  ) {
-    throw new Error('Please select a customer for partial or unpaid credit sales.');
+  const initialCustomerId = (input.customerId || '').trim();
+  const isCreditSale = input.paymentMode === 'unpaid' || input.paymentMode === 'partial';
+
+  let cleanCustomerId = initialCustomerId;
+  let effectiveWhatsapp = input.customerWhatsapp;
+  if (!cleanCustomerId && (input.customerWhatsapp?.trim() || input.customerName?.trim())) {
+    const resolved = await resolveOrCreateCustomerForSale(
+      uid,
+      {
+        customerName: input.customerName,
+        customerWhatsapp: input.customerWhatsapp,
+        isCreditSale,
+      },
+      { existingCustomers: options?.existingCustomers }
+    );
+    if (resolved.customerId) {
+      cleanCustomerId = resolved.customerId;
+    }
+    if (!effectiveWhatsapp && resolved.whatsappToSave) {
+      effectiveWhatsapp = resolved.whatsappToSave;
+    }
+  }
+
+  if (isCreditSale && !cleanCustomerId) {
+    throw new Error('Please select a customer for unpaid credit sales.');
   }
 
   const stopCreateTotal = startPerfTimer();
@@ -464,7 +486,7 @@ export async function createSale(
           requestedAmountPaid: input.amountPaid,
           customer,
           customerRef,
-          customerWhatsapp: input.customerWhatsapp,
+          customerWhatsapp: effectiveWhatsapp,
           notes: input.notes,
           sellerId,
           sellerName,
@@ -648,6 +670,11 @@ export async function editSale(
   if (sale.status === 'cancelled') {
     throw new Error('Cancelled sales cannot be edited.');
   }
+  if (roundMoneyUp(sale.returnedAmount || 0) > 0) {
+    throw new Error(
+      'Cannot edit this sale because sales returns have already been recorded against it.'
+    );
+  }
   if (!updated.items.length) {
     throw new Error('A sale must contain at least one product.');
   }
@@ -667,7 +694,7 @@ export async function editSale(
     (updated.paymentMode === 'unpaid' || updated.paymentMode === 'partial') &&
     !targetCustomerId
   ) {
-    throw new Error('Please select a customer for partial or unpaid credit sales.');
+    throw new Error('Please select a customer for unpaid credit sales.');
   }
 
   const allowStockOverride = Boolean(options?.allowStockOverride);
@@ -795,6 +822,11 @@ export async function editSale(
           }
 
           const liveSale = { id: saleSnap.id, ...(saleSnap.data() as Omit<Sale, 'id'>) };
+          if (roundMoneyUp(liveSale.returnedAmount || 0) > 0) {
+            throw new Error(
+              'Cannot edit this sale because sales returns have already been recorded against it.'
+            );
+          }
           const liveOldCustomerId = (liveSale.customerId || '').trim();
           const livePaymentState = extractComparableSalePaymentState(liveSale);
           if (
@@ -1094,8 +1126,27 @@ export async function editSale(
       let nextPaid = totalAmount;
       if (updated.paymentMode === 'paid') {
         nextPaid = totalAmount;
-      } else if (updated.paymentMode === 'unpaid') {
-        nextPaid = 0;
+      } else if (updated.paymentMode === 'unpaid' || updated.paymentMode === 'partial') {
+        if (updated.amountPaid !== undefined) {
+          const rawPaid = Number(updated.amountPaid);
+          if (!Number.isFinite(rawPaid) || rawPaid < 0) {
+            throw new Error('Amount paid cannot be negative.');
+          }
+          const roundedPaid = roundMoneyUp(rawPaid);
+          if (roundedPaid > totalAmount) {
+            throw new Error(
+              `Amount paid (PKR ${roundedPaid}) cannot exceed sale total (PKR ${totalAmount}).`
+            );
+          }
+          if (totalAmount > 0 && roundedPaid >= totalAmount) {
+            throw new Error(
+              `Amount paid (PKR ${roundedPaid}) equals sale total (PKR ${totalAmount}). Select Paid status for full settlement.`
+            );
+          }
+          nextPaid = roundedPaid;
+        } else {
+          nextPaid = 0;
+        }
       } else if (updated.amountPaid !== undefined) {
         const rawPaid = Number(updated.amountPaid);
         if (!Number.isFinite(rawPaid) || rawPaid < 0) {
@@ -1115,20 +1166,20 @@ export async function editSale(
       }
 
       const nextDue = roundMoneyUp(Math.max(0, totalAmount - nextPaid));
-      const nextPaymentStatus: SalePaymentStatus =
-        nextDue === 0 ? 'paid' : nextPaid > 0 ? 'partial' : 'unpaid';
+      const nextPaymentStatus: SalePaymentStatus = nextDue === 0 ? 'paid' : 'unpaid';
 
       if (nextDue > 0 && !targetCustomerId) {
-        throw new Error('Please select a customer for partial or unpaid credit sales.');
+        throw new Error('Please select a customer for unpaid credit sales.');
       }
 
       const targetCustomer = targetCustomerId ? customerMap.get(targetCustomerId) || null : null;
       const oldCustomer = oldCustomerId ? customerMap.get(oldCustomerId) || null : null;
+      const targetCustPhone = targetCustomer?.phoneNormalized || targetCustomer?.phone;
 
       if (nextDue > 0) {
         const phoneErr = validateRequiredCustomerPhone(
           updated.customerWhatsapp,
-          targetCustomer?.phone
+          targetCustPhone
         );
         if (phoneErr) {
           throw new Error(phoneErr);
@@ -1197,13 +1248,22 @@ export async function editSale(
       }
 
       const totalProfit = roundMoney(totalAmount - totalCost);
-      const cleanWhatsapp = normalizeCustomerWhatsapp(updated.customerWhatsapp);
+      const cleanWhatsapp =
+        normalizeCustomerWhatsapp(updated.customerWhatsapp) ||
+        normalizeCustomerWhatsapp(targetCustPhone);
       const existingSaleWhatsapp = liveSale.customerWhatsapp;
+      const existingSaleWhatsappNorm = liveSale.customerWhatsappNormalized;
       const whatsappPatch = cleanWhatsapp
-        ? { customerWhatsapp: clip(cleanWhatsapp, 32) }
-        : existingSaleWhatsapp !== undefined
-        ? { customerWhatsapp: deleteField() }
-        : {};
+        ? {
+            customerWhatsapp: clip(cleanWhatsapp, 32),
+            customerWhatsappNormalized: clip(cleanWhatsapp, 32),
+          }
+        : {
+            ...(existingSaleWhatsapp !== undefined ? { customerWhatsapp: deleteField() } : {}),
+            ...(existingSaleWhatsappNorm !== undefined
+              ? { customerWhatsappNormalized: deleteField() }
+              : {}),
+          };
       const customerPatch = targetCustomer
         ? { customerId: targetCustomer.id, customerName: clip(targetCustomer.name, 150) }
         : {
@@ -1325,7 +1385,8 @@ export async function editSale(
         err.message.includes('phone') ||
         err.message.includes('Phone') ||
         err.message.includes('changed concurrently') ||
-        err.message.includes('already been collected'))
+        err.message.includes('already been collected') ||
+        err.message.includes('sales returns'))
     ) {
       throw err;
     }
@@ -1335,6 +1396,11 @@ export async function editSale(
 
 export async function cancelSale(uid: string, sale: Sale, reason = 'Cancelled by owner'): Promise<void> {
   if (sale.status === 'cancelled') return;
+  if (roundMoneyUp(sale.returnedAmount || 0) > 0) {
+    throw new Error(
+      'Cannot cancel this sale because sales returns have already been recorded against it.'
+    );
+  }
 
   const cleanCustomerId = (sale.customerId || '').trim();
   if (await hasCollectedPaymentsForSale(uid, cleanCustomerId, sale.id, sale)) {
@@ -1373,6 +1439,11 @@ export async function cancelSale(uid: string, sale: Sale, reason = 'Cancelled by
             throw new Error('Sale is already cancelled.');
           }
           const liveSale = { id: saleSnap.id, ...(saleSnap.data() as Omit<Sale, 'id'>) };
+          if (roundMoneyUp(liveSale.returnedAmount || 0) > 0) {
+            throw new Error(
+              'Cannot cancel this sale because sales returns have already been recorded against it.'
+            );
+          }
           const livePaymentState = extractComparableSalePaymentState(liveSale);
           if (
             (liveSale.customerId || '').trim() !== cleanCustomerId ||
@@ -1462,6 +1533,7 @@ export async function cancelSale(uid: string, sale: Sale, reason = 'Cancelled by
       err instanceof Error &&
       (err.message.includes('already cancelled') ||
         err.message.includes('already been collected') ||
+        err.message.includes('sales returns') ||
         err.message.includes('changed concurrently'))
     ) {
       throw err;

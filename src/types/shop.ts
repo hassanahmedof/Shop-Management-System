@@ -9,6 +9,8 @@ export type MovementType =
   | 'sale'
   | 'sale_edit'
   | 'sale_cancel'
+  | 'sale_return'
+  | 'sale_return_damaged'
   | 'purchase'
   | 'purchase_cancel'
   | 'purchase_return'
@@ -167,6 +169,7 @@ export interface Product {
   wholesaleMinQty?: number;
   wholesaleMultipleQty?: number;
   currentStock: number;
+  damagedStock?: number;
   minStockLevel: number;
   maxStockLevel: number;
   unit: string;
@@ -238,13 +241,28 @@ export interface Customer {
   ownerUid: string;
   name: string;
   phone: string;
+  phoneNormalized?: string;
   address: string;
   creditLimit?: number;
   totalBilled: number;
   totalPaid: number;
   outstandingBalance: number;
+  creditBalance?: number;
+  totalReturned?: number;
+  totalRefundedCash?: number;
+  totalCreditIssued?: number;
+  totalCreditApplied?: number;
   notes: string;
   isActive?: boolean;
+  createdAt?: Timestamp;
+  updatedAt?: Timestamp;
+}
+
+export interface CustomerPhoneLock {
+  id: string;
+  ownerUid: string;
+  customerId: string;
+  phoneNormalized: string;
   createdAt?: Timestamp;
   updatedAt?: Timestamp;
 }
@@ -286,6 +304,16 @@ export interface Sale {
   amountPaid?: number;
   balanceDue?: number;
   paymentStatus?: SalePaymentStatus;
+  creditApplied?: number;
+  appliedCustomerCreditIds?: string[];
+  returnedAmount?: number;
+  returnedCost?: number;
+  returnedDamagedCost?: number;
+  returnedProfit?: number;
+  returnedQuantity?: number;
+  returnedDueReduced?: number;
+  cashRefunded?: number;
+  creditIssued?: number;
   totalAmount: number;
   totalCost: number;
   totalProfit: number;
@@ -295,6 +323,7 @@ export interface Sale {
   staffName?: string;
   recordedByRole?: 'owner' | 'staff' | 'website';
   customerWhatsapp?: string;
+  customerWhatsappNormalized?: string;
   notes: string;
   status: TransactionStatus;
   createdAt?: Timestamp;
@@ -324,9 +353,96 @@ export interface SaleItem {
   lineCost: number;
   lineProfit: number;
   batchAllocations?: BatchAllocation[];
+  returnedBaseQty?: number;
+  returnedSaleableBaseQty?: number;
+  returnedDamagedBaseQty?: number;
+  returnedAmount?: number;
   staffId?: string;
   staffName?: string;
   status: TransactionStatus;
+  createdAt?: Timestamp;
+  updatedAt?: Timestamp;
+}
+
+export type SaleReturnCondition = 'saleable' | 'damaged';
+
+export type SaleReturnRefundMethod =
+  | 'due_reduction'
+  | 'cash_refund'
+  | 'customer_credit'
+  | 'mixed';
+
+export interface SaleReturnItem {
+  productId: string;
+  productName: string;
+  saleItemId: string;
+  condition: SaleReturnCondition;
+  unitName: string;
+  unitQuantity: number;
+  conversionFactor: number;
+  baseQuantity: number;
+  salePricePerSelectedUnit: number;
+  unitCostInBase: number;
+  lineTotal: number;
+  lineCost: number;
+  restockedBaseQty: number;
+  damagedBaseQty: number;
+  batchAllocations?: BatchAllocation[];
+  reason: string;
+}
+
+export interface SaleReturn {
+  id: string;
+  ownerUid: string;
+  returnNumber: string;
+  returnDate: string; // YYYY-MM-DD
+  saleId: string;
+  saleNumber: string;
+  saleDate: string; // YYYY-MM-DD
+  saleType?: SaleType;
+  customerId?: string;
+  customerName?: string;
+  customerWhatsapp?: string;
+  refundMethod: SaleReturnRefundMethod;
+  paymentMethod: PaymentMethod;
+  totalReturnAmount: number;
+  dueReductionAmount: number;
+  cashRefundAmount: number;
+  customerCreditAmount: number;
+  customerCreditId?: string;
+  totalBaseQuantity: number;
+  saleableBaseQuantity: number;
+  damagedBaseQuantity: number;
+  totalCostRestored: number;
+  totalDamagedCost: number;
+  itemCount: number;
+  items: SaleReturnItem[];
+  clientRequestId?: string;
+  notes: string;
+  status: 'completed';
+  createdAt?: Timestamp;
+}
+
+export type CustomerCreditStatus = 'available' | 'partial' | 'exhausted';
+
+export interface CustomerCredit {
+  id: string;
+  ownerUid: string;
+  creditNumber: string;
+  creditDate: string; // YYYY-MM-DD
+  customerId: string;
+  customerName: string;
+  sourceReturnId: string;
+  sourceReturnNumber: string;
+  sourceSaleId: string;
+  sourceSaleNumber: string;
+  originalAmount: number;
+  remainingAmount: number;
+  usedAmount: number;
+  status: CustomerCreditStatus;
+  appliedSaleIds: string[];
+  appliedPaymentIds?: string[];
+  notes: string;
   createdAt?: Timestamp;
   updatedAt?: Timestamp;
 }

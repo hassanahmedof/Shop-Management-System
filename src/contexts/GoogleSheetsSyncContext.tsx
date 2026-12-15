@@ -76,6 +76,7 @@ import {
 } from '../services/sheetsQueueService';
 import type {
   Customer,
+  CustomerCredit,
   CustomerPayment,
   Expense,
   GoogleSheetsIntegration,
@@ -83,6 +84,7 @@ import type {
   PurchaseItem,
   Sale,
   SaleItem,
+  SaleReturn,
   SheetsSyncJob,
   StockAdjustment,
   StockMovement,
@@ -113,6 +115,7 @@ export interface ModuleSignatures {
   products: string;
   sales: string;
   saleItems: string;
+  salesReturns: string;
   purchases: string;
   purchaseItems: string;
   expenses: string;
@@ -154,6 +157,9 @@ export function filterSnapshotForHotSignatures(
     products: data.products,
     sales: data.sales.filter((s) => !s.saleDate || s.saleDate >= hotCutoffIso),
     saleItems: data.saleItems.filter((i) => !i.saleDate || i.saleDate >= hotCutoffIso),
+    salesReturns: (data.salesReturns || []).filter(
+      (r) => !r.returnDate || r.returnDate >= hotCutoffIso
+    ),
     purchases: data.purchases.filter(
       (p) => !p.purchaseDate || p.purchaseDate >= hotCutoffIso || (Number(p.balanceDue) || 0) > 0
     ),
@@ -187,6 +193,8 @@ export function computeSignaturesIncremental(
   const prevCustomers = prevData?.customers || [];
   const customerPayments = data.customerPayments || [];
   const prevCustomerPayments = prevData?.customerPayments || [];
+  const salesReturns = data.salesReturns || [];
+  const prevSalesReturns = prevData?.salesReturns || [];
 
   return {
     products:
@@ -195,7 +203,7 @@ export function computeSignaturesIncremental(
         : data.products
             .map(
               (p) =>
-                `${p.id}:${p.name}:${p.currentStock}:${p.purchasePrice}:${p.salePrice}:${p.wholesalePrice}:${p.isActive}:${tsKey(p.updatedAt)}`
+                `${p.id}:${p.name}:${p.currentStock}:${p.damagedStock ?? 0}:${p.purchasePrice}:${p.salePrice}:${p.wholesalePrice}:${p.isActive}:${tsKey(p.updatedAt)}`
             )
             .join('|'),
     sales:
@@ -204,7 +212,7 @@ export function computeSignaturesIncremental(
         : data.sales
             .map(
               (s) =>
-                `${s.id}:${s.saleDate}:${s.saleType || 'retail'}:${s.customerId || ''}:${s.totalAmount}:${s.amountPaid ?? ''}:${s.balanceDue ?? ''}:${s.paymentStatus || ''}:${s.paymentMethod}:${s.status}:${s.customerWhatsapp || ''}:${s.notes}:${tsKey(s.updatedAt)}`
+                `${s.id}:${s.saleDate}:${s.saleType || 'retail'}:${s.customerId || ''}:${s.totalAmount}:${s.amountPaid ?? ''}:${s.balanceDue ?? ''}:${s.paymentStatus || ''}:${s.returnedAmount ?? 0}:${s.returnedDueReduced ?? 0}:${s.cashRefunded ?? 0}:${s.creditIssued ?? 0}:${s.creditApplied ?? 0}:${s.paymentMethod}:${s.status}:${s.customerWhatsapp || ''}:${s.customerWhatsappNormalized || ''}:${s.notes}:${tsKey(s.updatedAt)}`
             )
             .join('|'),
     saleItems:
@@ -213,7 +221,16 @@ export function computeSignaturesIncremental(
         : data.saleItems
             .map(
               (i) =>
-                `${i.id}:${i.saleId}:${i.saleType || 'retail'}:${i.quantity}:${i.lineTotal}:${i.purchasePriceAtSale}:${i.status}:${tsKey(i.updatedAt)}`
+                `${i.id}:${i.saleId}:${i.saleType || 'retail'}:${i.quantity}:${i.lineTotal}:${i.purchasePriceAtSale}:${i.returnedBaseQty ?? 0}:${i.returnedAmount ?? 0}:${i.status}:${tsKey(i.updatedAt)}`
+            )
+            .join('|'),
+    salesReturns:
+      prevData && prevSigs && prevSalesReturns === salesReturns
+        ? prevSigs.salesReturns
+        : salesReturns
+            .map(
+              (r) =>
+                `${r.id}:${r.returnDate}:${r.saleId}:${r.totalReturnAmount}:${r.totalDamagedCost}:${r.status}`
             )
             .join('|'),
     purchases:
@@ -270,7 +287,7 @@ export function computeSignaturesIncremental(
         : customers
             .map(
               (c) =>
-                `${c.id}:${c.name}:${c.phone}:${c.creditLimit ?? ''}:${c.totalBilled}:${c.totalPaid}:${c.outstandingBalance}:${c.isActive !== false}:${tsKey(c.updatedAt)}`
+                `${c.id}:${c.name}:${c.phone}:${c.phoneNormalized || ''}:${c.creditLimit ?? ''}:${c.totalBilled}:${c.totalPaid}:${c.outstandingBalance}:${c.creditBalance ?? 0}:${c.totalReturned ?? 0}:${c.isActive !== false}:${tsKey(c.updatedAt)}`
             )
             .join('|'),
     customerPayments:
@@ -317,6 +334,16 @@ export function getDirtyTabsFromSigDiff(
     dirty.add('Daily Summary');
     dirty.add('Monthly Summary');
     dirty.add('Staff Performance');
+  }
+  if (prev.salesReturns !== next.salesReturns) {
+    dirty.add('Sales');
+    dirty.add('Sales Details');
+    dirty.add('Daily Summary');
+    dirty.add('Monthly Summary');
+    dirty.add('Staff Performance');
+    dirty.add('Customers');
+    dirty.add('Products');
+    dirty.add('Inventory');
   }
   if (prev.purchases !== next.purchases || prev.purchaseItems !== next.purchaseItems) {
     dirty.add('Purchases');
@@ -437,7 +464,7 @@ export function detectHotWindowDelta(
     prevHot.products,
     nextHot.products,
     (p) =>
-      `${p.name}:${p.currentStock}:${p.purchasePrice}:${p.salePrice}:${p.wholesalePrice}:${p.isActive}:${tsKey(p.updatedAt)}`,
+      `${p.name}:${p.currentStock}:${p.damagedStock ?? 0}:${p.purchasePrice}:${p.salePrice}:${p.wholesalePrice}:${p.isActive}:${tsKey(p.updatedAt)}`,
     (p) => addId('product', p.id),
     (p) => {
       addDel('Products', p.id);
@@ -449,7 +476,7 @@ export function detectHotWindowDelta(
     prevHot.sales,
     nextHot.sales,
     (s) =>
-      `${s.saleDate}:${s.saleType || 'retail'}:${s.customerId || ''}:${s.totalAmount}:${s.amountPaid ?? ''}:${s.balanceDue ?? ''}:${s.paymentStatus || ''}:${s.paymentMethod}:${s.status}:${s.customerWhatsapp || ''}:${s.notes}:${tsKey(s.updatedAt)}`,
+      `${s.saleDate}:${s.saleType || 'retail'}:${s.customerId || ''}:${s.totalAmount}:${s.amountPaid ?? ''}:${s.balanceDue ?? ''}:${s.paymentStatus || ''}:${s.returnedAmount ?? 0}:${s.returnedDueReduced ?? 0}:${s.cashRefunded ?? 0}:${s.creditIssued ?? 0}:${s.creditApplied ?? 0}:${s.paymentMethod}:${s.status}:${s.customerWhatsapp || ''}:${s.customerWhatsappNormalized || ''}:${s.notes}:${tsKey(s.updatedAt)}`,
     (s, prev) => {
       addId('sale', s.id);
       if (s.saleDate) dates.add(s.saleDate);
@@ -469,7 +496,7 @@ export function detectHotWindowDelta(
     prevHot.saleItems,
     nextHot.saleItems,
     (i) =>
-      `${i.saleId}:${i.saleDate}:${i.saleType || 'retail'}:${i.quantity}:${i.lineTotal}:${i.purchasePriceAtSale}:${i.status}:${tsKey(i.updatedAt)}`,
+      `${i.saleId}:${i.saleDate}:${i.saleType || 'retail'}:${i.quantity}:${i.lineTotal}:${i.purchasePriceAtSale}:${i.returnedBaseQty ?? 0}:${i.returnedAmount ?? 0}:${i.status}:${tsKey(i.updatedAt)}`,
     (i, prev) => {
       if (i.saleId) addId('sale', i.saleId);
       if (i.saleDate) dates.add(i.saleDate);
@@ -482,6 +509,21 @@ export function detectHotWindowDelta(
         addDel('Sales Details', prev.id);
         if (prev.saleDate) dates.add(prev.saleDate);
       }
+    }
+  );
+
+  diffCollection(
+    prevHot.salesReturns || [],
+    nextHot.salesReturns || [],
+    (r) => `${r.returnDate}:${r.saleId}:${r.totalReturnAmount}:${r.totalDamagedCost}:${r.status}`,
+    (r) => {
+      if (r.saleId) addId('sale', r.saleId);
+      if (r.customerId) addId('customer', r.customerId);
+      if (r.returnDate) dates.add(r.returnDate);
+      if (r.saleDate && (!hotCutoffIso || r.saleDate >= hotCutoffIso)) dates.add(r.saleDate);
+    },
+    (prev) => {
+      if (prev.returnDate) dates.add(prev.returnDate);
     }
   );
 
@@ -587,7 +629,7 @@ export function detectHotWindowDelta(
     prevHot.customers || [],
     nextHot.customers || [],
     (c) =>
-      `${c.name}:${c.phone}:${c.creditLimit ?? ''}:${c.totalBilled}:${c.totalPaid}:${c.outstandingBalance}:${c.isActive !== false}:${tsKey(c.updatedAt)}`,
+      `${c.name}:${c.phone}:${c.phoneNormalized || ''}:${c.creditLimit ?? ''}:${c.totalBilled}:${c.totalPaid}:${c.outstandingBalance}:${c.creditBalance ?? 0}:${c.totalReturned ?? 0}:${c.isActive !== false}:${tsKey(c.updatedAt)}`,
     (c) => addId('customer', c.id),
     (prev) => addDel('Customers', prev.id)
   );
@@ -840,6 +882,8 @@ export function GoogleSheetsSyncProvider({
     products: [],
     sales: [],
     saleItems: [],
+    salesReturns: [],
+    customerCredits: [],
     purchases: [],
     purchaseItems: [],
     expenses: [],
@@ -856,6 +900,8 @@ export function GoogleSheetsSyncProvider({
     products: shopData.products,
     sales: shopData.sales,
     saleItems: shopData.saleItems,
+    salesReturns: shopData.salesReturns,
+    customerCredits: shopData.customerCredits,
     purchases: shopData.purchases,
     purchaseItems: shopData.purchaseItems,
     expenses: shopData.expenses,
@@ -1325,6 +1371,7 @@ export function GoogleSheetsSyncProvider({
 
           let mergedSales = snapshot.sales;
           let mergedSaleItems = snapshot.saleItems;
+          let mergedSalesReturns = snapshot.salesReturns || [];
           let mergedPurchases = snapshot.purchases;
           let mergedPurchaseItems = snapshot.purchaseItems;
           let mergedExpenses = snapshot.expenses;
@@ -1462,10 +1509,17 @@ export function GoogleSheetsSyncProvider({
               syncedTabSet.has('Stock Movements'))
           ) {
             const rangeTo = hotCutoffIso > todayIso ? hotCutoffIso : todayIso;
-            const [rSales, rPurchases, rExpenses, rMovements] = await Promise.all([
+            const [rSales, rReturns, rPurchases, rExpenses, rMovements] = await Promise.all([
               fetchDateRangeCollection<Sale>(shopId, 'sales', 'saleDate', minTargetDate, rangeTo).catch(
                 () => []
               ),
+              fetchDateRangeCollection<SaleReturn>(
+                shopId,
+                'salesReturns',
+                'returnDate',
+                minTargetDate,
+                rangeTo
+              ).catch(() => []),
               fetchDateRangeCollection<Purchase>(
                 shopId,
                 'purchases',
@@ -1489,6 +1543,7 @@ export function GoogleSheetsSyncProvider({
               ).catch(() => []),
             ]);
             mergedSales = mergeLedgerCollections(mergedSales, rSales);
+            mergedSalesReturns = mergeLedgerCollections(mergedSalesReturns, rReturns);
             mergedPurchases = mergeLedgerCollections(mergedPurchases, rPurchases);
             mergedExpenses = mergeLedgerCollections(mergedExpenses, rExpenses);
             mergedMovements = mergeLedgerCollections(mergedMovements, rMovements);
@@ -1661,6 +1716,7 @@ export function GoogleSheetsSyncProvider({
             deltaPayload['Daily Summary'] = buildDeltaDailySummaryRows({
               products: snapshot.products,
               sales: mergedSales,
+              salesReturns: mergedSalesReturns,
               purchases: mergedPurchases,
               expenses: mergedExpenses,
               stockMovements: mergedMovements,
@@ -1800,16 +1856,29 @@ export function GoogleSheetsSyncProvider({
 
           if (
             tabsToSync.some(
-              (t) => t === 'Customers' || t === 'Customer Payments' || t === 'Sales'
+              (t) =>
+                t === 'Customers' ||
+                t === 'Customer Payments' ||
+                t === 'Sales' ||
+                t === 'Daily Summary' ||
+                t === 'Monthly Summary'
             )
           ) {
             try {
-              const [custRes, payRes] = await Promise.all([
+              const [custRes, payRes, retRes, creditRes] = await Promise.all([
                 fetchAllDocsPaginated<Customer>(shopId, 'customers', undefined, {
                   pageSize: EXPORT_PAGINATION_SIZE,
                   verifyCount: false,
                 }),
                 fetchAllDocsPaginated<CustomerPayment>(shopId, 'customerPayments', undefined, {
+                  pageSize: EXPORT_PAGINATION_SIZE,
+                  verifyCount: false,
+                }),
+                fetchAllDocsPaginated<SaleReturn>(shopId, 'salesReturns', undefined, {
+                  pageSize: EXPORT_PAGINATION_SIZE,
+                  verifyCount: false,
+                }),
+                fetchAllDocsPaginated<CustomerCredit>(shopId, 'customerCredits', undefined, {
                   pageSize: EXPORT_PAGINATION_SIZE,
                   verifyCount: false,
                 }),
@@ -1820,6 +1889,14 @@ export function GoogleSheetsSyncProvider({
                 customerPayments: mergeByIdKeepingPrimary(
                   baseSnapshot.customerPayments || [],
                   payRes.items
+                ),
+                salesReturns: mergeByIdKeepingPrimary(
+                  baseSnapshot.salesReturns || [],
+                  retRes.items
+                ),
+                customerCredits: mergeByIdKeepingPrimary(
+                  baseSnapshot.customerCredits || [],
+                  creditRes.items
                 ),
               };
             } catch {
@@ -2475,8 +2552,10 @@ export function GoogleSheetsSyncProvider({
         }
         let allCustomers = snapshot.customers || [];
         let allCustomerPayments = snapshot.customerPayments || [];
+        let allSalesReturns = snapshot.salesReturns || [];
+        let allCustomerCredits = snapshot.customerCredits || [];
         try {
-          const [custRes, payRes] = await Promise.all([
+          const [custRes, payRes, retRes, creditRes] = await Promise.all([
             fetchAllDocsPaginated<Customer>(shopId, 'customers', undefined, {
               pageSize: EXPORT_PAGINATION_SIZE,
               verifyCount: false,
@@ -2485,16 +2564,28 @@ export function GoogleSheetsSyncProvider({
               pageSize: EXPORT_PAGINATION_SIZE,
               verifyCount: false,
             }),
+            fetchAllDocsPaginated<SaleReturn>(shopId, 'salesReturns', undefined, {
+              pageSize: EXPORT_PAGINATION_SIZE,
+              verifyCount: false,
+            }),
+            fetchAllDocsPaginated<CustomerCredit>(shopId, 'customerCredits', undefined, {
+              pageSize: EXPORT_PAGINATION_SIZE,
+              verifyCount: false,
+            }),
           ]);
           allCustomers = mergeByIdKeepingPrimary(allCustomers, custRes.items);
           allCustomerPayments = mergeByIdKeepingPrimary(allCustomerPayments, payRes.items);
+          allSalesReturns = mergeByIdKeepingPrimary(allSalesReturns, retRes.items);
+          allCustomerCredits = mergeByIdKeepingPrimary(allCustomerCredits, creditRes.items);
         } catch {
-          // Keep live loaded customers/payments if paginated fetch unavailable
+          // Keep live loaded records if paginated fetch unavailable
         }
         snapshot = {
           ...snapshot,
           sales: fullLedger.collections.sales,
           saleItems: fullLedger.collections.saleItems,
+          salesReturns: allSalesReturns,
+          customerCredits: allCustomerCredits,
           purchases: fullLedger.collections.purchases,
           purchaseItems: fullLedger.collections.purchaseItems,
           expenses: fullLedger.collections.expenses,
@@ -2676,6 +2767,7 @@ export function GoogleSheetsSyncProvider({
     shopData.products,
     shopData.sales,
     shopData.saleItems,
+    shopData.salesReturns,
     shopData.purchases,
     shopData.purchaseItems,
     shopData.expenses,

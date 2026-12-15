@@ -463,8 +463,8 @@ describe('firestore.rules products allow update regression for purchase sell-pri
   });
 
   it('includes the exact purchase-with-sell-price-change diff set in firestore.rules', () => {
-    expect(PRE_FIX_PRODUCT_UPDATE_DIFF_SETS.length).toBe(4);
-    expect(ACTUAL_PRODUCT_UPDATE_DIFF_SETS.length).toBe(5);
+    expect(PRE_FIX_PRODUCT_UPDATE_DIFF_SETS.length).toBe(6);
+    expect(ACTUAL_PRODUCT_UPDATE_DIFF_SETS.length).toBe(7);
     expect(ACTUAL_PRODUCT_UPDATE_DIFF_SETS).toContainEqual([
       'currentStock',
       'purchasePrice',

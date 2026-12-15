@@ -1,4 +1,21 @@
-import { Ban, CheckCircle2, Download, Edit3, Filter, Grid3X3, Plus, Search, Trash2, UserPlus, Wallet, X } from 'lucide-react';
+import {
+  Ban,
+  BookOpen,
+  CheckCircle2,
+  Coins,
+  Download,
+  Edit3,
+  Eye,
+  Filter,
+  Grid3X3,
+  Plus,
+  RotateCcw,
+  Search,
+  Trash2,
+  UserPlus,
+  Wallet,
+  X,
+} from 'lucide-react';
 import { useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from 'react';
 import {
   CompactSaleItemsList,
@@ -18,6 +35,7 @@ import { useSalesAssistant } from '../hooks/useSalesAssistant';
 import {
   createCustomer,
   deleteCustomer,
+  findExistingCustomerByPhone,
   recordCustomerPayment,
   updateCustomer,
 } from '../services/customerService';
@@ -30,7 +48,21 @@ import {
 } from '../services/productSearchService';
 import { computeTopActivityValues } from '../services/recordSearchService';
 import { selectMinimalFifoBatchPrefix } from '../services/inventoryBatchService';
-import { fetchSaleItemsBySaleId } from '../services/ledgerQueryService';
+import {
+  fetchCustomerLedgerData,
+  fetchCustomerPaymentsBySaleId,
+  fetchSaleItemsBySaleId,
+  fetchSalesReturnsBySaleId,
+  mergeLedgerCollections,
+  searchSalesTargeted,
+} from '../services/ledgerQueryService';
+import {
+  applyCustomerCreditToSale,
+  computeSaleReturnableSummary,
+  createSalesReturn,
+  type CreateSalesReturnLineInput,
+  type SaleItemReturnableSummary,
+} from '../services/salesReturnService';
 import {
   cancelSale,
   createSale,
@@ -39,21 +71,28 @@ import {
 } from '../services/salesService';
 import type {
   Customer,
+  CustomerCredit,
+  CustomerPayment,
   InventoryBatch,
   PaymentMethod,
   Product,
   Sale,
   SaleItem,
   SalePaymentStatus,
+  SaleReturn,
+  SaleReturnCondition,
   SaleType,
 } from '../types/shop';
+import { getNetSaleAmount, getNetSaleProfit } from '../utils/analytics';
 import {
   csvSafe,
   formatDateDDMMYYYY,
+  formatDateTimeKarachi,
   formatNumber,
   formatPKR,
   getKarachiDateIso,
   getMonthKey,
+  normalizeCustomerWhatsapp,
   roundMoney,
   roundMoneyUp,
   validateOptionalCustomerWhatsapp,
@@ -88,6 +127,14 @@ interface LineFormRow {
   salePricePerUnit: string;
 }
 
+interface ReturnLineDraftState {
+  quantity: string;
+  unitName: string;
+  conversionFactor: number;
+  condition: SaleReturnCondition;
+  reason: string;
+}
+
 const SALES_HISTORY_PAGE_SIZE = 30;
 
 function createRequestToken(prefix: string): string {
@@ -97,19 +144,50 @@ function createRequestToken(prefix: string): string {
   return `${prefix}_${Date.now()}_${Math.random().toString(36).slice(2, 10)}`;
 }
 
-function resolveSaleDue(sale: Sale): { paid: number; due: number; status: SalePaymentStatus } {
+function parseSearchDateToIso(raw: string): string | null {
+  const t = raw.trim();
+  if (/^\d{4}-\d{2}-\d{2}$/.test(t)) return t;
+  const m = t.match(/^(\d{2})[-/](\d{2})[-/](\d{4})$/);
+  if (!m) return null;
+  return `${m[3]}-${m[2]}-${m[1]}`;
+}
+
+function resolveSaleDue(sale: Sale): {
+  total: number;
+  returnedAmount: number;
+  netTotal: number;
+  paid: number;
+  creditApplied: number;
+  dueReduced: number;
+  due: number;
+  status: 'paid' | 'unpaid';
+  isLegacyPartial: boolean;
+} {
   const total = roundMoneyUp(Math.max(0, sale.totalAmount || 0));
+  const returnedAmount = roundMoneyUp(Math.max(0, sale.returnedAmount || 0));
+  const netTotal = roundMoneyUp(Math.max(0, total - returnedAmount));
   const paid =
     sale.amountPaid !== undefined
       ? roundMoneyUp(Math.min(total, Math.max(0, sale.amountPaid)))
       : total;
+  const creditApplied = roundMoneyUp(Math.max(0, sale.creditApplied || 0));
+  const dueReduced = roundMoneyUp(Math.max(0, sale.returnedDueReduced || 0));
   const due =
     sale.balanceDue !== undefined
       ? roundMoneyUp(Math.max(0, sale.balanceDue))
-      : roundMoneyUp(Math.max(0, total - paid));
-  const status: SalePaymentStatus =
-    sale.paymentStatus || (due === 0 ? 'paid' : paid > 0 ? 'partial' : 'unpaid');
-  return { paid, due, status };
+      : roundMoneyUp(Math.max(0, total - paid - creditApplied - dueReduced));
+  const status: 'paid' | 'unpaid' = due <= 0 ? 'paid' : 'unpaid';
+  return {
+    total,
+    returnedAmount,
+    netTotal,
+    paid,
+    creditApplied,
+    dueReduced,
+    due,
+    status,
+    isLegacyPartial: due > 0 && paid > 0,
+  };
 }
 
 export function SalesPage() {
@@ -121,6 +199,8 @@ export function SalesPage() {
     productTemplates,
     sales,
     saleItems,
+    salesReturns = [],
+    customerCredits = [],
     customers = [],
     customerPayments = [],
     staffMembers,
@@ -151,7 +231,7 @@ export function SalesPage() {
   const [saleType, setSaleType] = useState<SaleType>('retail');
   const [paymentMethod, setPaymentMethod] = useState<PaymentMethod>('Cash');
   const [customerId, setCustomerId] = useState('');
-  const [paymentMode, setPaymentMode] = useState<SalePaymentStatus>('paid');
+  const [paymentMode, setPaymentMode] = useState<'paid' | 'unpaid'>('paid');
   const [amountPaidInput, setAmountPaidInput] = useState('');
   const [customerWhatsapp, setCustomerWhatsapp] = useState('');
   const [notes, setNotes] = useState('');
@@ -170,10 +250,9 @@ export function SalesPage() {
   const [formError, setFormError] = useState<string | null>(null);
   const [formSuccess, setFormSuccess] = useState<string | null>(null);
 
-  // Quick Add Customer inline form (used inside Sales form)
+  // Quick Add Customer inline form (shares single WhatsApp input above)
   const [showQuickCustomer, setShowQuickCustomer] = useState(false);
   const [quickCustName, setQuickCustName] = useState('');
-  const [quickCustPhone, setQuickCustPhone] = useState('');
   const [quickCustAddress, setQuickCustAddress] = useState('');
   const [quickCustLimit, setQuickCustLimit] = useState('');
   const [savingQuickCust, setSavingQuickCust] = useState(false);
@@ -190,11 +269,13 @@ export function SalesPage() {
   // Filters & History Window
   const [searchTerm, setSearchTerm] = useState('');
   const deferredSearchTerm = useDeferredValue(searchTerm);
+  const [searchedHistoricalSales, setSearchedHistoricalSales] = useState<Sale[]>([]);
+  const [searchingHistoricalSales, setSearchingHistoricalSales] = useState(false);
   const [filterFrom, setFilterFrom] = useState('');
   const [filterTo, setFilterTo] = useState('');
   const [filterProductId, setFilterProductId] = useState('');
   const [filterSaleType, setFilterSaleType] = useState<'' | SaleType>('');
-  const [filterPaymentStatus, setFilterPaymentStatus] = useState<'' | SalePaymentStatus>('');
+  const [filterPaymentStatus, setFilterPaymentStatus] = useState<'' | 'paid' | 'unpaid'>('');
   const [showMobileFilters, setShowMobileFilters] = useState(false);
   const [expandedHistoryId, setExpandedHistoryId] = useState<string | null>(null);
   const [filterPayment, setFilterPayment] = useState<'' | PaymentMethod>('');
@@ -208,7 +289,7 @@ export function SalesPage() {
   const [editSaleType, setEditSaleType] = useState<SaleType>('retail');
   const [editPayment, setEditPayment] = useState<PaymentMethod>('Cash');
   const [editCustomerId, setEditCustomerId] = useState('');
-  const [editPaymentMode, setEditPaymentMode] = useState<SalePaymentStatus>('paid');
+  const [editPaymentMode, setEditPaymentMode] = useState<'paid' | 'unpaid'>('paid');
   const [editAmountPaid, setEditAmountPaid] = useState('');
   const [editWhatsapp, setEditWhatsapp] = useState('');
   const [editNotes, setEditNotes] = useState('');
@@ -216,6 +297,35 @@ export function SalesPage() {
   const [editError, setEditError] = useState<string | null>(null);
   const [savingEdit, setSavingEdit] = useState(false);
   const savingEditLockRef = useRef(false);
+
+  // Invoice Detail & Sales Return Modal State
+  const [detailSale, setDetailSale] = useState<Sale | null>(null);
+  const [detailLoading, setDetailLoading] = useState(false);
+  const [detailReturns, setDetailReturns] = useState<SaleReturn[]>([]);
+  const [detailPayments, setDetailPayments] = useState<CustomerPayment[]>([]);
+  const [returnDrafts, setReturnDrafts] = useState<Record<string, ReturnLineDraftState>>({});
+  const [returnDate, setReturnDate] = useState(todayIso);
+  const [returnPaymentMethod, setReturnPaymentMethod] = useState<PaymentMethod>('Cash');
+  const [returnRefundPreference, setReturnRefundPreference] = useState<
+    'cash_refund' | 'customer_credit' | 'split'
+  >('cash_refund');
+  const [returnCreditShareInput, setReturnCreditShareInput] = useState('');
+  const [returnNotes, setReturnNotes] = useState('');
+  const [returnError, setReturnError] = useState<string | null>(null);
+  const [submittingReturn, setSubmittingReturn] = useState(false);
+  const returnLockRef = useRef(false);
+  const returnRequestIdRef = useRef<string | null>(null);
+  const [applyingCreditSaleId, setApplyingCreditSaleId] = useState<string | null>(null);
+
+  // Customer Profile & Full Ledger Modal State
+  const [ledgerCustomer, setLedgerCustomer] = useState<Customer | null>(null);
+  const [ledgerLoading, setLedgerLoading] = useState(false);
+  const [ledgerData, setLedgerData] = useState<{
+    sales: Sale[];
+    payments: CustomerPayment[];
+    returns: SaleReturn[];
+    credits: CustomerCredit[];
+  } | null>(null);
 
   // Customers & Receivables Management State
   const [customerSearch, setCustomerSearch] = useState('');
@@ -481,9 +591,78 @@ export function SalesPage() {
 
   useEffect(() => {
     if (filterFrom && filterFrom < hotWindowCutoffIso) {
-      void ensureDateRangeLoaded(filterFrom, filterTo || todayIso, ['sales', 'saleItems']);
+      void ensureDateRangeLoaded(filterFrom, filterTo || todayIso, [
+        'sales',
+        'saleItems',
+        'salesReturns',
+      ]);
     }
   }, [filterFrom, filterTo, todayIso, hotWindowCutoffIso, ensureDateRangeLoaded]);
+
+  useEffect(() => {
+    const q = deferredSearchTerm.trim();
+    if (!activeShopId || q.length < 2) {
+      setSearchedHistoricalSales([]);
+      setSearchingHistoricalSales(false);
+      return;
+    }
+
+    let cancelled = false;
+    setSearchingHistoricalSales(true);
+
+    const timer = window.setTimeout(() => {
+      const qLower = q.toLowerCase();
+      const qNorm = normalizeCustomerWhatsapp(q);
+      const qDigits = q.replace(/\D/g, '');
+      const matchedCustomerIds = customers
+        .filter((c) => {
+          if (c.name.toLowerCase().includes(qLower)) return true;
+          const pNorm = normalizeCustomerWhatsapp(c.phoneNormalized || c.phone);
+          if (qNorm && pNorm && pNorm === qNorm) return true;
+          const pDigits = (pNorm || c.phone || '').replace(/\D/g, '');
+          return qDigits.length >= 4 && pDigits.includes(qDigits);
+        })
+        .map((c) => c.id);
+
+      const parsedIso = parseSearchDateToIso(q);
+      const rangePromise =
+        parsedIso && parsedIso < hotWindowCutoffIso
+          ? ensureDateRangeLoaded(parsedIso, parsedIso, ['sales', 'saleItems', 'salesReturns'])
+          : Promise.resolve();
+
+      void Promise.all([
+        rangePromise,
+        searchSalesTargeted(activeShopId, q, matchedCustomerIds),
+      ])
+        .then(([, targeted]) => {
+          if (!cancelled) {
+            setSearchedHistoricalSales(targeted);
+          }
+        })
+        .catch(() => {
+          if (!cancelled) setSearchedHistoricalSales([]);
+        })
+        .finally(() => {
+          if (!cancelled) setSearchingHistoricalSales(false);
+        });
+    }, 250);
+
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [
+    activeShopId,
+    deferredSearchTerm,
+    customers,
+    hotWindowCutoffIso,
+    ensureDateRangeLoaded,
+  ]);
+
+  const mergedSales = useMemo(
+    () => mergeLedgerCollections(sales, searchedHistoricalSales),
+    [sales, searchedHistoricalSales]
+  );
 
   const ensureSaleItemsLoaded = useCallback(
     async (sale: Sale): Promise<SaleItem[]> => {
@@ -508,7 +687,7 @@ export function SalesPage() {
     [activeShopId, saleItemsBySaleId]
   );
 
-  // Daily, Monthly, Yearly totals
+  // Daily, Monthly, Yearly net totals (accounting for returns)
   const salesTotals = useMemo(() => {
     const currentMonth = getMonthKey(todayIso);
     const currentYear = todayIso.slice(0, 4);
@@ -517,9 +696,10 @@ export function SalesPage() {
     let yearly = 0;
     for (const s of sales) {
       if (s.status === 'cancelled') continue;
-      if (s.saleDate === todayIso) daily = roundMoney(daily + s.totalAmount);
-      if (getMonthKey(s.saleDate) === currentMonth) monthly = roundMoney(monthly + s.totalAmount);
-      if (s.saleDate.slice(0, 4) === currentYear) yearly = roundMoney(yearly + s.totalAmount);
+      const net = getNetSaleAmount(s);
+      if (s.saleDate === todayIso) daily = roundMoney(daily + net);
+      if (getMonthKey(s.saleDate) === currentMonth) monthly = roundMoney(monthly + net);
+      if (s.saleDate.slice(0, 4) === currentYear) yearly = roundMoney(yearly + net);
     }
     if (lifetimeKPIs && lifetimeKPIs.yearStr === currentYear) {
       yearly = lifetimeKPIs.yearlySales;
@@ -816,9 +996,10 @@ export function SalesPage() {
     }
     let amountPaid = totalAmount;
     if (paymentMode === 'unpaid') {
-      amountPaid = 0;
-    } else if (paymentMode === 'partial') {
-      amountPaid = roundMoneyUp(Math.max(0, Number(amountPaidInput) || 0));
+      amountPaid =
+        amountPaidInput.trim() === ''
+          ? 0
+          : roundMoneyUp(Math.max(0, Number(amountPaidInput) || 0));
     }
     const balanceDue = roundMoneyUp(Math.max(0, totalAmount - amountPaid));
     return {
@@ -876,24 +1057,47 @@ export function SalesPage() {
     [customerId, customerMap]
   );
 
+  const selectedCustomerSavedPhone = useMemo(() => {
+    if (!selectedCustomer) return '';
+    return selectedCustomer.phoneNormalized || selectedCustomer.phone || '';
+  }, [selectedCustomer]);
+
+  const matchedCustomerByWhatsapp = useMemo(() => {
+    if (customerId) return null;
+    const norm = normalizeCustomerWhatsapp(customerWhatsapp);
+    if (!norm || norm.replace(/\D/g, '').length < 7) return null;
+    return (
+      customers.find(
+        (c) => normalizeCustomerWhatsapp(c.phoneNormalized || c.phone) === norm
+      ) || null
+    );
+  }, [customerId, customerWhatsapp, customers]);
+
+  const effectiveDraftCustomer = selectedCustomer || matchedCustomerByWhatsapp;
+
   const selectedCustomerCreditStatus = useMemo(() => {
-    if (!selectedCustomer || draftTotals.balanceDue <= 0) {
+    if (!effectiveDraftCustomer || draftTotals.balanceDue <= 0) {
       return { projected: 0, limit: 0, exceeded: false };
     }
-    const current = roundMoneyUp(Math.max(0, selectedCustomer.outstandingBalance || 0));
+    const current = roundMoneyUp(Math.max(0, effectiveDraftCustomer.outstandingBalance || 0));
     const projected = roundMoneyUp(current + draftTotals.balanceDue);
-    const limit = roundMoneyUp(Math.max(0, selectedCustomer.creditLimit || 0));
+    const limit = roundMoneyUp(Math.max(0, effectiveDraftCustomer.creditLimit || 0));
     return {
       projected,
       limit,
       exceeded: limit > 0 && projected > limit,
     };
-  }, [selectedCustomer, draftTotals.balanceDue]);
+  }, [effectiveDraftCustomer, draftTotals.balanceDue]);
 
   const editSelectedCustomer = useMemo(
     () => (editCustomerId ? customerMap.get(editCustomerId) || null : null),
     [editCustomerId, customerMap]
   );
+
+  const editSelectedCustomerSavedPhone = useMemo(() => {
+    if (!editSelectedCustomer) return '';
+    return editSelectedCustomer.phoneNormalized || editSelectedCustomer.phone || '';
+  }, [editSelectedCustomer]);
 
   const editDraftBalanceDue = useMemo(() => {
     const editTotal = editRows.reduce((sum, r) => {
@@ -902,8 +1106,8 @@ export function SalesPage() {
       return r.productId && qty > 0 ? roundMoneyUp(sum + roundMoneyUp(qty * price)) : sum;
     }, 0);
     if (editPaymentMode === 'paid') return 0;
-    if (editPaymentMode === 'unpaid') return editTotal;
-    const paid = roundMoneyUp(Math.max(0, Number(editAmountPaid) || 0));
+    const paid =
+      editAmountPaid.trim() === '' ? 0 : roundMoneyUp(Math.max(0, Number(editAmountPaid) || 0));
     return roundMoneyUp(Math.max(0, editTotal - paid));
   }, [editRows, editPaymentMode, editAmountPaid]);
 
@@ -920,7 +1124,8 @@ export function SalesPage() {
       return;
     }
 
-    const optPhoneError = validateOptionalCustomerWhatsapp(customerWhatsapp);
+    const effectiveWhatsappInput = selectedCustomerSavedPhone || customerWhatsapp;
+    const optPhoneError = validateOptionalCustomerWhatsapp(effectiveWhatsappInput);
     if (optPhoneError) {
       setFormError(optPhoneError);
       return;
@@ -990,14 +1195,17 @@ export function SalesPage() {
       });
     }
 
-    if ((paymentMode === 'partial' || paymentMode === 'unpaid') && !customerId) {
-      setFormError('Please select a customer for partial or unpaid credit sales.');
+    const resolvedCustomerId = customerId || matchedCustomerByWhatsapp?.id || '';
+    if (paymentMode === 'unpaid' && !resolvedCustomerId) {
+      setFormError(
+        'Please select a customer or click "+ New Customer" with a WhatsApp number for unpaid sales.'
+      );
       return;
     }
 
     let resolvedAmountPaid: number | undefined;
-    if (paymentMode === 'partial') {
-      const rawPaid = Number(amountPaidInput);
+    if (paymentMode === 'unpaid') {
+      const rawPaid = amountPaidInput.trim() === '' ? 0 : Number(amountPaidInput);
       if (!Number.isFinite(rawPaid) || rawPaid < 0) {
         setFormError('Amount paid cannot be negative.');
         return;
@@ -1009,16 +1217,20 @@ export function SalesPage() {
         );
         return;
       }
+      if (draftTotals.totalAmount > 0 && roundedPaid >= draftTotals.totalAmount) {
+        setFormError(
+          `Full amount (${formatPKR(roundedPaid)}) equals sale total. Switch Payment Status to Paid for full settlement.`
+        );
+        return;
+      }
       resolvedAmountPaid = roundedPaid;
-    } else if (paymentMode === 'unpaid') {
-      resolvedAmountPaid = 0;
     } else {
       resolvedAmountPaid = draftTotals.totalAmount;
     }
 
-    if (selectedCustomerCreditStatus.exceeded && selectedCustomer) {
+    if (selectedCustomerCreditStatus.exceeded && effectiveDraftCustomer) {
       setFormError(
-        `Credit limit exceeded for "${selectedCustomer.name}". Projected balance ${formatPKR(selectedCustomerCreditStatus.projected)} exceeds limit ${formatPKR(selectedCustomerCreditStatus.limit)}.`
+        `Credit limit exceeded for "${effectiveDraftCustomer.name}". Projected balance ${formatPKR(selectedCustomerCreditStatus.projected)} exceeds limit ${formatPKR(selectedCustomerCreditStatus.limit)}.`
       );
       return;
     }
@@ -1028,8 +1240,8 @@ export function SalesPage() {
     );
     if (computedBalanceDue > 0) {
       const reqPhoneError = validateRequiredCustomerPhone(
-        customerWhatsapp,
-        selectedCustomer?.phone
+        effectiveWhatsappInput,
+        effectiveDraftCustomer?.phoneNormalized || effectiveDraftCustomer?.phone
       );
       if (reqPhoneError) {
         setFormError(reqPhoneError);
@@ -1083,10 +1295,10 @@ export function SalesPage() {
           saleDate,
           saleType,
           paymentMethod,
-          customerId: customerId || undefined,
+          customerId: resolvedCustomerId || undefined,
           paymentMode,
           amountPaid: resolvedAmountPaid,
-          customerWhatsapp,
+          customerWhatsapp: effectiveWhatsappInput,
           notes,
           items,
           clientRequestId: reqToken,
@@ -1096,6 +1308,7 @@ export function SalesPage() {
           activeBatchIds: prefixBatchIds,
           expectedStockByProduct,
           hasMoreActiveBatchesByProduct,
+          existingCustomers: customers,
           recordedBy: currentSeller,
         }
       );
@@ -1105,6 +1318,7 @@ export function SalesPage() {
       });
       const stopUiRaf = startPerfTimer();
       saleRequestIdRef.current = null;
+      setCustomerId('');
       setCustomerWhatsapp('');
       setNotes('');
       setRows([]);
@@ -1158,6 +1372,15 @@ export function SalesPage() {
       setFormError('Customer name is required.');
       return;
     }
+    const phoneInput = customerWhatsapp.trim();
+    const phoneErr =
+      paymentMode === 'unpaid'
+        ? validateRequiredCustomerPhone(phoneInput)
+        : validateOptionalCustomerWhatsapp(phoneInput);
+    if (phoneErr) {
+      setFormError(phoneErr);
+      return;
+    }
     const parsedLimit = quickCustLimit.trim() !== '' ? Number(quickCustLimit) : 0;
     if (!Number.isFinite(parsedLimit) || parsedLimit < 0) {
       setFormError('Credit limit cannot be negative.');
@@ -1165,22 +1388,38 @@ export function SalesPage() {
     }
     setSavingQuickCust(true);
     try {
+      const existingByPhone = phoneInput
+        ? await findExistingCustomerByPhone(activeShopId, phoneInput, customers)
+        : null;
+      if (existingByPhone) {
+        setCustomerId(existingByPhone.id);
+        setCustomerWhatsapp(existingByPhone.phoneNormalized || existingByPhone.phone || phoneInput);
+        setQuickCustName('');
+        setQuickCustAddress('');
+        setQuickCustLimit('');
+        setShowQuickCustomer(false);
+        showToast({
+          title: 'Existing customer linked',
+          message: `${existingByPhone.name} matched by WhatsApp #`,
+          tone: 'info',
+        });
+        return;
+      }
+
       const id = await createCustomer(
         activeShopId,
         {
           name: trimmed,
-          phone: quickCustPhone.trim(),
+          phone: phoneInput,
           address: quickCustAddress.trim(),
           creditLimit: parsedLimit > 0 ? parsedLimit : undefined,
         },
         { existingCustomers: customers }
       );
       setCustomerId(id);
-      if (!customerWhatsapp.trim() && quickCustPhone.trim()) {
-        setCustomerWhatsapp(quickCustPhone.trim());
-      }
+      const norm = normalizeCustomerWhatsapp(phoneInput);
+      if (norm) setCustomerWhatsapp(norm);
       setQuickCustName('');
-      setQuickCustPhone('');
       setQuickCustAddress('');
       setQuickCustLimit('');
       setShowQuickCustomer(false);
@@ -1205,8 +1444,8 @@ export function SalesPage() {
     setEditPayment(sale.paymentMethod);
     setEditCustomerId(sale.customerId || '');
     setEditPaymentMode(resolvedPay.status);
-    setEditAmountPaid(String(resolvedPay.paid));
-    setEditWhatsapp(sale.customerWhatsapp || '');
+    setEditAmountPaid(resolvedPay.status === 'unpaid' && resolvedPay.paid > 0 ? String(resolvedPay.paid) : '');
+    setEditWhatsapp(sale.customerWhatsappNormalized || sale.customerWhatsapp || '');
     setEditNotes(sale.notes);
     setEditRows(mapSaleItemsToFormRows(initialItems));
     setEditError(null);
@@ -1265,8 +1504,8 @@ export function SalesPage() {
       });
     }
 
-    if ((editPaymentMode === 'partial' || editPaymentMode === 'unpaid') && !editCustomerId) {
-      setEditError('Please select a customer for partial or unpaid credit sales.');
+    if (editPaymentMode === 'unpaid' && !editCustomerId) {
+      setEditError('Please select a customer for unpaid credit sales.');
       return;
     }
 
@@ -1275,17 +1514,22 @@ export function SalesPage() {
       0
     );
     let resolvedEditPaid: number | undefined;
-    if (editPaymentMode === 'partial') {
-      const parsedPaid = roundMoneyUp(Number(editAmountPaid) || 0);
+    if (editPaymentMode === 'unpaid') {
+      const parsedPaid =
+        editAmountPaid.trim() === '' ? 0 : roundMoneyUp(Number(editAmountPaid) || 0);
       if (parsedPaid < 0 || parsedPaid > editTotalAmount) {
         setEditError(
           `Amount paid (${formatPKR(parsedPaid)}) cannot exceed sale total (${formatPKR(editTotalAmount)}).`
         );
         return;
       }
+      if (editTotalAmount > 0 && parsedPaid >= editTotalAmount) {
+        setEditError(
+          `Full amount (${formatPKR(parsedPaid)}) equals sale total. Select Paid status for full settlement.`
+        );
+        return;
+      }
       resolvedEditPaid = parsedPaid;
-    } else if (editPaymentMode === 'unpaid') {
-      resolvedEditPaid = 0;
     } else {
       resolvedEditPaid = editTotalAmount;
     }
@@ -1317,10 +1561,15 @@ export function SalesPage() {
       Math.max(0, editTotalAmount - (resolvedEditPaid ?? editTotalAmount))
     );
     const editTargetCustomer = editCustomerId ? customerMap.get(editCustomerId) || null : null;
+    const effectiveEditWhatsapp =
+      editTargetCustomer?.phoneNormalized || editTargetCustomer?.phone || editWhatsapp;
     const editPhoneError =
       editBalanceDue > 0
-        ? validateRequiredCustomerPhone(editWhatsapp, editTargetCustomer?.phone)
-        : validateOptionalCustomerWhatsapp(editWhatsapp);
+        ? validateRequiredCustomerPhone(
+            effectiveEditWhatsapp,
+            editTargetCustomer?.phoneNormalized || editTargetCustomer?.phone
+          )
+        : validateOptionalCustomerWhatsapp(effectiveEditWhatsapp);
     if (editPhoneError) {
       setEditError(editPhoneError);
       return;
@@ -1340,7 +1589,7 @@ export function SalesPage() {
           customerId: editCustomerId,
           paymentMode: editPaymentMode,
           amountPaid: resolvedEditPaid,
-          customerWhatsapp: editWhatsapp,
+          customerWhatsapp: effectiveEditWhatsapp,
           notes: editNotes,
           items,
         },
@@ -1419,16 +1668,128 @@ export function SalesPage() {
     }
   };
 
+  const openDetailModal = useCallback(
+    async (sale: Sale) => {
+      returnRequestIdRef.current = null;
+      setDetailSale(sale);
+      setDetailLoading(true);
+      setDetailReturns(salesReturns.filter((r) => r.saleId === sale.id));
+      setDetailPayments(
+        customerPayments.filter(
+          (p) =>
+            p.saleId === sale.id ||
+            (Array.isArray(p.allocations) && p.allocations.some((a) => a.saleId === sale.id))
+        )
+      );
+      setReturnDrafts({});
+      setReturnDate(todayIso);
+      setReturnPaymentMethod(sale.paymentMethod);
+      setReturnRefundPreference('cash_refund');
+      setReturnCreditShareInput('');
+      setReturnNotes('');
+      setReturnError(null);
+
+      try {
+        await ensureSaleItemsLoaded(sale);
+        if (activeShopId) {
+          const [rets, pays] = await Promise.all([
+            fetchSalesReturnsBySaleId(activeShopId, sale.id),
+            fetchCustomerPaymentsBySaleId(activeShopId, sale.id),
+          ]);
+          setDetailReturns((prev) => mergeLedgerCollections(rets, prev));
+          setDetailPayments((prev) => mergeLedgerCollections(pays, prev));
+        }
+      } catch (err) {
+        setReturnError(err instanceof Error ? err.message : 'Failed to load invoice details.');
+      } finally {
+        setDetailLoading(false);
+      }
+    },
+    [activeShopId, todayIso, salesReturns, customerPayments, ensureSaleItemsLoaded]
+  );
+
+  const openCustomerLedgerModal = useCallback(
+    async (customer: Customer) => {
+      setLedgerCustomer(customer);
+      setLedgerLoading(true);
+      setLedgerData({
+        sales: mergedSales.filter((s) => s.customerId === customer.id),
+        payments: customerPayments.filter((p) => p.customerId === customer.id),
+        returns: salesReturns.filter((r) => r.customerId === customer.id),
+        credits: customerCredits.filter((c) => c.customerId === customer.id),
+      });
+      if (!activeShopId) {
+        setLedgerLoading(false);
+        return;
+      }
+      try {
+        const loaded = await fetchCustomerLedgerData(activeShopId, customer.id);
+        setLedgerData(loaded);
+      } catch (err) {
+        showToast({
+          title: 'Ledger load warning',
+          message: err instanceof Error ? err.message : 'Could not fetch complete historical ledger.',
+          tone: 'warning',
+        });
+      } finally {
+        setLedgerLoading(false);
+      }
+    },
+    [activeShopId, mergedSales, customerPayments, salesReturns, customerCredits, showToast]
+  );
+
+  const handleApplyCreditToSale = useCallback(
+    async (sale: Sale, customer: Customer) => {
+      if (!activeShopId || applyingCreditSaleId) return;
+      setApplyingCreditSaleId(sale.id);
+      setReturnError(null);
+      try {
+        const res = await applyCustomerCreditToSale(activeShopId, {
+          customerId: customer.id,
+          saleId: sale.id,
+        });
+        if (sale.saleDate < hotWindowCutoffIso) {
+          await syncHistoricalSaleRecord(sale.id);
+        }
+        showToast({
+          title: 'Store credit applied',
+          message: `${formatPKR(res.appliedAmount)} applied to ${sale.saleNumber}.`,
+          tone: 'success',
+        });
+        if (ledgerCustomer?.id === customer.id) {
+          void openCustomerLedgerModal(customer);
+        }
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : 'Failed to apply store credit.';
+        setReturnError(msg);
+        showToast({ title: 'Store credit error', message: msg, tone: 'warning' });
+      } finally {
+        setApplyingCreditSaleId(null);
+      }
+    },
+    [
+      activeShopId,
+      applyingCreditSaleId,
+      hotWindowCutoffIso,
+      syncHistoricalSaleRecord,
+      showToast,
+      ledgerCustomer,
+      openCustomerLedgerModal,
+    ]
+  );
+
   const filteredSales = useMemo(() => {
     const q = deferredSearchTerm.trim().toLowerCase();
+    const qNorm = normalizeCustomerWhatsapp(deferredSearchTerm);
     const qDigits = q.replace(/\D/g, '');
-    return sales.filter((s) => {
+    const qDateIso = parseSearchDateToIso(deferredSearchTerm);
+    return mergedSales.filter((s) => {
       if (filterFrom && s.saleDate < filterFrom) return false;
       if (filterTo && s.saleDate > filterTo) return false;
       if (filterPayment && s.paymentMethod !== filterPayment) return false;
       if (filterSaleType && getEffectiveSaleType(s.saleType) !== filterSaleType) return false;
       if (filterPaymentStatus && resolveSaleDue(s).status !== filterPaymentStatus) return false;
-      if (filterWhatsappOnly && !s.customerWhatsapp) return false;
+      if (filterWhatsappOnly && !(s.customerWhatsappNormalized || s.customerWhatsapp)) return false;
       if (!matchesSellerFilter(s, filterStaffId)) return false;
       const items = saleItemsBySaleId.get(s.id) || [];
       if (filterProductId && !items.some((i) => i.productId === filterProductId)) return false;
@@ -1437,10 +1798,16 @@ export function SalesPage() {
         const matchNotes = s.notes.toLowerCase().includes(q);
         const matchCustomer = (s.customerName || '').toLowerCase().includes(q);
         const matchStaff = formatSaleSellerLabel(s).toLowerCase().includes(q);
-        const phone = (s.customerWhatsapp || '').toLowerCase();
+        const matchDate =
+          Boolean(qDateIso && s.saleDate === qDateIso) ||
+          s.saleDate.includes(q) ||
+          formatDateDDMMYYYY(s.saleDate).toLowerCase().includes(q);
+        const phone = (s.customerWhatsappNormalized || s.customerWhatsapp || '').toLowerCase();
         const phoneDigits = phone.replace(/\D/g, '');
         const matchWhatsapp =
-          phone.includes(q) || (qDigits.length >= 3 && phoneDigits.includes(qDigits));
+          Boolean(qNorm && normalizeCustomerWhatsapp(phone) === qNorm) ||
+          phone.includes(q) ||
+          (qDigits.length >= 3 && phoneDigits.includes(qDigits));
         const matchProduct = items.some((i) => i.productName.toLowerCase().includes(q));
         if (
           !matchNumber &&
@@ -1448,7 +1815,8 @@ export function SalesPage() {
           !matchCustomer &&
           !matchProduct &&
           !matchStaff &&
-          !matchWhatsapp
+          !matchWhatsapp &&
+          !matchDate
         ) {
           return false;
         }
@@ -1456,7 +1824,7 @@ export function SalesPage() {
       return true;
     });
   }, [
-    sales,
+    mergedSales,
     saleItemsBySaleId,
     deferredSearchTerm,
     filterFrom,
@@ -1696,7 +2064,8 @@ export function SalesPage() {
 
             <div className="col-span-2 sm:col-span-1">
               <label htmlFor="sale-customer-whatsapp" className="block text-[11px] font-medium text-[var(--cm-text-secondary)] mb-1">
-                Customer WhatsApp {draftTotals.balanceDue > 0 && !selectedCustomer?.phone ? '*' : '(Optional)'}
+                Customer WhatsApp{' '}
+                {draftTotals.balanceDue > 0 && !selectedCustomerSavedPhone ? '*' : '(Optional)'}
               </label>
               <input
                 id="sale-customer-whatsapp"
@@ -1704,14 +2073,24 @@ export function SalesPage() {
                 inputMode="tel"
                 autoComplete="tel"
                 maxLength={32}
+                readOnly={Boolean(selectedCustomerSavedPhone)}
                 placeholder="+92 3XX XXXXXXX"
-                value={customerWhatsapp}
+                value={selectedCustomerSavedPhone || customerWhatsapp}
                 onChange={(e) => {
+                  if (selectedCustomerSavedPhone) return;
+                  saleRequestIdRef.current = null;
                   setFormError(null);
                   setCustomerWhatsapp(e.target.value);
                 }}
-                className="w-full min-h-[42px] px-3 py-1.5 text-sm border cm-input rounded-lg font-mono-num focus:outline-none focus:border-[var(--cm-accent)]"
+                className={`w-full min-h-[42px] px-3 py-1.5 text-sm border cm-input rounded-lg font-mono-num focus:outline-none focus:border-[var(--cm-accent)] ${
+                  selectedCustomerSavedPhone ? 'opacity-80 bg-[var(--cm-bg-subtle)] cursor-not-allowed' : ''
+                }`}
               />
+              {selectedCustomerSavedPhone && (
+                <p className="mt-0.5 text-[10px] text-[var(--cm-text-muted)]">
+                  Saved customer WhatsApp reused
+                </p>
+              )}
             </div>
 
             <div className="col-span-2 sm:col-span-1">
@@ -1730,13 +2109,13 @@ export function SalesPage() {
             </div>
           </div>
 
-          {/* Customer Account & Credit / Partial Payment Controls */}
+          {/* Customer Account & Paid / Unpaid Settlement Controls */}
           <div className="p-3 cm-subtle border rounded-xl space-y-2.5">
             <div className="grid grid-cols-1 md:grid-cols-12 gap-2.5 items-end">
               <div className="md:col-span-5">
                 <div className="flex items-center justify-between mb-1">
                   <label className="text-[11px] font-medium text-[var(--cm-text-secondary)]">
-                    Customer Account {paymentMode !== 'paid' ? '*' : '(Optional)'}
+                    Customer Account {paymentMode === 'unpaid' ? '*' : '(Optional)'}
                   </label>
                   <button
                     type="button"
@@ -1758,8 +2137,11 @@ export function SalesPage() {
                     setFormError(null);
                     setCustomerId(val);
                     const picked = customerMap.get(val);
-                    if (picked && !customerWhatsapp.trim() && picked.phone) {
-                      setCustomerWhatsapp(picked.phone);
+                    if (picked) {
+                      setCustomerWhatsapp(picked.phoneNormalized || picked.phone || '');
+                      setShowQuickCustomer(false);
+                    } else {
+                      setCustomerWhatsapp('');
                     }
                   }}
                   emptyOptionLabel="Walk-in Customer"
@@ -1768,12 +2150,12 @@ export function SalesPage() {
                 />
               </div>
 
-              <div className={paymentMode === 'partial' ? 'md:col-span-4' : 'md:col-span-4'}>
+              <div className="md:col-span-3">
                 <span className="block text-[11px] font-medium text-[var(--cm-text-secondary)] mb-1">
                   Payment Status
                 </span>
-                <div className="grid grid-cols-3 gap-1 p-1 bg-[var(--cm-bg-surface)] rounded-lg border border-[var(--cm-border)] min-h-[42px]">
-                  {(['paid', 'partial', 'unpaid'] as SalePaymentStatus[]).map((pm) => (
+                <div className="grid grid-cols-2 gap-1 p-1 bg-[var(--cm-bg-surface)] rounded-lg border border-[var(--cm-border)] min-h-[42px]">
+                  {(['paid', 'unpaid'] as const).map((pm) => (
                     <button
                       key={pm}
                       type="button"
@@ -1781,6 +2163,9 @@ export function SalesPage() {
                         saleRequestIdRef.current = null;
                         setFormError(null);
                         setPaymentMode(pm);
+                        if (pm === 'paid') {
+                          setAmountPaidInput('');
+                        }
                       }}
                       className={`text-xs font-semibold rounded-md capitalize transition-colors cursor-pointer ${
                         paymentMode === pm
@@ -1788,54 +2173,94 @@ export function SalesPage() {
                           : 'text-[var(--cm-text-secondary)] hover:text-[var(--cm-text-primary)]'
                       }`}
                     >
-                      {pm}
+                      {pm === 'paid' ? 'Paid' : 'Unpaid'}
                     </button>
                   ))}
                 </div>
               </div>
 
-              {paymentMode === 'partial' ? (
-                <div className="md:col-span-3">
-                  <label htmlFor="sale-amount-paid" className="block text-[11px] font-medium text-[var(--cm-text-secondary)] mb-1">
-                    Amount Paid Now (PKR)
-                  </label>
-                  <input
-                    id="sale-amount-paid"
-                    type="number"
-                    min={0}
-                    max={Math.max(0, draftTotals.totalAmount)}
-                    step="1"
-                    placeholder="0"
-                    value={amountPaidInput}
-                    onChange={(e) => {
-                      saleRequestIdRef.current = null;
-                      setFormError(null);
-                      setAmountPaidInput(e.target.value);
-                    }}
-                    className="w-full min-h-[42px] px-3 py-1.5 text-sm border cm-input rounded-lg font-mono-num focus:outline-none focus:border-[var(--cm-accent)]"
-                  />
+              {paymentMode === 'unpaid' ? (
+                <div className="md:col-span-4 grid grid-cols-2 gap-2 items-end">
+                  <div>
+                    <label
+                      htmlFor="sale-amount-paid"
+                      className="block text-[11px] font-medium text-[var(--cm-text-secondary)] mb-1"
+                    >
+                      Amount Paid Now (Opt.)
+                    </label>
+                    <input
+                      id="sale-amount-paid"
+                      type="number"
+                      min={0}
+                      max={Math.max(0, draftTotals.totalAmount)}
+                      step="1"
+                      placeholder="0"
+                      value={amountPaidInput}
+                      onChange={(e) => {
+                        saleRequestIdRef.current = null;
+                        setFormError(null);
+                        setAmountPaidInput(e.target.value);
+                      }}
+                      className="w-full min-h-[42px] px-3 py-1.5 text-sm border cm-input rounded-lg font-mono-num focus:outline-none focus:border-[var(--cm-accent)]"
+                    />
+                  </div>
+                  <div className="flex flex-col items-end justify-center min-h-[42px] px-2 py-1 text-xs font-mono-num">
+                    <span className="text-[10px] font-sans text-[var(--cm-text-muted)]">Balance Due</span>
+                    <span className="font-bold text-[var(--cm-warning)]">
+                      {formatPKR(draftTotals.balanceDue)}
+                    </span>
+                  </div>
                 </div>
               ) : (
-                <div className="md:col-span-3 flex items-center justify-between md:justify-end gap-3 px-2 py-1 text-xs font-mono-num">
+                <div className="md:col-span-4 flex items-center justify-between md:justify-end gap-3 px-2 py-1 text-xs font-mono-num">
                   <span className="text-[var(--cm-text-muted)]">Balance Due:</span>
-                  <span
-                    className={`font-bold ${
-                      draftTotals.balanceDue > 0 ? 'text-[var(--cm-warning)]' : 'text-[var(--cm-success)]'
-                    }`}
-                  >
+                  <span className="font-bold text-[var(--cm-success)]">
                     {formatPKR(draftTotals.balanceDue)}
                   </span>
                 </div>
               )}
             </div>
 
-            {selectedCustomer && (
+            {matchedCustomerByWhatsapp && !selectedCustomer && (
+              <div className="flex flex-wrap items-center justify-between gap-2 p-2 rounded-lg bg-[var(--cm-accent-soft)] border border-[var(--cm-accent-border)] text-xs">
+                <span className="text-[var(--cm-text-primary)]">
+                  Matched existing customer by WhatsApp:{' '}
+                  <strong>{matchedCustomerByWhatsapp.name}</strong> (
+                  <span className="font-mono-num">
+                    {matchedCustomerByWhatsapp.phoneNormalized || matchedCustomerByWhatsapp.phone}
+                  </span>
+                  )
+                </span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setCustomerId(matchedCustomerByWhatsapp.id);
+                    setCustomerWhatsapp(
+                      matchedCustomerByWhatsapp.phoneNormalized ||
+                        matchedCustomerByWhatsapp.phone ||
+                        ''
+                    );
+                    setShowQuickCustomer(false);
+                  }}
+                  className="px-2.5 py-1 text-[11px] font-semibold text-white bg-[var(--cm-accent)] hover:bg-[var(--cm-accent-hover)] rounded-md cursor-pointer"
+                >
+                  Select Customer
+                </button>
+              </div>
+            )}
+
+            {effectiveDraftCustomer && (
               <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-[var(--cm-text-secondary)] pt-1 border-t border-[var(--cm-border)] font-mono-num">
                 <span>
-                  <strong className="font-sans text-[var(--cm-text-primary)]">{selectedCustomer.name}</strong>
-                  {' · '}Outstanding: {formatPKR(roundMoneyUp(selectedCustomer.outstandingBalance || 0))}
-                  {selectedCustomer.creditLimit && selectedCustomer.creditLimit > 0
-                    ? ` · Limit: ${formatPKR(roundMoneyUp(selectedCustomer.creditLimit))}`
+                  <strong className="font-sans text-[var(--cm-text-primary)]">
+                    {effectiveDraftCustomer.name}
+                  </strong>
+                  {' · '}Outstanding: {formatPKR(roundMoneyUp(effectiveDraftCustomer.outstandingBalance || 0))}
+                  {roundMoneyUp(effectiveDraftCustomer.creditBalance || 0) > 0
+                    ? ` · Store Credit: ${formatPKR(roundMoneyUp(effectiveDraftCustomer.creditBalance || 0))}`
+                    : ''}
+                  {effectiveDraftCustomer.creditLimit && effectiveDraftCustomer.creditLimit > 0
+                    ? ` · Limit: ${formatPKR(roundMoneyUp(effectiveDraftCustomer.creditLimit))}`
                     : ''}
                 </span>
                 {draftTotals.balanceDue > 0 && (
@@ -1855,10 +2280,20 @@ export function SalesPage() {
 
             {showQuickCustomer && (
               <div className="p-2.5 cm-surface border border-[var(--cm-border)] rounded-lg space-y-2">
-                <div className="text-xs font-semibold text-[var(--cm-text-primary)]">
-                  Quick Add Customer
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="text-xs font-semibold text-[var(--cm-text-primary)]">
+                    Quick Add Customer
+                  </span>
+                  <span className="text-[11px] font-mono-num text-[var(--cm-text-muted)]">
+                    WhatsApp:{' '}
+                    {customerWhatsapp.trim()
+                      ? normalizeCustomerWhatsapp(customerWhatsapp) || customerWhatsapp.trim()
+                      : paymentMode === 'unpaid'
+                        ? 'Required in field above'
+                        : 'Optional (uses field above)'}
+                  </span>
                 </div>
-                <div className="grid grid-cols-1 sm:grid-cols-4 gap-2">
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
                   <input
                     type="text"
                     placeholder="Customer Name *"
@@ -1866,14 +2301,6 @@ export function SalesPage() {
                     value={quickCustName}
                     onChange={(e) => setQuickCustName(e.target.value)}
                     className="cm-input px-2.5 py-1.5 text-xs border rounded-md"
-                  />
-                  <input
-                    type="tel"
-                    placeholder="Phone / WhatsApp"
-                    maxLength={40}
-                    value={quickCustPhone}
-                    onChange={(e) => setQuickCustPhone(e.target.value)}
-                    className="cm-input px-2.5 py-1.5 text-xs border rounded-md font-mono-num"
                   />
                   <input
                     type="text"
@@ -2061,11 +2488,16 @@ export function SalesPage() {
               <Search className="w-4 h-4 text-[var(--cm-text-muted)] absolute left-3 top-1/2 -translate-y-1/2" />
               <input
                 type="text"
-                placeholder="Search sale #, WhatsApp #, staff, or product..."
+                placeholder="Search invoice #, WhatsApp #, customer, date (DD-MM-YYYY), or product..."
                 value={searchTerm}
                 onChange={(e) => setSearchTerm(e.target.value)}
                 className="w-full min-h-[40px] pl-9 pr-3 py-1.5 text-sm border cm-input rounded-lg focus:outline-none focus:border-[var(--cm-accent)]"
               />
+              {searchingHistoricalSales && (
+                <span className="absolute right-3 top-1/2 -translate-y-1/2 text-[11px] text-[var(--cm-text-muted)]">
+                  Searching archive...
+                </span>
+              )}
             </div>
             <label className="inline-flex items-center gap-2 px-3 min-h-[40px] text-xs font-medium text-[var(--cm-text-secondary)] bg-[var(--cm-bg-subtle)] border border-[var(--cm-border)] rounded-lg cursor-pointer select-none shrink-0">
               <input
@@ -2110,12 +2542,11 @@ export function SalesPage() {
             <select
               aria-label="Filter by invoice payment status"
               value={filterPaymentStatus}
-              onChange={(e) => setFilterPaymentStatus(e.target.value as '' | SalePaymentStatus)}
+              onChange={(e) => setFilterPaymentStatus(e.target.value as '' | 'paid' | 'unpaid')}
               className="w-full min-h-[38px] px-2.5 py-1.5 text-xs border cm-input rounded-lg"
             >
-              <option value="">All Paid / Credit</option>
+              <option value="">All Paid / Unpaid</option>
               <option value="paid">Paid</option>
-              <option value="partial">Partial</option>
               <option value="unpaid">Unpaid</option>
             </select>
             <div className="col-span-2 sm:col-span-1">
@@ -2176,8 +2607,10 @@ export function SalesPage() {
                   const isCancelled = sale.status === 'cancelled';
                   const sType = getEffectiveSaleType(sale.saleType);
                   const payInfo = resolveSaleDue(sale);
+                  const netProfit = getNetSaleProfit(sale);
+                  const hasReturns = payInfo.returnedAmount > 0;
                   const linkedCustomer = sale.customerId ? customerMap.get(sale.customerId) : undefined;
-                  const hasCollections = collectedPaymentSaleIds.has(sale.id);
+                  const hasCollections = collectedPaymentSaleIds.has(sale.id) || hasReturns;
                   return (
                     <CompactExpandableRow
                       key={sale.id}
@@ -2194,6 +2627,11 @@ export function SalesPage() {
                           >
                             {sType === 'wholesale' ? 'WS' : 'RT'}
                           </span>
+                          {hasReturns && (
+                            <span className="px-1.5 py-0.2 rounded text-[10px] font-semibold bg-[var(--cm-warning-soft)] text-[var(--cm-warning)]">
+                              Returned
+                            </span>
+                          )}
                           <span className="truncate font-normal text-[var(--cm-text-secondary)]">
                             {items[0]?.productName || `${sale.itemCount} items`}
                             {items.length > 1 ? ` +${items.length - 1}` : ''}
@@ -2201,17 +2639,17 @@ export function SalesPage() {
                         </span>
                       }
                       subtitle={`${sale.saleDateTime || formatDateDDMMYYYY(sale.saleDate)} · ${sale.customerName || 'Walk-in'} · ${sale.paymentMethod}`}
-                      rightPrimary={formatPKR(sale.totalAmount)}
+                      rightPrimary={formatPKR(payInfo.netTotal)}
                       rightSecondary={
                         isCancelled ? (
                           <span className="text-[var(--cm-danger)]">Cancelled</span>
                         ) : payInfo.due > 0 ? (
                           <span className="text-[var(--cm-warning)] font-semibold">
-                            Due {formatPKR(payInfo.due)}
+                            Unpaid · Due {formatPKR(payInfo.due)}
                           </span>
                         ) : (
-                          <span className={sale.totalProfit >= 0 ? 'text-[var(--cm-success)]' : 'text-[var(--cm-danger)]'}>
-                            +{formatPKR(sale.totalProfit)}
+                          <span className={netProfit >= 0 ? 'text-[var(--cm-success)]' : 'text-[var(--cm-danger)]'}>
+                            +{formatPKR(netProfit)}
                           </span>
                         )
                       }
@@ -2245,11 +2683,17 @@ export function SalesPage() {
                                 ? 'Cancelled'
                                 : payInfo.status === 'paid'
                                   ? 'Paid'
-                                  : payInfo.status === 'partial'
-                                    ? `Partial (Paid ${formatPKR(payInfo.paid)} · Due ${formatPKR(payInfo.due)})`
+                                  : payInfo.isLegacyPartial
+                                    ? `Unpaid (Paid ${formatPKR(payInfo.paid)} · Due ${formatPKR(payInfo.due)})`
                                     : `Unpaid (Due ${formatPKR(payInfo.due)})`}
                             </span>
                           </div>
+                          {hasReturns && (
+                            <div className="text-[11px] font-mono-num text-[var(--cm-warning)]">
+                              Orig {formatPKR(payInfo.total)} · Returned -{formatPKR(payInfo.returnedAmount)} · Net{' '}
+                              {formatPKR(payInfo.netTotal)}
+                            </div>
+                          )}
                           <div className="space-y-1 cm-surface border rounded-lg p-2">
                             {items.map((item) => (
                               <div
@@ -2278,6 +2722,14 @@ export function SalesPage() {
                           )}
                           {!isCancelled && (
                             <div className="flex flex-wrap items-center justify-end gap-2 pt-1">
+                              <button
+                                type="button"
+                                onClick={() => void openDetailModal(sale)}
+                                className="min-h-[36px] px-3 py-1.5 text-xs font-semibold text-[var(--cm-accent-text)] bg-[var(--cm-accent-soft)] border border-[var(--cm-accent-border)] rounded-lg inline-flex items-center gap-1.5 cursor-pointer"
+                              >
+                                <RotateCcw className="w-3.5 h-3.5" />
+                                <span>Details / Return</span>
+                              </button>
                               {payInfo.due > 0 && linkedCustomer && (
                                 <button
                                   type="button"
@@ -2305,7 +2757,7 @@ export function SalesPage() {
                                 disabled={hasCollections}
                                 title={
                                   hasCollections
-                                    ? 'Locked after customer payment collection'
+                                    ? 'Locked after customer payment collection or sales return'
                                     : 'Edit sale'
                                 }
                                 onClick={() => openEditModal(sale)}
@@ -2319,7 +2771,7 @@ export function SalesPage() {
                                 disabled={cancellingSaleId === sale.id || hasCollections}
                                 title={
                                   hasCollections
-                                    ? 'Locked after customer payment collection'
+                                    ? 'Locked after customer payment collection or sales return'
                                     : 'Cancel sale'
                                 }
                                 onClick={() => void handleCancelSale(sale)}
@@ -2350,8 +2802,8 @@ export function SalesPage() {
                       <th className="py-2.5 px-3">Products</th>
                       <th className="py-2.5 px-3">Payment</th>
                       <th className="py-2.5 px-3 text-right">Base Qty</th>
-                      <th className="py-2.5 px-3 text-right">Total</th>
-                      <th className="py-2.5 px-3 text-right">Profit</th>
+                      <th className="py-2.5 px-3 text-right">Net Total</th>
+                      <th className="py-2.5 px-3 text-right">Net Profit</th>
                       <th className="py-2.5 px-3">Status</th>
                       <th className="py-2.5 px-3 text-right">Actions</th>
                     </tr>
@@ -2365,10 +2817,12 @@ export function SalesPage() {
                       const isCancelled = sale.status === 'cancelled';
                       const sType = getEffectiveSaleType(sale.saleType);
                       const payInfo = resolveSaleDue(sale);
+                      const netProfit = getNetSaleProfit(sale);
+                      const hasReturns = payInfo.returnedAmount > 0;
                       const linkedCustomer = sale.customerId
                         ? customerMap.get(sale.customerId)
                         : undefined;
-                      const hasCollections = collectedPaymentSaleIds.has(sale.id);
+                      const hasCollections = collectedPaymentSaleIds.has(sale.id) || hasReturns;
 
                       return (
                         <tr key={sale.id} className={`hover:bg-[var(--cm-bg-hover)] ${isCancelled ? 'opacity-60' : ''}`}>
@@ -2376,7 +2830,12 @@ export function SalesPage() {
                             {sale.saleDateTime || formatDateDDMMYYYY(sale.saleDate)}
                           </td>
                           <td className="py-2 px-3 font-mono-num text-xs font-medium text-[var(--cm-text-primary)] whitespace-nowrap">
-                            {sale.saleNumber}
+                            <div>{sale.saleNumber}</div>
+                            {hasReturns && (
+                              <div className="font-sans text-[10px] font-semibold text-[var(--cm-warning)]">
+                                Ret -{formatPKR(payInfo.returnedAmount)}
+                              </div>
+                            )}
                           </td>
                           <td className="py-2 px-3 text-xs whitespace-nowrap">
                             <span
@@ -2412,32 +2871,51 @@ export function SalesPage() {
                             )}
                           </td>
                           <td className="py-2 px-3 text-right font-mono-num text-[var(--cm-text-primary)]">
-                            {formatNumber(sale.totalQuantity)}
+                            {formatNumber(Math.max(0, roundStockQty((sale.totalQuantity || 0) - (sale.returnedQuantity || 0))))}
                           </td>
                           <td className="py-2 px-3 text-right font-mono-num font-semibold text-[var(--cm-text-primary)] whitespace-nowrap">
-                            {formatPKR(sale.totalAmount)}
+                            <div>{formatPKR(payInfo.netTotal)}</div>
+                            {hasReturns && (
+                              <div className="text-[10px] font-normal text-[var(--cm-text-muted)] line-through">
+                                {formatPKR(payInfo.total)}
+                              </div>
+                            )}
                           </td>
                           <td
                             className={`py-2 px-3 text-right font-mono-num font-semibold whitespace-nowrap ${
-                              sale.totalProfit >= 0 ? 'text-[var(--cm-success)]' : 'text-[var(--cm-danger)]'
+                              netProfit >= 0 ? 'text-[var(--cm-success)]' : 'text-[var(--cm-danger)]'
                             }`}
                           >
-                            {formatPKR(sale.totalProfit)}
+                            {formatPKR(netProfit)}
                           </td>
                           <td className="py-2 px-3 text-xs font-semibold whitespace-nowrap">
                             {isCancelled ? (
                               <span className="text-[var(--cm-danger)]">Cancelled</span>
                             ) : payInfo.status === 'paid' ? (
                               <span className="text-[var(--cm-success)]">Paid</span>
-                            ) : payInfo.status === 'partial' ? (
-                              <span className="text-[var(--cm-warning)]">Partial</span>
                             ) : (
-                              <span className="text-[var(--cm-danger)]">Unpaid</span>
+                              <div>
+                                <span className="text-[var(--cm-danger)]">Unpaid</span>
+                                {payInfo.paid > 0 && (
+                                  <div className="text-[10px] font-mono-num font-normal text-[var(--cm-text-muted)]">
+                                    Paid {formatPKR(payInfo.paid)}
+                                  </div>
+                                )}
+                              </div>
                             )}
                           </td>
                           <td className="py-2 px-3 text-right whitespace-nowrap">
-                            {!isCancelled && (
+                            {!isCancelled ? (
                               <div className="inline-flex items-center gap-1">
+                                <button
+                                  type="button"
+                                  onClick={() => void openDetailModal(sale)}
+                                  className="px-2 py-1 text-[11px] font-semibold text-[var(--cm-text-primary)] bg-[var(--cm-bg-subtle)] hover:bg-[var(--cm-bg-hover)] border border-[var(--cm-border)] rounded inline-flex items-center gap-1 cursor-pointer"
+                                  title="View invoice details & record sales return"
+                                >
+                                  <RotateCcw className="w-3 h-3" />
+                                  <span>Return</span>
+                                </button>
                                 {payInfo.due > 0 && linkedCustomer && (
                                   <button
                                     type="button"
@@ -2467,7 +2945,7 @@ export function SalesPage() {
                                   className="p-1.5 text-[var(--cm-text-muted)] hover:text-[var(--cm-accent-text)] rounded cursor-pointer disabled:opacity-35"
                                   title={
                                     hasCollections
-                                      ? 'Locked after customer payment collection'
+                                      ? 'Locked after customer payment collection or sales return'
                                       : 'Edit sale'
                                   }
                                 >
@@ -2480,7 +2958,7 @@ export function SalesPage() {
                                   className="inline-flex items-center gap-1 p-1.5 text-[var(--cm-text-muted)] hover:text-[var(--cm-danger)] rounded cursor-pointer disabled:opacity-35"
                                   title={
                                     hasCollections
-                                      ? 'Locked after customer payment collection'
+                                      ? 'Locked after customer payment collection or sales return'
                                       : cancellingSaleId === sale.id
                                         ? 'Cancelling sale...'
                                         : 'Cancel sale and restore stock'
@@ -2492,6 +2970,15 @@ export function SalesPage() {
                                   )}
                                 </button>
                               </div>
+                            ) : (
+                              <button
+                                type="button"
+                                onClick={() => void openDetailModal(sale)}
+                                className="p-1.5 text-[var(--cm-text-muted)] hover:text-[var(--cm-text-primary)] rounded cursor-pointer"
+                                title="View cancelled invoice details"
+                              >
+                                <Eye className="w-4 h-4" />
+                              </button>
                             )}
                           </td>
                         </tr>
@@ -2803,6 +3290,11 @@ export function SalesPage() {
                                 </strong>
                               </div>
                             </div>
+                            {roundMoneyUp(cust.creditBalance || 0) > 0 && (
+                              <div className="text-[11px] font-mono-num text-[var(--cm-accent-text)]">
+                                Store Credit Available: <strong>{formatPKR(roundMoneyUp(cust.creditBalance || 0))}</strong>
+                              </div>
+                            )}
                             {cust.address && (
                               <div className="text-[11px] text-[var(--cm-text-secondary)]">
                                 Address: {cust.address}
@@ -2814,6 +3306,14 @@ export function SalesPage() {
                               </div>
                             )}
                             <div className="flex flex-wrap items-center justify-end gap-2 pt-1">
+                              <button
+                                type="button"
+                                onClick={() => void openCustomerLedgerModal(cust)}
+                                className="min-h-[34px] px-3 py-1 text-xs font-semibold text-[var(--cm-accent-text)] bg-[var(--cm-accent-soft)] border border-[var(--cm-accent-border)] rounded-lg inline-flex items-center gap-1.5 cursor-pointer"
+                              >
+                                <BookOpen className="w-3.5 h-3.5" />
+                                <span>View Ledger</span>
+                              </button>
                               {outstanding > 0 && (
                                 <button
                                   type="button"
@@ -3282,8 +3782,10 @@ export function SalesPage() {
                         setEditError(null);
                         setEditCustomerId(val);
                         const picked = customerMap.get(val);
-                        if (picked && !editWhatsapp.trim() && picked.phone) {
-                          setEditWhatsapp(picked.phone);
+                        if (picked) {
+                          setEditWhatsapp(picked.phoneNormalized || picked.phone || '');
+                        } else {
+                          setEditWhatsapp('');
                         }
                       }}
                       emptyOptionLabel="Walk-in Customer"
@@ -3298,23 +3800,27 @@ export function SalesPage() {
                     </label>
                     <select
                       value={editPaymentMode}
-                      onChange={(e) => setEditPaymentMode(e.target.value as SalePaymentStatus)}
+                      onChange={(e) => {
+                        const val = e.target.value as 'paid' | 'unpaid';
+                        setEditPaymentMode(val);
+                        if (val === 'paid') setEditAmountPaid('');
+                      }}
                       className="w-full min-h-[38px] px-2.5 py-1.5 text-xs sm:text-sm border cm-input rounded-lg"
                     >
                       <option value="paid">Paid</option>
-                      <option value="partial">Partial</option>
                       <option value="unpaid">Unpaid</option>
                     </select>
                   </div>
-                  {editPaymentMode === 'partial' && (
+                  {editPaymentMode === 'unpaid' && (
                     <div>
                       <label className="block text-xs font-medium text-[var(--cm-text-secondary)] mb-1">
-                        Amount Paid (PKR)
+                        Amount Paid (Opt. · Due {formatPKR(editDraftBalanceDue)})
                       </label>
                       <input
                         type="number"
                         min={0}
                         step="1"
+                        placeholder="0"
                         value={editAmountPaid}
                         onChange={(e) => setEditAmountPaid(e.target.value)}
                         className="w-full min-h-[38px] px-2.5 py-1.5 text-sm border cm-input rounded-lg font-mono-num"
@@ -3326,7 +3832,8 @@ export function SalesPage() {
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                   <div>
                     <label htmlFor="edit-sale-whatsapp" className="block text-xs font-medium text-[var(--cm-text-secondary)] mb-1">
-                      Customer WhatsApp {editDraftBalanceDue > 0 && !editSelectedCustomer?.phone ? '*' : '(Optional)'}
+                      Customer WhatsApp{' '}
+                      {editDraftBalanceDue > 0 && !editSelectedCustomerSavedPhone ? '*' : '(Optional)'}
                     </label>
                     <input
                       id="edit-sale-whatsapp"
@@ -3334,13 +3841,17 @@ export function SalesPage() {
                       inputMode="tel"
                       autoComplete="tel"
                       maxLength={32}
+                      readOnly={Boolean(editSelectedCustomerSavedPhone)}
                       placeholder="+92 3XX XXXXXXX"
-                      value={editWhatsapp}
+                      value={editSelectedCustomerSavedPhone || editWhatsapp}
                       onChange={(e) => {
+                        if (editSelectedCustomerSavedPhone) return;
                         setEditError(null);
                         setEditWhatsapp(e.target.value);
                       }}
-                      className="w-full min-h-[40px] px-3 py-1.5 text-sm border cm-input rounded-lg font-mono-num"
+                      className={`w-full min-h-[40px] px-3 py-1.5 text-sm border cm-input rounded-lg font-mono-num ${
+                        editSelectedCustomerSavedPhone ? 'opacity-80 bg-[var(--cm-bg-subtle)] cursor-not-allowed' : ''
+                      }`}
                     />
                   </div>
                   <div>
@@ -3513,6 +4024,941 @@ export function SalesPage() {
           </div>
         </div>
       )}
+
+      {/* Invoice Detail & Full / Partial Sales Return Modal */}
+      {detailSale && (() => {
+        const liveSale = mergedSales.find((s) => s.id === detailSale.id) || detailSale;
+        const isCancelled = liveSale.status === 'cancelled';
+        const payInfo = resolveSaleDue(liveSale);
+        const linkedCustomer = liveSale.customerId ? customerMap.get(liveSale.customerId) : undefined;
+        const detailItems = saleItemsBySaleId.get(liveSale.id) || [];
+        const returnableSummaries = computeSaleReturnableSummary(detailItems);
+
+        const prevCashRefunded = roundMoneyUp(Math.max(0, liveSale.cashRefunded || 0));
+        const prevCreditIssued = roundMoneyUp(Math.max(0, liveSale.creditIssued || 0));
+        const maxRefundableFromPaid = Math.max(0, payInfo.paid - prevCashRefunded - prevCreditIssued);
+
+        // Compute exact line monetary preview matching salesReturnService rounding
+        const previewByItemId = new Map<
+          string,
+          {
+            unitQty: number;
+            conv: number;
+            baseQty: number;
+            unitName: string;
+            condition: SaleReturnCondition;
+            reason: string;
+            lineTotal: number;
+            maxUnitQty: number;
+            allowedUnits: ReturnType<typeof getAllowedSaleUnits>;
+            summary: SaleItemReturnableSummary;
+          }
+        >();
+
+        let totalReturnPreview = 0;
+        let totalBasePreview = 0;
+        let saleableBasePreview = 0;
+        let damagedBasePreview = 0;
+
+        for (const summary of returnableSummaries) {
+          const item = summary.saleItem;
+          const prod = productMap.get(item.productId);
+          const allowedUnits = prod ? allowedUnitsByProductId.get(prod.id) || getAllowedSaleUnits(prod) : [];
+          const draft = returnDrafts[item.id];
+          const unitName = draft?.unitName || item.unitName || (prod ? getEffectiveBaseUnit(prod) : 'Piece');
+          const conv =
+            roundStockQty(
+              draft?.conversionFactor ||
+                allowedUnits.find((u) => u.unitName === unitName)?.conversionQty ||
+                item.conversionFactor ||
+                1
+            ) || 1;
+          const maxUnitQty =
+            conv > 0
+              ? roundStockQty(summary.remainingReturnableBaseQty / conv)
+              : summary.remainingReturnableBaseQty;
+
+          const unitQty = draft ? Math.max(0, roundStockQty(Number(draft.quantity) || 0)) : 0;
+          const baseQty = roundStockQty(unitQty * conv);
+          const condition: SaleReturnCondition = draft?.condition === 'damaged' ? 'damaged' : 'saleable';
+          const reason = draft?.reason ?? 'Customer return';
+
+          let computedLineTotal = 0;
+          if (baseQty > 0 && summary.originalBaseQty > 0) {
+            const isExhausting =
+              roundStockQty(summary.remainingReturnableBaseQty - baseQty) <= 0;
+            const perBase = (item.lineTotal || 0) / summary.originalBaseQty;
+            computedLineTotal = isExhausting
+              ? summary.remainingReturnableAmount
+              : Math.min(
+                  summary.remainingReturnableAmount,
+                  Math.max(0, Math.round(baseQty * perBase))
+                );
+            totalReturnPreview += computedLineTotal;
+            totalBasePreview = roundStockQty(totalBasePreview + baseQty);
+            if (condition === 'saleable') {
+              saleableBasePreview = roundStockQty(saleableBasePreview + baseQty);
+            } else {
+              damagedBasePreview = roundStockQty(damagedBasePreview + baseQty);
+            }
+          }
+
+          previewByItemId.set(item.id, {
+            unitQty,
+            conv,
+            baseQty,
+            unitName,
+            condition,
+            reason,
+            lineTotal: computedLineTotal,
+            maxUnitQty,
+            allowedUnits,
+            summary,
+          });
+        }
+
+        const dueReductionAmount = Math.min(totalReturnPreview, payInfo.due);
+        const remainderForRefundOrCredit = Math.max(0, totalReturnPreview - dueReductionAmount);
+        let cashRefundAmount = remainderForRefundOrCredit;
+        let customerCreditAmount = 0;
+        if (linkedCustomer && remainderForRefundOrCredit > 0) {
+          if (returnRefundPreference === 'customer_credit') {
+            cashRefundAmount = 0;
+            customerCreditAmount = remainderForRefundOrCredit;
+          } else if (returnRefundPreference === 'split') {
+            const requestedCredit = Math.min(
+              remainderForRefundOrCredit,
+              Math.max(0, Math.round(Number(returnCreditShareInput) || 0))
+            );
+            customerCreditAmount = requestedCredit;
+            cashRefundAmount = Math.max(0, remainderForRefundOrCredit - requestedCredit);
+          }
+        }
+        const exceedsRefundableCap =
+          cashRefundAmount + customerCreditAmount > maxRefundableFromPaid;
+
+        const handleFillAllReturnable = () => {
+          const next: Record<string, ReturnLineDraftState> = {};
+          for (const s of returnableSummaries) {
+            if (s.remainingReturnableBaseQty <= 0) continue;
+            const prev = returnDrafts[s.saleItem.id];
+            const conv = roundStockQty(s.conversionFactor || 1) || 1;
+            const unitName = s.saleItem.unitName || 'Piece';
+            const unitQty = roundStockQty(s.remainingReturnableBaseQty / conv);
+            next[s.saleItem.id] = {
+              quantity: String(unitQty),
+              unitName,
+              conversionFactor: conv,
+              condition: prev?.condition || 'saleable',
+              reason: prev?.reason || 'Full invoice return',
+            };
+          }
+          setReturnDrafts(next);
+          setReturnError(null);
+        };
+
+        const handleSubmitSalesReturn = async (e: React.FormEvent) => {
+          e.preventDefault();
+          if (!activeShopId || returnLockRef.current || isCancelled) return;
+          setReturnError(null);
+
+          const lines: CreateSalesReturnLineInput[] = [];
+          for (const [saleItemId, p] of previewByItemId.entries()) {
+            if (p.unitQty <= 0) continue;
+            if (p.baseQty > p.summary.remainingReturnableBaseQty) {
+              setReturnError(
+                `Return qty for "${p.summary.saleItem.productName}" exceeds remaining returnable quantity (${formatNumber(p.maxUnitQty)} ${p.unitName}).`
+              );
+              return;
+            }
+            if (!p.reason.trim()) {
+              setReturnError(`Enter a return reason for "${p.summary.saleItem.productName}".`);
+              return;
+            }
+            lines.push({
+              saleItemId,
+              unitName: p.unitName,
+              conversionFactor: p.conv,
+              quantity: p.unitQty,
+              condition: p.condition,
+              reason: p.reason.trim(),
+            });
+          }
+
+          if (lines.length === 0 || totalReturnPreview <= 0) {
+            setReturnError('Enter a return quantity for at least one item.');
+            return;
+          }
+          if (exceedsRefundableCap) {
+            setReturnError(
+              `Refund/credit (${formatPKR(cashRefundAmount + customerCreditAmount)}) exceeds net paid refundable balance (${formatPKR(maxRefundableFromPaid)}).`
+            );
+            return;
+          }
+
+          const reqToken = returnRequestIdRef.current || createRequestToken('sret');
+          returnRequestIdRef.current = reqToken;
+          returnLockRef.current = true;
+          setSubmittingReturn(true);
+          try {
+            const res = await createSalesReturn(activeShopId, {
+              saleId: liveSale.id,
+              returnDate,
+              paymentMethod: returnPaymentMethod,
+              dueReductionAmount,
+              cashRefundAmount,
+              customerCreditAmount,
+              notes: returnNotes.trim(),
+              items: lines,
+              clientRequestId: reqToken,
+            });
+            returnRequestIdRef.current = null;
+            if (liveSale.saleDate < hotWindowCutoffIso || returnDate < hotWindowCutoffIso) {
+              await syncHistoricalSaleRecord(liveSale.id);
+            }
+            showToast({
+              title: 'Sales return recorded',
+              message: `${res.returnNumber} · ${formatPKR(res.totalReturnAmount)}`,
+              tone: 'success',
+            });
+            setReturnDrafts({});
+            setReturnNotes('');
+            const [updatedReturns] = await Promise.all([
+              fetchSalesReturnsBySaleId(activeShopId, liveSale.id),
+              ensureSaleItemsLoaded(liveSale),
+            ]);
+            setDetailReturns(updatedReturns);
+          } catch (err) {
+            setReturnError(err instanceof Error ? err.message : 'Failed to record sales return.');
+          } finally {
+            returnLockRef.current = false;
+            setSubmittingReturn(false);
+          }
+        };
+
+        return (
+          <div className="fixed inset-0 z-50 bg-[var(--cm-bg-overlay)] flex items-end sm:items-center justify-center p-0 sm:p-4">
+            <div className="cm-surface border rounded-t-2xl sm:rounded-xl w-full max-w-4xl max-h-[92vh] flex flex-col">
+              <div className="px-4 py-3 sm:px-5 border-b border-[var(--cm-border)] flex items-center justify-between shrink-0">
+                <div>
+                  <h3 className="text-sm sm:text-base font-semibold text-[var(--cm-text-primary)] flex items-center gap-2">
+                    <span className="font-mono-num">{liveSale.saleNumber}</span>
+                    <span
+                      className={`px-2 py-0.5 rounded text-[11px] font-semibold ${
+                        isCancelled
+                          ? 'bg-[var(--cm-danger-soft)] text-[var(--cm-danger)]'
+                          : payInfo.status === 'paid'
+                            ? 'bg-[var(--cm-success-soft)] text-[var(--cm-success)]'
+                            : 'bg-[var(--cm-warning-soft)] text-[var(--cm-warning)]'
+                      }`}
+                    >
+                      {isCancelled ? 'Cancelled' : payInfo.status === 'paid' ? 'Paid' : 'Unpaid'}
+                    </span>
+                  </h3>
+                  <p className="text-[11px] text-[var(--cm-text-muted)]">
+                    {liveSale.saleDateTime || formatDateDDMMYYYY(liveSale.saleDate)} ·{' '}
+                    {liveSale.customerName || 'Walk-in Customer'}
+                    {liveSale.customerWhatsapp ? ` (${liveSale.customerWhatsapp})` : ''} ·{' '}
+                    <span className="capitalize">{getEffectiveSaleType(liveSale.saleType)}</span> · By{' '}
+                    {formatSaleSellerLabel(liveSale)}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setDetailSale(null)}
+                  className="p-1.5 text-[var(--cm-text-muted)] hover:text-[var(--cm-text-primary)] rounded-lg cursor-pointer"
+                >
+                  <X className="w-5 h-5" />
+                </button>
+              </div>
+
+              <div className="p-4 sm:p-5 space-y-4 overflow-y-auto flex-1">
+                {/* Summary KPI Strip */}
+                <div className="grid grid-cols-2 sm:grid-cols-5 gap-2 text-xs">
+                  <div className="p-2.5 cm-subtle border rounded-lg">
+                    <div className="text-[10px] text-[var(--cm-text-muted)]">Original Total</div>
+                    <div className="font-mono-num font-bold text-[var(--cm-text-primary)]">
+                      {formatPKR(payInfo.total)}
+                    </div>
+                  </div>
+                  <div className="p-2.5 cm-subtle border rounded-lg">
+                    <div className="text-[10px] text-[var(--cm-text-muted)]">Returned</div>
+                    <div className="font-mono-num font-bold text-[var(--cm-warning)]">
+                      {formatPKR(payInfo.returnedAmount)}
+                    </div>
+                  </div>
+                  <div className="p-2.5 cm-subtle border rounded-lg">
+                    <div className="text-[10px] text-[var(--cm-text-muted)]">Net Total</div>
+                    <div className="font-mono-num font-bold text-[var(--cm-text-primary)]">
+                      {formatPKR(payInfo.netTotal)}
+                    </div>
+                  </div>
+                  <div className="p-2.5 cm-subtle border rounded-lg">
+                    <div className="text-[10px] text-[var(--cm-text-muted)]">Paid / Credit Applied</div>
+                    <div className="font-mono-num font-bold text-[var(--cm-success)]">
+                      {formatPKR(roundMoneyUp(payInfo.paid + payInfo.creditApplied))}
+                    </div>
+                  </div>
+                  <div className="col-span-2 sm:col-span-1 p-2.5 cm-subtle border rounded-lg">
+                    <div className="text-[10px] text-[var(--cm-text-muted)]">Balance Due</div>
+                    <div
+                      className={`font-mono-num font-bold ${
+                        payInfo.due > 0 ? 'text-[var(--cm-danger)]' : 'text-[var(--cm-success)]'
+                      }`}
+                    >
+                      {formatPKR(payInfo.due)}
+                    </div>
+                  </div>
+                </div>
+
+                {/* Store Credit Banner */}
+                {!isCancelled &&
+                  payInfo.due > 0 &&
+                  linkedCustomer &&
+                  roundMoneyUp(linkedCustomer.creditBalance || 0) > 0 && (
+                    <div className="p-3 rounded-xl bg-[var(--cm-accent-soft)] border border-[var(--cm-accent-border)] flex flex-wrap items-center justify-between gap-2 text-xs">
+                      <div className="flex items-center gap-2 text-[var(--cm-text-primary)]">
+                        <Coins className="w-4 h-4 text-[var(--cm-accent-text)] shrink-0" />
+                        <span>
+                          <strong>{linkedCustomer.name}</strong> has{' '}
+                          <strong className="font-mono-num">
+                            {formatPKR(roundMoneyUp(linkedCustomer.creditBalance || 0))}
+                          </strong>{' '}
+                          store credit available.
+                        </span>
+                      </div>
+                      <button
+                        type="button"
+                        disabled={applyingCreditSaleId === liveSale.id}
+                        onClick={() => void handleApplyCreditToSale(liveSale, linkedCustomer)}
+                        className="px-3 py-1.5 text-xs font-semibold text-white bg-[var(--cm-accent)] hover:bg-[var(--cm-accent-hover)] rounded-lg disabled:opacity-50 cursor-pointer"
+                      >
+                        {applyingCreditSaleId === liveSale.id
+                          ? 'Applying...'
+                          : `Apply Up To ${formatPKR(Math.min(payInfo.due, roundMoneyUp(linkedCustomer.creditBalance || 0)))}`}
+                      </button>
+                    </div>
+                  )}
+
+                {detailLoading && (
+                  <div className="text-xs text-[var(--cm-text-muted)]">Loading invoice items & returns...</div>
+                )}
+
+                {returnError && (
+                  <div className="p-2.5 bg-[var(--cm-danger-soft)] border border-[var(--cm-danger-border)] rounded-lg text-xs text-[var(--cm-danger)]">
+                    {returnError}
+                  </div>
+                )}
+
+                {/* Items & Sales Return Form */}
+                <form onSubmit={handleSubmitSalesReturn} className="space-y-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <h4 className="text-xs font-semibold uppercase tracking-wide text-[var(--cm-text-secondary)]">
+                      Invoice Items & Full / Partial Return
+                    </h4>
+                    {!isCancelled && returnableSummaries.some((s) => s.remainingReturnableBaseQty > 0) && (
+                      <div className="flex items-center gap-2">
+                        <button
+                          type="button"
+                          onClick={handleFillAllReturnable}
+                          className="px-2.5 py-1 text-[11px] font-semibold text-[var(--cm-accent-text)] bg-[var(--cm-accent-soft)] border border-[var(--cm-accent-border)] rounded-md cursor-pointer"
+                        >
+                          Fill Full Remaining Return
+                        </button>
+                        {Object.keys(returnDrafts).length > 0 && (
+                          <button
+                            type="button"
+                            onClick={() => setReturnDrafts({})}
+                            className="px-2.5 py-1 text-[11px] font-medium text-[var(--cm-text-muted)] hover:text-[var(--cm-text-primary)] cursor-pointer"
+                          >
+                            Reset
+                          </button>
+                        )}
+                      </div>
+                    )}
+                  </div>
+
+                  <div className="space-y-2">
+                    {returnableSummaries.map((s) => {
+                      const item = s.saleItem;
+                      const preview = previewByItemId.get(item.id)!;
+                      const hasRemaining = s.remainingReturnableBaseQty > 0 && !isCancelled;
+                      return (
+                        <div
+                          key={item.id}
+                          className="p-3 cm-subtle border rounded-xl space-y-2 text-xs"
+                        >
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <div>
+                              <span className="font-semibold text-[var(--cm-text-primary)]">
+                                {item.productName}
+                              </span>{' '}
+                              <span className="font-mono-num text-[var(--cm-text-muted)]">
+                                ×{formatSaleItemQty(item)} ({formatPKR(item.lineTotal)})
+                              </span>
+                            </div>
+                            <div className="font-mono-num text-[11px] text-[var(--cm-text-secondary)]">
+                              Returned: {formatNumber(s.alreadyReturnedBaseQty)} · Remaining:{' '}
+                              <strong className="text-[var(--cm-text-primary)]">
+                                {formatNumber(s.remainingReturnableBaseQty)} base
+                              </strong>{' '}
+                              ({formatPKR(s.remainingReturnableAmount)})
+                            </div>
+                          </div>
+
+                          {hasRemaining && (
+                            <div className="grid grid-cols-1 sm:grid-cols-12 gap-2 pt-1 border-t border-[var(--cm-border)] items-end">
+                              <div className="sm:col-span-3">
+                                <label className="block text-[10px] text-[var(--cm-text-muted)] mb-0.5">
+                                  Return Qty (Max {formatNumber(preview.maxUnitQty)})
+                                </label>
+                                <input
+                                  type="number"
+                                  min={0}
+                                  max={preview.maxUnitQty}
+                                  step={isFractionalUnit(preview.unitName) ? '0.01' : '1'}
+                                  placeholder="0"
+                                  value={returnDrafts[item.id]?.quantity || ''}
+                                  onChange={(e) => {
+                                    returnRequestIdRef.current = null;
+                                    setReturnError(null);
+                                    const val = e.target.value;
+                                    setReturnDrafts((prev) => ({
+                                      ...prev,
+                                      [item.id]: {
+                                        quantity: val,
+                                        unitName: preview.unitName,
+                                        conversionFactor: preview.conv,
+                                        condition: preview.condition,
+                                        reason: prev[item.id]?.reason || 'Customer return',
+                                      },
+                                    }));
+                                  }}
+                                  className="cm-input w-full px-2.5 py-1.5 text-xs border rounded-md font-mono-num"
+                                />
+                              </div>
+
+                              <div className="sm:col-span-2">
+                                <label className="block text-[10px] text-[var(--cm-text-muted)] mb-0.5">
+                                  Unit
+                                </label>
+                                {preview.allowedUnits.length > 1 ? (
+                                  <select
+                                    value={preview.unitName}
+                                    onChange={(e) => {
+                                      returnRequestIdRef.current = null;
+                                      const nextUnit = e.target.value;
+                                      const found = preview.allowedUnits.find(
+                                        (u) => u.unitName === nextUnit
+                                      );
+                                      const nextConv = found?.conversionQty || 1;
+                                      setReturnDrafts((prev) => ({
+                                        ...prev,
+                                        [item.id]: {
+                                          quantity: prev[item.id]?.quantity || '',
+                                          unitName: nextUnit,
+                                          conversionFactor: nextConv,
+                                          condition: preview.condition,
+                                          reason: prev[item.id]?.reason || 'Customer return',
+                                        },
+                                      }));
+                                    }}
+                                    className="cm-input w-full px-2 py-1.5 text-xs border rounded-md"
+                                  >
+                                    {preview.allowedUnits.map((u) => (
+                                      <option key={u.unitName} value={u.unitName}>
+                                        {u.unitName}
+                                      </option>
+                                    ))}
+                                  </select>
+                                ) : (
+                                  <div className="px-2 py-1.5 text-xs cm-surface border rounded-md text-[var(--cm-text-secondary)]">
+                                    {preview.unitName}
+                                  </div>
+                                )}
+                              </div>
+
+                              <div className="sm:col-span-3">
+                                <label className="block text-[10px] text-[var(--cm-text-muted)] mb-0.5">
+                                  Condition
+                                </label>
+                                <select
+                                  value={preview.condition}
+                                  onChange={(e) => {
+                                    returnRequestIdRef.current = null;
+                                    const cond = e.target.value as SaleReturnCondition;
+                                    setReturnDrafts((prev) => ({
+                                      ...prev,
+                                      [item.id]: {
+                                        quantity: prev[item.id]?.quantity || '',
+                                        unitName: preview.unitName,
+                                        conversionFactor: preview.conv,
+                                        condition: cond,
+                                        reason: prev[item.id]?.reason || 'Customer return',
+                                      },
+                                    }));
+                                  }}
+                                  className="cm-input w-full px-2 py-1.5 text-xs border rounded-md"
+                                >
+                                  <option value="saleable">Saleable (Restock)</option>
+                                  <option value="damaged">Damaged (Write-off)</option>
+                                </select>
+                              </div>
+
+                              <div className="sm:col-span-3">
+                                <label className="block text-[10px] text-[var(--cm-text-muted)] mb-0.5">
+                                  Reason
+                                </label>
+                                <input
+                                  type="text"
+                                  maxLength={200}
+                                  placeholder="Reason"
+                                  value={returnDrafts[item.id]?.reason ?? 'Customer return'}
+                                  onChange={(e) => {
+                                    const reason = e.target.value;
+                                    setReturnDrafts((prev) => ({
+                                      ...prev,
+                                      [item.id]: {
+                                        quantity: prev[item.id]?.quantity || '',
+                                        unitName: preview.unitName,
+                                        conversionFactor: preview.conv,
+                                        condition: preview.condition,
+                                        reason,
+                                      },
+                                    }));
+                                  }}
+                                  className="cm-input w-full px-2.5 py-1.5 text-xs border rounded-md"
+                                />
+                              </div>
+
+                              <div className="sm:col-span-1 text-right font-mono-num font-semibold text-[var(--cm-text-primary)]">
+                                {preview.lineTotal > 0 ? formatPKR(preview.lineTotal) : '—'}
+                              </div>
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+
+                  {totalReturnPreview > 0 && !isCancelled && (
+                    <div className="p-3 cm-surface border border-[var(--cm-accent-border)] rounded-xl space-y-3 text-xs">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <span className="font-semibold text-[var(--cm-text-primary)]">
+                          Return Settlement ({formatPKR(totalReturnPreview)})
+                        </span>
+                        <span className="font-mono-num text-[11px] text-[var(--cm-text-secondary)]">
+                          Saleable: {formatNumber(saleableBasePreview)} base · Damaged:{' '}
+                          {formatNumber(damagedBasePreview)} base
+                        </span>
+                      </div>
+
+                      <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                        <div>
+                          <label className="block text-[10px] text-[var(--cm-text-muted)] mb-0.5">
+                            Return Date
+                          </label>
+                          <input
+                            type="date"
+                            required
+                            value={returnDate}
+                            onChange={(e) => setReturnDate(e.target.value)}
+                            className="cm-input w-full px-2.5 py-1.5 text-xs border rounded-md font-mono-num"
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-[10px] text-[var(--cm-text-muted)] mb-0.5">
+                            Refund Channel
+                          </label>
+                          <select
+                            value={returnPaymentMethod}
+                            onChange={(e) => setReturnPaymentMethod(e.target.value as PaymentMethod)}
+                            className="cm-input w-full px-2.5 py-1.5 text-xs border rounded-md"
+                          >
+                            <option value="Cash">Cash</option>
+                            <option value="Online">Online</option>
+                          </select>
+                        </div>
+                        <div>
+                          <label className="block text-[10px] text-[var(--cm-text-muted)] mb-0.5">
+                            Notes (Optional)
+                          </label>
+                          <input
+                            type="text"
+                            maxLength={500}
+                            placeholder="Return note"
+                            value={returnNotes}
+                            onChange={(e) => setReturnNotes(e.target.value)}
+                            className="cm-input w-full px-2.5 py-1.5 text-xs border rounded-md"
+                          />
+                        </div>
+                      </div>
+
+                      {remainderForRefundOrCredit > 0 && linkedCustomer && (
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 items-end">
+                          <div>
+                            <label className="block text-[10px] text-[var(--cm-text-muted)] mb-0.5">
+                              Paid Balance Refund Preference ({formatPKR(remainderForRefundOrCredit)})
+                            </label>
+                            <select
+                              value={returnRefundPreference}
+                              onChange={(e) =>
+                                setReturnRefundPreference(
+                                  e.target.value as 'cash_refund' | 'customer_credit' | 'split'
+                                )
+                              }
+                              className="cm-input w-full px-2.5 py-1.5 text-xs border rounded-md"
+                            >
+                              <option value="cash_refund">Cash / Online Refund</option>
+                              <option value="customer_credit">Issue Store Credit</option>
+                              <option value="split">Split Refund & Store Credit</option>
+                            </select>
+                          </div>
+                          {returnRefundPreference === 'split' && (
+                            <div>
+                              <label className="block text-[10px] text-[var(--cm-text-muted)] mb-0.5">
+                                Store Credit Share (Max {formatPKR(remainderForRefundOrCredit)})
+                              </label>
+                              <input
+                                type="number"
+                                min={0}
+                                max={remainderForRefundOrCredit}
+                                step="1"
+                                value={returnCreditShareInput}
+                                onChange={(e) => setReturnCreditShareInput(e.target.value)}
+                                className="cm-input w-full px-2.5 py-1.5 text-xs border rounded-md font-mono-num"
+                              />
+                            </div>
+                          )}
+                        </div>
+                      )}
+
+                      <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-[var(--cm-border)]">
+                        <div className="font-mono-num text-[11px] text-[var(--cm-text-secondary)]">
+                          Due Reduced: <strong>{formatPKR(dueReductionAmount)}</strong> · Refund:{' '}
+                          <strong>{formatPKR(cashRefundAmount)}</strong> · Credit:{' '}
+                          <strong>{formatPKR(customerCreditAmount)}</strong>
+                        </div>
+                        <button
+                          type="submit"
+                          disabled={submittingReturn || exceedsRefundableCap}
+                          className="px-4 py-2 text-xs font-semibold text-white bg-[var(--cm-accent)] hover:bg-[var(--cm-accent-hover)] rounded-lg disabled:opacity-50 cursor-pointer"
+                        >
+                          {submittingReturn ? 'Recording Return...' : 'Confirm Sales Return'}
+                        </button>
+                      </div>
+                    </div>
+                  )}
+                </form>
+
+                {/* Prior Payments on this Invoice */}
+                {detailPayments.length > 0 && (
+                  <div className="space-y-1.5">
+                    <h4 className="text-xs font-semibold text-[var(--cm-text-secondary)]">
+                      Payments Linked to Invoice
+                    </h4>
+                    <div className="divide-y divide-[var(--cm-border)] cm-subtle border rounded-lg">
+                      {detailPayments.map((p) => (
+                        <div key={p.id} className="px-3 py-2 flex items-center justify-between text-xs">
+                          <span>
+                            <strong className="font-mono-num">{p.paymentNumber}</strong> ·{' '}
+                            {formatDateDDMMYYYY(p.paymentDate)} · {p.paymentMethod}
+                          </span>
+                          <span className="font-mono-num font-bold text-[var(--cm-success)]">
+                            {formatPKR(p.amount)}
+                          </span>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
+                {/* Prior Returns on this Invoice */}
+                {detailReturns.length > 0 && (
+                  <div className="space-y-1.5">
+                    <h4 className="text-xs font-semibold text-[var(--cm-text-secondary)]">
+                      Recorded Sales Returns ({formatNumber(detailReturns.length)})
+                    </h4>
+                    <div className="divide-y divide-[var(--cm-border)] cm-subtle border rounded-lg">
+                      {detailReturns.map((ret) => (
+                        <div key={ret.id} className="p-2.5 space-y-1 text-xs">
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <span>
+                              <strong className="font-mono-num">{ret.returnNumber}</strong> ·{' '}
+                              {formatDateDDMMYYYY(ret.returnDate)} ·{' '}
+                              <span className="text-[var(--cm-text-muted)]">
+                                Due -{formatPKR(ret.dueReductionAmount)} · Refund{' '}
+                                {formatPKR(ret.cashRefundAmount)} · Credit{' '}
+                                {formatPKR(ret.customerCreditAmount)}
+                              </span>
+                            </span>
+                            <span className="font-mono-num font-bold text-[var(--cm-warning)]">
+                              -{formatPKR(ret.totalReturnAmount)}
+                            </span>
+                          </div>
+                          <div className="text-[11px] text-[var(--cm-text-muted)]">
+                            {ret.items
+                              .map(
+                                (it) =>
+                                  `${it.productName} ×${formatNumber(it.unitQuantity)} ${it.unitName} (${it.condition})`
+                              )
+                              .join(', ')}
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
+              </div>
+            </div>
+          </div>
+        );
+      })()}
+
+      {/* Customer Profile & Full Ledger Modal */}
+      {ledgerCustomer && (() => {
+        const liveCust = customerMap.get(ledgerCustomer.id) || ledgerCustomer;
+        const custSales = ledgerData?.sales || [];
+        const custPayments = ledgerData?.payments || [];
+        const custReturns = ledgerData?.returns || [];
+        const custCredits = ledgerData?.credits || [];
+        const creditAvail = roundMoneyUp(Math.max(0, liveCust.creditBalance || 0));
+
+        return (
+          <div className="fixed inset-0 z-50 bg-[var(--cm-bg-overlay)] flex items-end sm:items-center justify-center p-0 sm:p-4">
+            <div className="cm-surface border rounded-t-2xl sm:rounded-xl w-full max-w-4xl max-h-[92vh] flex flex-col">
+              <div className="px-4 py-3 sm:px-5 border-b border-[var(--cm-border)] flex items-center justify-between shrink-0">
+                <div>
+                  <h3 className="text-sm sm:text-base font-semibold text-[var(--cm-text-primary)]">
+                    Customer Ledger · {liveCust.name}
+                  </h3>
+                  <p className="text-[11px] text-[var(--cm-text-muted)] font-mono-num">
+                    WhatsApp: {liveCust.phoneNormalized || liveCust.phone || 'Not saved'}
+                    {liveCust.address ? ` · ${liveCust.address}` : ''}
+                    {liveCust.creditLimit && liveCust.creditLimit > 0
+                      ? ` · Limit ${formatPKR(roundMoneyUp(liveCust.creditLimit))}`
+                      : ''}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setLedgerCustomer(null)}
+                  className="p-1.5 text-[var(--cm-text-muted)] hover:text-[var(--cm-text-primary)] rounded-lg cursor-pointer"
+                >
+                  <X className="w-5 h-5" />
+                </button>
+              </div>
+
+              <div className="p-4 sm:p-5 space-y-4 overflow-y-auto flex-1">
+                <div className="grid grid-cols-2 sm:grid-cols-6 gap-2 text-xs">
+                  <div className="p-2.5 cm-subtle border rounded-lg">
+                    <div className="text-[10px] text-[var(--cm-text-muted)]">Total Billed</div>
+                    <div className="font-mono-num font-bold">
+                      {formatPKR(roundMoneyUp(liveCust.totalBilled || 0))}
+                    </div>
+                  </div>
+                  <div className="p-2.5 cm-subtle border rounded-lg">
+                    <div className="text-[10px] text-[var(--cm-text-muted)]">Total Paid</div>
+                    <div className="font-mono-num font-bold text-[var(--cm-success)]">
+                      {formatPKR(roundMoneyUp(liveCust.totalPaid || 0))}
+                    </div>
+                  </div>
+                  <div className="p-2.5 cm-subtle border rounded-lg">
+                    <div className="text-[10px] text-[var(--cm-text-muted)]">Returned</div>
+                    <div className="font-mono-num font-bold text-[var(--cm-warning)]">
+                      {formatPKR(roundMoneyUp(liveCust.totalReturned || 0))}
+                    </div>
+                  </div>
+                  <div className="p-2.5 cm-subtle border rounded-lg">
+                    <div className="text-[10px] text-[var(--cm-text-muted)]">Cash Refunded</div>
+                    <div className="font-mono-num font-bold">
+                      {formatPKR(roundMoneyUp(liveCust.totalRefundedCash || 0))}
+                    </div>
+                  </div>
+                  <div className="p-2.5 cm-subtle border rounded-lg">
+                    <div className="text-[10px] text-[var(--cm-text-muted)]">Store Credit</div>
+                    <div className="font-mono-num font-bold text-[var(--cm-accent-text)]">
+                      {formatPKR(creditAvail)}
+                    </div>
+                  </div>
+                  <div className="p-2.5 cm-subtle border rounded-lg">
+                    <div className="text-[10px] text-[var(--cm-text-muted)]">Balance Due</div>
+                    <div
+                      className={`font-mono-num font-bold ${
+                        roundMoneyUp(liveCust.outstandingBalance || 0) > 0
+                          ? 'text-[var(--cm-danger)]'
+                          : 'text-[var(--cm-success)]'
+                      }`}
+                    >
+                      {formatPKR(roundMoneyUp(liveCust.outstandingBalance || 0))}
+                    </div>
+                  </div>
+                </div>
+
+                {ledgerLoading && (
+                  <div className="text-xs text-[var(--cm-text-muted)]">Loading full customer history...</div>
+                )}
+
+                <div className="space-y-1.5">
+                  <h4 className="text-xs font-semibold text-[var(--cm-text-secondary)]">
+                    Invoices ({formatNumber(custSales.length)})
+                  </h4>
+                  {custSales.length === 0 ? (
+                    <div className="p-4 cm-subtle border rounded-lg text-xs text-[var(--cm-text-muted)]">
+                      No invoices linked to this customer yet.
+                    </div>
+                  ) : (
+                    <div className="overflow-x-auto border border-[var(--cm-border)] rounded-lg">
+                      <table className="w-full text-left border-collapse text-xs">
+                        <thead>
+                          <tr className="bg-[var(--cm-bg-subtle)] border-b border-[var(--cm-border)] text-[var(--cm-text-secondary)]">
+                            <th className="py-2 px-2.5">Date</th>
+                            <th className="py-2 px-2.5">Invoice #</th>
+                            <th className="py-2 px-2.5 text-right">Net Total</th>
+                            <th className="py-2 px-2.5 text-right">Paid</th>
+                            <th className="py-2 px-2.5 text-right">Due</th>
+                            <th className="py-2 px-2.5">Status</th>
+                            <th className="py-2 px-2.5 text-right">Actions</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-[var(--cm-border)]">
+                          {custSales.map((s) => {
+                            const pi = resolveSaleDue(s);
+                            const isCanc = s.status === 'cancelled';
+                            return (
+                              <tr key={s.id} className={isCanc ? 'opacity-60' : ''}>
+                                <td className="py-2 px-2.5 font-mono-num whitespace-nowrap">
+                                  {formatDateDDMMYYYY(s.saleDate)}
+                                </td>
+                                <td className="py-2 px-2.5 font-mono-num font-medium whitespace-nowrap">
+                                  {s.saleNumber}
+                                </td>
+                                <td className="py-2 px-2.5 text-right font-mono-num">
+                                  {formatPKR(pi.netTotal)}
+                                  {pi.returnedAmount > 0 && (
+                                    <span className="block text-[10px] text-[var(--cm-warning)]">
+                                      Ret -{formatPKR(pi.returnedAmount)}
+                                    </span>
+                                  )}
+                                </td>
+                                <td className="py-2 px-2.5 text-right font-mono-num text-[var(--cm-success)]">
+                                  {formatPKR(roundMoneyUp(pi.paid + pi.creditApplied))}
+                                </td>
+                                <td className="py-2 px-2.5 text-right font-mono-num font-semibold text-[var(--cm-warning)]">
+                                  {formatPKR(pi.due)}
+                                </td>
+                                <td className="py-2 px-2.5 whitespace-nowrap font-semibold">
+                                  {isCanc ? (
+                                    <span className="text-[var(--cm-danger)]">Cancelled</span>
+                                  ) : pi.status === 'paid' ? (
+                                    <span className="text-[var(--cm-success)]">Paid</span>
+                                  ) : (
+                                    <span className="text-[var(--cm-danger)]">Unpaid</span>
+                                  )}
+                                </td>
+                                <td className="py-2 px-2.5 text-right whitespace-nowrap space-x-1">
+                                  <button
+                                    type="button"
+                                    onClick={() => void openDetailModal(s)}
+                                    className="px-2 py-1 text-[11px] font-medium border border-[var(--cm-border)] rounded hover:bg-[var(--cm-bg-hover)] cursor-pointer"
+                                  >
+                                    Details / Return
+                                  </button>
+                                  {!isCanc && pi.due > 0 && creditAvail > 0 && (
+                                    <button
+                                      type="button"
+                                      disabled={applyingCreditSaleId === s.id}
+                                      onClick={() => void handleApplyCreditToSale(s, liveCust)}
+                                      className="px-2 py-1 text-[11px] font-semibold text-[var(--cm-accent-text)] bg-[var(--cm-accent-soft)] border border-[var(--cm-accent-border)] rounded cursor-pointer disabled:opacity-50"
+                                    >
+                                      Apply Credit
+                                    </button>
+                                  )}
+                                </td>
+                              </tr>
+                            );
+                          })}
+                        </tbody>
+                      </table>
+                    </div>
+                  )}
+                </div>
+
+                {custPayments.length > 0 && (
+                  <div className="space-y-1.5">
+                    <h4 className="text-xs font-semibold text-[var(--cm-text-secondary)]">
+                      Payments Received ({formatNumber(custPayments.length)})
+                    </h4>
+                    <div className="divide-y divide-[var(--cm-border)] cm-subtle border rounded-lg">
+                      {custPayments.map((cp) => (
+                        <div key={cp.id} className="px-3 py-2 flex items-center justify-between text-xs">
+                          <span>
+                            <strong className="font-mono-num">{cp.paymentNumber}</strong> ·{' '}
+                            {formatDateDDMMYYYY(cp.paymentDate)} · {cp.paymentMethod}
+                            {Array.isArray(cp.allocations) && cp.allocations.length > 0
+                              ? ` · ${cp.allocations.map((a) => `${a.saleNumber} (${formatPKR(a.amountApplied)})`).join(', ')}`
+                              : ''}
+                          </span>
+                          <span className="font-mono-num font-bold text-[var(--cm-success)]">
+                            +{formatPKR(cp.amount)}
+                          </span>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
+                {custReturns.length > 0 && (
+                  <div className="space-y-1.5">
+                    <h4 className="text-xs font-semibold text-[var(--cm-text-secondary)]">
+                      Sales Returns ({formatNumber(custReturns.length)})
+                    </h4>
+                    <div className="divide-y divide-[var(--cm-border)] cm-subtle border rounded-lg">
+                      {custReturns.map((sr) => (
+                        <div key={sr.id} className="px-3 py-2 flex items-center justify-between text-xs">
+                          <span>
+                            <strong className="font-mono-num">{sr.returnNumber}</strong> ·{' '}
+                            {formatDateDDMMYYYY(sr.returnDate)} · Invoice {sr.saleNumber} ·{' '}
+                            Due -{formatPKR(sr.dueReductionAmount)} / Refund{' '}
+                            {formatPKR(sr.cashRefundAmount)} / Credit {formatPKR(sr.customerCreditAmount)}
+                          </span>
+                          <span className="font-mono-num font-bold text-[var(--cm-warning)]">
+                            -{formatPKR(sr.totalReturnAmount)}
+                          </span>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
+                {custCredits.length > 0 && (
+                  <div className="space-y-1.5">
+                    <h4 className="text-xs font-semibold text-[var(--cm-text-secondary)]">
+                      Store Credits ({formatNumber(custCredits.length)})
+                    </h4>
+                    <div className="divide-y divide-[var(--cm-border)] cm-subtle border rounded-lg">
+                      {custCredits.map((cc) => (
+                        <div key={cc.id} className="px-3 py-2 flex items-center justify-between text-xs">
+                          <span>
+                            <strong className="font-mono-num">{cc.creditNumber}</strong> ·{' '}
+                            {formatDateDDMMYYYY(cc.creditDate)} · From {cc.sourceReturnNumber} (
+                            {cc.sourceSaleNumber}) · Status:{' '}
+                            <span className="capitalize font-semibold">{cc.status}</span>
+                          </span>
+                          <span className="font-mono-num">
+                            Rem <strong>{formatPKR(cc.remainingAmount)}</strong> / Orig{' '}
+                            {formatPKR(cc.originalAmount)}
+                          </span>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
+              </div>
+            </div>
+          </div>
+        );
+      })()}
 
       {/* Custom Numeric Keypad Overlay for Quantity Entry */}
       {(() => {

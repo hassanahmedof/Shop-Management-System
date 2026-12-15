@@ -10,6 +10,7 @@ import type {
   Brand,
   Category,
   Customer,
+  CustomerCredit,
   CustomerPayment,
   Expense,
   ExpenseCategory,
@@ -22,6 +23,7 @@ import type {
   PurchaseReturn,
   Sale,
   SaleItem,
+  SaleReturn,
   ShopSettings,
   StockAdjustment,
   StockMovement,
@@ -76,6 +78,8 @@ export interface BackupSnapshotInput {
   suppliers?: Supplier[];
   customers?: Customer[];
   customerPayments?: CustomerPayment[];
+  customerCredits?: CustomerCredit[];
+  salesReturns?: SaleReturn[];
   products?: Product[];
   expenseCategories?: ExpenseCategory[];
   inventoryBatches?: InventoryBatch[];
@@ -103,6 +107,8 @@ export interface CompleteShopBackupData {
   suppliers: Supplier[];
   customers: Customer[];
   customerPayments: CustomerPayment[];
+  customerCredits: CustomerCredit[];
+  salesReturns: SaleReturn[];
   products: Product[];
   expenseCategories: ExpenseCategory[];
   inventoryBatches: InventoryBatch[];
@@ -257,6 +263,7 @@ export async function fetchCompleteShopBackupSnapshot(
     { key: 'suppliers', fallback: input.suppliers || [] },
     { key: 'customers', fallback: input.customers || [] },
     { key: 'customerPayments', fallback: input.customerPayments || [] },
+    { key: 'customerCredits', fallback: input.customerCredits || [] },
     { key: 'products', fallback: input.products || [] },
     { key: 'expenseCategories', fallback: input.expenseCategories || [] },
     { key: 'inventoryBatches', fallback: input.inventoryBatches || [] },
@@ -267,6 +274,7 @@ export async function fetchCompleteShopBackupSnapshot(
     { key: 'ownerWithdrawals', fallback: input.ownerWithdrawals || [] },
     { key: 'sales', fallback: input.baseLedger?.sales || [] },
     { key: 'saleItems', fallback: input.baseLedger?.saleItems || [] },
+    { key: 'salesReturns', fallback: input.salesReturns || [] },
     { key: 'expenses', fallback: input.baseLedger?.expenses || [] },
     { key: 'stockMovements', fallback: input.baseLedger?.stockMovements || [] },
     { key: 'stockAdjustments', fallback: input.baseLedger?.stockAdjustments || [] },
@@ -388,6 +396,7 @@ export async function fetchCompleteShopBackupSnapshot(
     suppliers: sanitizeBackupValue(loadedMap.suppliers as Supplier[]),
     customers: sanitizeBackupValue(loadedMap.customers as Customer[]),
     customerPayments: sanitizeBackupValue(loadedMap.customerPayments as CustomerPayment[]),
+    customerCredits: sanitizeBackupValue(loadedMap.customerCredits as CustomerCredit[]),
     products: sanitizeBackupValue(loadedMap.products as Product[]),
     expenseCategories: sanitizeBackupValue(loadedMap.expenseCategories as ExpenseCategory[]),
     inventoryBatches: sanitizeBackupValue(loadedMap.inventoryBatches as InventoryBatch[]),
@@ -398,6 +407,7 @@ export async function fetchCompleteShopBackupSnapshot(
     ownerWithdrawals: sanitizeBackupValue(loadedMap.ownerWithdrawals as OwnerWithdrawal[]),
     sales: sanitizeBackupValue(loadedMap.sales as Sale[]),
     saleItems: sanitizeBackupValue(loadedMap.saleItems as SaleItem[]),
+    salesReturns: sanitizeBackupValue(loadedMap.salesReturns as SaleReturn[]),
     expenses: sanitizeBackupValue(loadedMap.expenses as Expense[]),
     stockMovements: sanitizeBackupValue(loadedMap.stockMovements as StockMovement[]),
     stockAdjustments: sanitizeBackupValue(loadedMap.stockAdjustments as StockAdjustment[]),

@@ -81,6 +81,8 @@ export function DashboardPage({ onNavigate }: DashboardPageProps) {
     suppliers = [],
     customers = [],
     customerPayments = [],
+    salesReturns = [],
+    customerCredits = [],
     auditLogs,
     settings,
     loading,
@@ -132,7 +134,7 @@ export function DashboardPage({ onNavigate }: DashboardPageProps) {
     const prevFrom = addDaysToIso(prevTo, -(spanDays - 1));
     const minStart = prevFrom < fromDate ? prevFrom : fromDate;
     if (minStart < hotWindowCutoffIso) {
-      void ensureDateRangeLoaded(minStart, toDate, ['sales', 'saleItems', 'expenses']);
+      void ensureDateRangeLoaded(minStart, toDate, ['sales', 'saleItems', 'expenses', 'salesReturns']);
     }
   }, [fromDate, toDate, hotWindowCutoffIso, ensureDateRangeLoaded]);
 
@@ -146,6 +148,8 @@ export function DashboardPage({ onNavigate }: DashboardPageProps) {
       suppliers,
       customers,
       customerPayments,
+      salesReturns,
+      customerCredits,
     });
     if (!lifetimeKPIs) return base;
     const netPurchases = roundMoney(
@@ -169,10 +173,17 @@ export function DashboardPage({ onNavigate }: DashboardPageProps) {
       totalPurchases: lifetimeKPIs.totalPurchases,
       monthlyDamagedExpiredMissingCost: lifetimeKPIs.monthlyDamagedExpiredMissingCost,
       totalDamagedExpiredMissingCost: lifetimeKPIs.totalDamagedExpiredMissingCost,
+      monthlySalesReturns: lifetimeKPIs.monthlySalesReturns,
+      totalSalesReturns: lifetimeKPIs.totalSalesReturns,
+      monthlyDamagedReturnWriteOffCost: lifetimeKPIs.monthlyDamagedReturnWriteOffCost,
+      totalDamagedReturnWriteOffCost: lifetimeKPIs.totalDamagedReturnWriteOffCost,
+      totalCustomerCashRefunds: lifetimeKPIs.totalCustomerCashRefunds,
+      availableCustomerCredits: lifetimeKPIs.availableCustomerCredits,
       monthlyNetProfit: roundMoney(
         base.monthlyGrossProfit -
           base.monthlyExpenses -
-          lifetimeKPIs.monthlyDamagedExpiredMissingCost
+          lifetimeKPIs.monthlyDamagedExpiredMissingCost -
+          lifetimeKPIs.monthlyDamagedReturnWriteOffCost
       ),
       totalPurchaseReturns: lifetimeKPIs.totalPurchaseReturns,
       monthlyPurchaseReturns: lifetimeKPIs.monthlyPurchaseReturns,
@@ -198,6 +209,8 @@ export function DashboardPage({ onNavigate }: DashboardPageProps) {
     suppliers,
     customers,
     customerPayments,
+    salesReturns,
+    customerCredits,
     lifetimeKPIs,
   ]);
 
@@ -209,9 +222,11 @@ export function DashboardPage({ onNavigate }: DashboardPageProps) {
         salesGranularity,
         fromDate,
         toDate,
-        stockAdjustments
+        stockAdjustments,
+        undefined,
+        salesReturns
       ),
-    [sales, expenses, salesGranularity, fromDate, toDate, stockAdjustments]
+    [sales, expenses, salesGranularity, fromDate, toDate, stockAdjustments, salesReturns]
   );
 
   const productPerf = useMemo(
@@ -226,9 +241,11 @@ export function DashboardPage({ onNavigate }: DashboardPageProps) {
         purchases,
         expenses,
         undefined,
-        stockAdjustments
+        stockAdjustments,
+        undefined,
+        salesReturns
       ),
-    [sales, purchases, expenses, stockAdjustments]
+    [sales, purchases, expenses, stockAdjustments, salesReturns]
   );
 
   const growthChartData = useMemo(
@@ -424,6 +441,12 @@ export function DashboardPage({ onNavigate }: DashboardPageProps) {
           },
         ]
       : []),
+    ...(summary.availableCustomerCredits > 0
+      ? [{ label: 'Customer Credits', value: formatPKR(summary.availableCustomerCredits), tone: 'neutral' }]
+      : []),
+    ...(summary.totalSalesReturns > 0
+      ? [{ label: 'Sales Returns', value: formatPKR(summary.totalSalesReturns), tone: 'neutral' }]
+      : []),
     ...(summary.availableSupplierCredits > 0
       ? [{ label: 'Supplier Credits', value: formatPKR(summary.availableSupplierCredits), tone: 'positive' }]
       : []),
@@ -432,6 +455,9 @@ export function DashboardPage({ onNavigate }: DashboardPageProps) {
       : []),
     ...(summary.totalDamagedExpiredMissingCost > 0
       ? [{ label: 'Damaged / Exp. Loss', value: formatPKR(summary.totalDamagedExpiredMissingCost), tone: 'negative' }]
+      : []),
+    ...(summary.totalDamagedReturnWriteOffCost > 0
+      ? [{ label: 'Damaged Return Loss', value: formatPKR(summary.totalDamagedReturnWriteOffCost), tone: 'negative' }]
       : []),
   ];
 

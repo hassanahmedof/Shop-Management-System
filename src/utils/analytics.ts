@@ -1,5 +1,6 @@
 import type {
   Customer,
+  CustomerCredit,
   CustomerPayment,
   Expense,
   InventoryBatch,
@@ -9,6 +10,7 @@ import type {
   PurchaseReturn,
   Sale,
   SaleItem,
+  SaleReturn,
   SaleType,
   ShopSettings,
   StockAdjustment,
@@ -74,6 +76,75 @@ export interface DashboardSummary {
   monthlyCustomerCollections: number;
   totalCustomerCollections: number;
   activeCreditCustomersCount: number;
+  monthlySalesReturns: number;
+  totalSalesReturns: number;
+  monthlyDamagedReturnWriteOffCost: number;
+  totalDamagedReturnWriteOffCost: number;
+  availableCustomerCredits: number;
+  totalCustomerCashRefunds: number;
+}
+
+export function getNetSaleAmount(s: Pick<Sale, 'totalAmount' | 'returnedAmount'>): number {
+  return roundMoney(Math.max(0, (Number(s.totalAmount) || 0) - (Number(s.returnedAmount) || 0)));
+}
+
+export function getNetSaleCost(s: Pick<Sale, 'totalCost' | 'returnedCost'>): number {
+  return roundMoney(Math.max(0, (Number(s.totalCost) || 0) - (Number(s.returnedCost) || 0)));
+}
+
+export function getNetSaleDamagedWriteOffCost(s: Pick<Sale, 'returnedDamagedCost'>): number {
+  return roundMoney(Math.max(0, Number(s.returnedDamagedCost) || 0));
+}
+
+export function getNetSaleProfit(
+  s: Pick<Sale, 'totalAmount' | 'totalCost' | 'totalProfit' | 'returnedAmount' | 'returnedCost' | 'returnedProfit'>
+): number {
+  const gross =
+    s.totalProfit !== undefined && Number.isFinite(Number(s.totalProfit))
+      ? Number(s.totalProfit)
+      : roundMoney((Number(s.totalAmount) || 0) - (Number(s.totalCost) || 0));
+  return roundMoney(gross - (Number(s.returnedProfit) || 0));
+}
+
+export function getNetSaleQuantity(s: Pick<Sale, 'totalQuantity' | 'returnedQuantity'>): number {
+  return roundStockQty(
+    Math.max(0, (Number(s.totalQuantity) || 0) - (Number(s.returnedQuantity) || 0))
+  );
+}
+
+export function getNetSaleItemStats(
+  item: Pick<
+    SaleItem,
+    'quantity' | 'baseQuantity' | 'conversionFactor' | 'returnedBaseQty' | 'lineTotal' | 'returnedAmount' | 'lineCost'
+  >
+): {
+  origBase: number;
+  retBase: number;
+  netBase: number;
+  netLineTotal: number;
+  netLineCost: number;
+  netLineProfit: number;
+} {
+  const origBase = roundStockQty(
+    Math.max(0, Number(item.baseQuantity ?? item.quantity * (item.conversionFactor || 1)) || 0)
+  );
+  const retBase = roundStockQty(
+    Math.min(origBase, Math.max(0, Number(item.returnedBaseQty) || 0))
+  );
+  const netBase = roundStockQty(Math.max(0, origBase - retBase));
+  const netLineTotal = roundMoney(
+    Math.max(0, (Number(item.lineTotal) || 0) - (Number(item.returnedAmount) || 0))
+  );
+  const netLineCost =
+    netBase <= 0
+      ? 0
+      : retBase <= 0
+        ? roundMoney(Number(item.lineCost) || 0)
+        : origBase > 0
+          ? roundMoney((Number(item.lineCost) || 0) * (netBase / origBase))
+          : 0;
+  const netLineProfit = roundMoney(netLineTotal - netLineCost);
+  return { origBase, retBase, netBase, netLineTotal, netLineCost, netLineProfit };
 }
 
 export function isWriteOffAdjustmentType(type: StockAdjustment['adjustmentType']): boolean {
@@ -119,6 +190,8 @@ export interface DashboardSummaryOptions {
   suppliers?: Supplier[];
   customers?: Customer[];
   customerPayments?: CustomerPayment[];
+  salesReturns?: SaleReturn[];
+  customerCredits?: CustomerCredit[];
 }
 
 export function computeDashboardSummary(
@@ -142,6 +215,8 @@ export function computeDashboardSummary(
   const suppliers = options?.suppliers || [];
   const customers = options?.customers || [];
   const customerPayments = options?.customerPayments || [];
+  const salesReturnsOpt = options?.salesReturns;
+  const customerCreditsOpt = options?.customerCredits;
 
   const activeSales = sales.filter((s) => s.status !== 'cancelled');
   const activeItems = saleItems.filter((i) => i.status !== 'cancelled');
@@ -160,17 +235,32 @@ export function computeDashboardSummary(
   let wholesaleSales = 0;
   let wholesaleProfit = 0;
   let fallbackReceivables = 0;
+  let fallbackTotalSalesReturns = 0;
+  let fallbackMonthlySalesReturns = 0;
+  let fallbackTotalDamagedReturnCost = 0;
+  let fallbackMonthlyDamagedReturnCost = 0;
+  let fallbackTotalCashRefunds = 0;
   const creditCustomerIdsFromSales = new Set<string>();
 
   for (const s of activeSales) {
-    overallRevenue = roundMoney(overallRevenue + s.totalAmount);
+    const netAmount = getNetSaleAmount(s);
+    const netProfit = getNetSaleProfit(s);
+    const retAmount = Math.max(0, Number(s.returnedAmount) || 0);
+    const damagedCost = getNetSaleDamagedWriteOffCost(s);
+    const cashRefund = Math.max(0, Number(s.cashRefunded) || 0);
+
+    overallRevenue = roundMoney(overallRevenue + netAmount);
+    fallbackTotalSalesReturns = roundMoney(fallbackTotalSalesReturns + retAmount);
+    fallbackTotalDamagedReturnCost = roundMoney(fallbackTotalDamagedReturnCost + damagedCost);
+    fallbackTotalCashRefunds = roundMoney(fallbackTotalCashRefunds + cashRefund);
+
     const channel: SaleType = s.saleType === 'wholesale' ? 'wholesale' : 'retail';
     if (channel === 'wholesale') {
-      wholesaleSales = roundMoney(wholesaleSales + s.totalAmount);
-      wholesaleProfit = roundMoney(wholesaleProfit + s.totalProfit);
+      wholesaleSales = roundMoney(wholesaleSales + netAmount);
+      wholesaleProfit = roundMoney(wholesaleProfit + netProfit);
     } else {
-      retailSales = roundMoney(retailSales + s.totalAmount);
-      retailProfit = roundMoney(retailProfit + s.totalProfit);
+      retailSales = roundMoney(retailSales + netAmount);
+      retailProfit = roundMoney(retailProfit + netProfit);
     }
     const due = Math.max(0, Number(s.balanceDue) || 0);
     if (due > 0) {
@@ -178,23 +268,26 @@ export function computeDashboardSummary(
       if (s.customerId) creditCustomerIdsFromSales.add(s.customerId);
     }
     if (s.saleDate === todayIso) {
-      todaySales = roundMoney(todaySales + s.totalAmount);
-      todayProfit = roundMoney(todayProfit + s.totalProfit);
+      todaySales = roundMoney(todaySales + netAmount);
+      todayProfit = roundMoney(todayProfit + netProfit);
       if (channel === 'wholesale') {
-        todayWholesaleSales = roundMoney(todayWholesaleSales + s.totalAmount);
+        todayWholesaleSales = roundMoney(todayWholesaleSales + netAmount);
       } else {
-        todayRetailSales = roundMoney(todayRetailSales + s.totalAmount);
+        todayRetailSales = roundMoney(todayRetailSales + netAmount);
       }
     }
     if (getMonthKey(s.saleDate) === currentMonth) {
-      monthlySales = roundMoney(monthlySales + s.totalAmount);
+      monthlySales = roundMoney(monthlySales + netAmount);
+      fallbackMonthlySalesReturns = roundMoney(fallbackMonthlySalesReturns + retAmount);
+      fallbackMonthlyDamagedReturnCost = roundMoney(fallbackMonthlyDamagedReturnCost + damagedCost);
     }
   }
 
   for (const item of activeItems) {
-    overallCogs = roundMoney(overallCogs + item.lineCost);
+    const { netLineCost } = getNetSaleItemStats(item);
+    overallCogs = roundMoney(overallCogs + netLineCost);
     if (getMonthKey(item.saleDate) === currentMonth) {
-      monthlyCogs = roundMoney(monthlyCogs + item.lineCost);
+      monthlyCogs = roundMoney(monthlyCogs + netLineCost);
     }
   }
 
@@ -274,13 +367,60 @@ export function computeDashboardSummary(
     }
   }
 
+  let monthlySalesReturns = 0;
+  let totalSalesReturns = 0;
+  let monthlyDamagedReturnWriteOffCost = 0;
+  let totalDamagedReturnWriteOffCost = 0;
+  let totalCustomerCashRefunds = 0;
+
+  if (Array.isArray(salesReturnsOpt) && salesReturnsOpt.length > 0) {
+    for (const sr of salesReturnsOpt) {
+      const retAmt = Math.max(0, Number(sr.totalReturnAmount) || 0);
+      const dmgCost = Math.max(0, Number(sr.totalDamagedCost) || 0);
+      const cashRef = Math.max(0, Number(sr.cashRefundAmount) || 0);
+      totalSalesReturns = roundMoney(totalSalesReturns + retAmt);
+      totalDamagedReturnWriteOffCost = roundMoney(totalDamagedReturnWriteOffCost + dmgCost);
+      totalCustomerCashRefunds = roundMoney(totalCustomerCashRefunds + cashRef);
+      if (getMonthKey(sr.returnDate) === currentMonth) {
+        monthlySalesReturns = roundMoney(monthlySalesReturns + retAmt);
+        monthlyDamagedReturnWriteOffCost = roundMoney(monthlyDamagedReturnWriteOffCost + dmgCost);
+      }
+    }
+  } else {
+    monthlySalesReturns = fallbackMonthlySalesReturns;
+    totalSalesReturns = fallbackTotalSalesReturns;
+    monthlyDamagedReturnWriteOffCost = fallbackMonthlyDamagedReturnCost;
+    totalDamagedReturnWriteOffCost = fallbackTotalDamagedReturnCost;
+    totalCustomerCashRefunds = fallbackTotalCashRefunds;
+  }
+
+  const availableCustomerCredits =
+    Array.isArray(customerCreditsOpt) && customerCreditsOpt.length > 0
+      ? customerCreditsOpt.reduce(
+          (acc, c) =>
+            c.status !== 'exhausted'
+              ? roundMoney(acc + Math.max(0, Number(c.remainingAmount) || 0))
+              : acc,
+          0
+        )
+      : customers.reduce(
+          (acc, c) => roundMoney(acc + Math.max(0, Number(c.creditBalance) || 0)),
+          0
+        );
+
   const monthlyGrossProfit = roundMoney(monthlySales - monthlyCogs);
   const monthlyNetProfit = roundMoney(
-    monthlyGrossProfit - monthlyExpenses - monthlyDamagedExpiredMissingCost
+    monthlyGrossProfit -
+      monthlyExpenses -
+      monthlyDamagedExpiredMissingCost -
+      monthlyDamagedReturnWriteOffCost
   );
   const overallGrossProfit = roundMoney(overallRevenue - overallCogs);
   const overallNetProfit = roundMoney(
-    overallGrossProfit - totalExpenses - totalDamagedExpiredMissingCost
+    overallGrossProfit -
+      totalExpenses -
+      totalDamagedExpiredMissingCost -
+      totalDamagedReturnWriteOffCost
   );
 
   const valuation = computeInventoryValuationSummary(products, inventoryBatches);
@@ -366,6 +506,12 @@ export function computeDashboardSummary(
     monthlyCustomerCollections,
     totalCustomerCollections,
     activeCreditCustomersCount,
+    monthlySalesReturns,
+    totalSalesReturns,
+    monthlyDamagedReturnWriteOffCost,
+    totalDamagedReturnWriteOffCost,
+    availableCustomerCredits,
+    totalCustomerCashRefunds,
   };
 }
 
@@ -397,7 +543,8 @@ export function buildSalesAndPnLSeries(
   fromDate: string,
   toDate: string,
   stockAdjustments: StockAdjustment[] = [],
-  _products?: Product[]
+  _products?: Product[],
+  salesReturns: SaleReturn[] = []
 ): SalesChartPoint[] {
   const activeSales = sales.filter(
     (s) => s.status !== 'cancelled' && (!fromDate || s.saleDate >= fromDate) && (!toDate || s.saleDate <= toDate)
@@ -411,6 +558,15 @@ export function buildSalesAndPnLSeries(
       (!fromDate || a.adjustmentDate >= fromDate) &&
       (!toDate || a.adjustmentDate <= toDate)
   );
+  const useSalesReturnDocs = salesReturns.length > 0;
+  const filteredDamagedReturns = useSalesReturnDocs
+    ? salesReturns.filter(
+        (r) =>
+          (Number(r.totalDamagedCost) || 0) > 0 &&
+          (!fromDate || r.returnDate >= fromDate) &&
+          (!toDate || r.returnDate <= toDate)
+      )
+    : [];
 
   const buckets = new Map<string, SalesChartPoint>();
 
@@ -441,10 +597,13 @@ export function buildSalesAndPnLSeries(
       expenses: 0,
       netProfit: 0,
     };
-    cur.sales = roundMoney(cur.sales + s.totalAmount);
-    cur.cogs = roundMoney(cur.cogs + s.totalCost);
+    const netAmount = getNetSaleAmount(s);
+    const netCost = getNetSaleCost(s);
+    const fallbackDamaged = useSalesReturnDocs ? 0 : getNetSaleDamagedWriteOffCost(s);
+    cur.sales = roundMoney(cur.sales + netAmount);
+    cur.cogs = roundMoney(cur.cogs + netCost);
     cur.grossProfit = roundMoney(cur.sales - cur.cogs);
-    cur.netProfit = roundMoney(cur.grossProfit - cur.expenses);
+    cur.netProfit = roundMoney(cur.netProfit + (netAmount - netCost) - fallbackDamaged);
     buckets.set(key, cur);
   }
 
@@ -460,7 +619,7 @@ export function buildSalesAndPnLSeries(
       netProfit: 0,
     };
     cur.expenses = roundMoney(cur.expenses + e.amount);
-    cur.netProfit = roundMoney(cur.grossProfit - cur.expenses);
+    cur.netProfit = roundMoney(cur.netProfit - e.amount);
     buckets.set(key, cur);
   }
 
@@ -468,6 +627,23 @@ export function buildSalesAndPnLSeries(
     const cost = getStockAdjustmentWriteOffCost(adj);
     if (cost <= 0) continue;
     const { key, label } = getKeyAndLabel(adj.adjustmentDate);
+    const cur = buckets.get(key) || {
+      key,
+      label,
+      sales: 0,
+      cogs: 0,
+      grossProfit: 0,
+      expenses: 0,
+      netProfit: 0,
+    };
+    cur.netProfit = roundMoney(cur.netProfit - cost);
+    buckets.set(key, cur);
+  }
+
+  for (const sr of filteredDamagedReturns) {
+    const cost = roundMoney(Math.max(0, Number(sr.totalDamagedCost) || 0));
+    if (cost <= 0) continue;
+    const { key, label } = getKeyAndLabel(sr.returnDate);
     const cur = buckets.get(key) || {
       key,
       label,
@@ -491,7 +667,8 @@ export function buildProfitTrendSeries(
   fromDate: string,
   toDate: string,
   stockAdjustments: StockAdjustment[] = [],
-  _products?: Product[]
+  _products?: Product[],
+  salesReturns: SaleReturn[] = []
 ): SalesChartPoint[] {
   const todayIso = getKarachiDateIso();
   let start = fromDate && /^\d{4}-\d{2}-\d{2}$/.test(fromDate) ? fromDate : addDaysToIso(todayIso, -29);
@@ -499,6 +676,7 @@ export function buildProfitTrendSeries(
   if (start > end) {
     [start, end] = [end, start];
   }
+  const useSalesReturnDocs = salesReturns.length > 0;
 
   if (granularity === 'daily') {
     const minStart = addDaysToIso(end, -365);
@@ -516,8 +694,18 @@ export function buildProfitTrendSeries(
         a.adjustmentDate >= start &&
         a.adjustmentDate <= end
     );
+    const filteredDamagedReturns = useSalesReturnDocs
+      ? salesReturns.filter(
+          (r) => (Number(r.totalDamagedCost) || 0) > 0 && r.returnDate >= start && r.returnDate <= end
+        )
+      : [];
 
-    if (activeSales.length === 0 && filteredExpenses.length === 0 && filteredWriteOffs.length === 0) {
+    if (
+      activeSales.length === 0 &&
+      filteredExpenses.length === 0 &&
+      filteredWriteOffs.length === 0 &&
+      filteredDamagedReturns.length === 0
+    ) {
       return [];
     }
 
@@ -539,23 +727,34 @@ export function buildProfitTrendSeries(
     for (const s of activeSales) {
       const pt = buckets.get(s.saleDate);
       if (!pt) continue;
-      pt.sales = roundMoney(pt.sales + s.totalAmount);
-      pt.cogs = roundMoney(pt.cogs + s.totalCost);
+      const netAmount = getNetSaleAmount(s);
+      const netCost = getNetSaleCost(s);
+      const fallbackDamaged = useSalesReturnDocs ? 0 : getNetSaleDamagedWriteOffCost(s);
+      pt.sales = roundMoney(pt.sales + netAmount);
+      pt.cogs = roundMoney(pt.cogs + netCost);
       pt.grossProfit = roundMoney(pt.sales - pt.cogs);
-      pt.netProfit = roundMoney(pt.grossProfit - pt.expenses);
+      pt.netProfit = roundMoney(pt.netProfit + (netAmount - netCost) - fallbackDamaged);
     }
 
     for (const e of filteredExpenses) {
       const pt = buckets.get(e.expenseDate);
       if (!pt) continue;
       pt.expenses = roundMoney(pt.expenses + e.amount);
-      pt.netProfit = roundMoney(pt.grossProfit - pt.expenses);
+      pt.netProfit = roundMoney(pt.netProfit - e.amount);
     }
 
     for (const adj of filteredWriteOffs) {
       const cost = getStockAdjustmentWriteOffCost(adj);
       if (cost <= 0) continue;
       const pt = buckets.get(adj.adjustmentDate);
+      if (!pt) continue;
+      pt.netProfit = roundMoney(pt.netProfit - cost);
+    }
+
+    for (const sr of filteredDamagedReturns) {
+      const cost = roundMoney(Math.max(0, Number(sr.totalDamagedCost) || 0));
+      if (cost <= 0) continue;
+      const pt = buckets.get(sr.returnDate);
       if (!pt) continue;
       pt.netProfit = roundMoney(pt.netProfit - cost);
     }
@@ -589,8 +788,20 @@ export function buildProfitTrendSeries(
     const mk = getMonthKey(a.adjustmentDate);
     return mk >= startMonth && mk <= endMonth;
   });
+  const filteredDamagedReturns = useSalesReturnDocs
+    ? salesReturns.filter((r) => {
+        if ((Number(r.totalDamagedCost) || 0) <= 0) return false;
+        const mk = getMonthKey(r.returnDate);
+        return mk >= startMonth && mk <= endMonth;
+      })
+    : [];
 
-  if (activeSales.length === 0 && filteredExpenses.length === 0 && filteredWriteOffs.length === 0) {
+  if (
+    activeSales.length === 0 &&
+    filteredExpenses.length === 0 &&
+    filteredWriteOffs.length === 0 &&
+    filteredDamagedReturns.length === 0
+  ) {
     return [];
   }
 
@@ -618,23 +829,34 @@ export function buildProfitTrendSeries(
   for (const s of activeSales) {
     const pt = buckets.get(getMonthKey(s.saleDate));
     if (!pt) continue;
-    pt.sales = roundMoney(pt.sales + s.totalAmount);
-    pt.cogs = roundMoney(pt.cogs + s.totalCost);
+    const netAmount = getNetSaleAmount(s);
+    const netCost = getNetSaleCost(s);
+    const fallbackDamaged = useSalesReturnDocs ? 0 : getNetSaleDamagedWriteOffCost(s);
+    pt.sales = roundMoney(pt.sales + netAmount);
+    pt.cogs = roundMoney(pt.cogs + netCost);
     pt.grossProfit = roundMoney(pt.sales - pt.cogs);
-    pt.netProfit = roundMoney(pt.grossProfit - pt.expenses);
+    pt.netProfit = roundMoney(pt.netProfit + (netAmount - netCost) - fallbackDamaged);
   }
 
   for (const e of filteredExpenses) {
     const pt = buckets.get(getMonthKey(e.expenseDate));
     if (!pt) continue;
     pt.expenses = roundMoney(pt.expenses + e.amount);
-    pt.netProfit = roundMoney(pt.grossProfit - pt.expenses);
+    pt.netProfit = roundMoney(pt.netProfit - e.amount);
   }
 
   for (const adj of filteredWriteOffs) {
     const cost = getStockAdjustmentWriteOffCost(adj);
     if (cost <= 0) continue;
     const pt = buckets.get(getMonthKey(adj.adjustmentDate));
+    if (!pt) continue;
+    pt.netProfit = roundMoney(pt.netProfit - cost);
+  }
+
+  for (const sr of filteredDamagedReturns) {
+    const cost = roundMoney(Math.max(0, Number(sr.totalDamagedCost) || 0));
+    if (cost <= 0) continue;
+    const pt = buckets.get(getMonthKey(sr.returnDate));
     if (!pt) continue;
     pt.netProfit = roundMoney(pt.netProfit - cost);
   }
@@ -675,23 +897,29 @@ export function computeMonthlyComparison(
   expenses: Expense[],
   monthKey?: string,
   stockAdjustments: StockAdjustment[] = [],
-  _products?: Product[]
+  _products?: Product[],
+  salesReturns: SaleReturn[] = []
 ): PeriodComparison {
   const curMonth = monthKey || getMonthKey(getKarachiDateIso());
   const prevMonth = getPreviousMonthKey(curMonth);
 
   const activeSales = sales.filter((s) => s.status !== 'cancelled');
   const activePurchases = purchases.filter((p) => p.status !== 'cancelled');
+  const useSalesReturnDocs = salesReturns.length > 0;
 
   const sumForMonth = (mk: string) => {
     let totalSales = 0;
     let totalCogs = 0;
     let unitsSold = 0;
+    let totalWriteOffs = 0;
     for (const s of activeSales) {
       if (getMonthKey(s.saleDate) === mk) {
-        totalSales = roundMoney(totalSales + s.totalAmount);
-        totalCogs = roundMoney(totalCogs + s.totalCost);
-        unitsSold += s.totalQuantity;
+        totalSales = roundMoney(totalSales + getNetSaleAmount(s));
+        totalCogs = roundMoney(totalCogs + getNetSaleCost(s));
+        unitsSold = roundStockQty(unitsSold + getNetSaleQuantity(s));
+        if (!useSalesReturnDocs) {
+          totalWriteOffs = roundMoney(totalWriteOffs + getNetSaleDamagedWriteOffCost(s));
+        }
       }
     }
     let totalExpenses = 0;
@@ -706,10 +934,18 @@ export function computeMonthlyComparison(
         totalPurchases = roundMoney(totalPurchases + p.totalAmount);
       }
     }
-    let totalWriteOffs = 0;
     for (const adj of stockAdjustments) {
       if (getMonthKey(adj.adjustmentDate) === mk) {
         totalWriteOffs = roundMoney(totalWriteOffs + getStockAdjustmentWriteOffCost(adj));
+      }
+    }
+    if (useSalesReturnDocs) {
+      for (const sr of salesReturns) {
+        if (getMonthKey(sr.returnDate) === mk) {
+          totalWriteOffs = roundMoney(
+            totalWriteOffs + Math.max(0, Number(sr.totalDamagedCost) || 0)
+          );
+        }
       }
     }
     const grossProfit = roundMoney(totalSales - totalCogs);
@@ -747,23 +983,29 @@ export function computeYearlyComparison(
   expenses: Expense[],
   yearStr?: string,
   stockAdjustments: StockAdjustment[] = [],
-  _products?: Product[]
+  _products?: Product[],
+  salesReturns: SaleReturn[] = []
 ): PeriodComparison {
   const curYear = yearStr || getKarachiDateIso().slice(0, 4);
   const prevYear = String(Number(curYear) - 1);
 
   const activeSales = sales.filter((s) => s.status !== 'cancelled');
   const activePurchases = purchases.filter((p) => p.status !== 'cancelled');
+  const useSalesReturnDocs = salesReturns.length > 0;
 
   const sumForYear = (yr: string) => {
     let totalSales = 0;
     let totalCogs = 0;
     let unitsSold = 0;
+    let totalWriteOffs = 0;
     for (const s of activeSales) {
       if (s.saleDate.slice(0, 4) === yr) {
-        totalSales = roundMoney(totalSales + s.totalAmount);
-        totalCogs = roundMoney(totalCogs + s.totalCost);
-        unitsSold += s.totalQuantity;
+        totalSales = roundMoney(totalSales + getNetSaleAmount(s));
+        totalCogs = roundMoney(totalCogs + getNetSaleCost(s));
+        unitsSold = roundStockQty(unitsSold + getNetSaleQuantity(s));
+        if (!useSalesReturnDocs) {
+          totalWriteOffs = roundMoney(totalWriteOffs + getNetSaleDamagedWriteOffCost(s));
+        }
       }
     }
     let totalExpenses = 0;
@@ -778,10 +1020,18 @@ export function computeYearlyComparison(
         totalPurchases = roundMoney(totalPurchases + p.totalAmount);
       }
     }
-    let totalWriteOffs = 0;
     for (const adj of stockAdjustments) {
       if (adj.adjustmentDate.slice(0, 4) === yr) {
         totalWriteOffs = roundMoney(totalWriteOffs + getStockAdjustmentWriteOffCost(adj));
+      }
+    }
+    if (useSalesReturnDocs) {
+      for (const sr of salesReturns) {
+        if (sr.returnDate.slice(0, 4) === yr) {
+          totalWriteOffs = roundMoney(
+            totalWriteOffs + Math.max(0, Number(sr.totalDamagedCost) || 0)
+          );
+        }
       }
     }
     const grossProfit = roundMoney(totalSales - totalCogs);
@@ -952,17 +1202,15 @@ export function computeProductPerformance(
       aggMap.set(item.productId, row);
     }
 
-    const baseQty = roundStockQty(
-      item.baseQuantity ?? item.quantity * (item.conversionFactor || 1)
-    );
+    const { netBase, netLineTotal, netLineCost } = getNetSaleItemStats(item);
     if (item.saleDate >= fromDate && item.saleDate <= toDate) {
-      row.quantitySold = roundStockQty(row.quantitySold + baseQty);
-      row.revenue = roundMoney(row.revenue + item.lineTotal);
-      row.cost = roundMoney(row.cost + item.lineCost);
+      row.quantitySold = roundStockQty(row.quantitySold + netBase);
+      row.revenue = roundMoney(row.revenue + netLineTotal);
+      row.cost = roundMoney(row.cost + netLineCost);
       row.grossProfit = roundMoney(row.revenue - row.cost);
       row.profitMarginPct = row.revenue > 0 ? Math.round((row.grossProfit / row.revenue) * 10000) / 100 : 0;
     } else if (item.saleDate >= prevFromDate && item.saleDate <= prevToDate) {
-      row.previousPeriodQty = roundStockQty(row.previousPeriodQty + baseQty);
+      row.previousPeriodQty = roundStockQty(row.previousPeriodQty + netBase);
     }
   }
 

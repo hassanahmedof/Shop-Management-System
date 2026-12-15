@@ -1,6 +1,7 @@
 import type {
   AdminMember,
   Customer,
+  CustomerCredit,
   CustomerPayment,
   Expense,
   InventoryBatch,
@@ -10,6 +11,7 @@ import type {
   PurchaseReturn,
   Sale,
   SaleItem,
+  SaleReturn,
   ShopSettings,
   StaffMember,
   StockAdjustment,
@@ -17,7 +19,16 @@ import type {
   Supplier,
   SupplierCredit,
 } from '../types/shop';
-import { computeProductPerformance, getStockAdjustmentWriteOffCost } from './analytics';
+import {
+  computeProductPerformance,
+  getNetSaleAmount,
+  getNetSaleCost,
+  getNetSaleDamagedWriteOffCost,
+  getNetSaleItemStats,
+  getNetSaleProfit,
+  getNetSaleQuantity,
+  getStockAdjustmentWriteOffCost,
+} from './analytics';
 import {
   formatDateDDMMYYYY,
   formatMonthLabel,
@@ -41,6 +52,7 @@ import {
 
 export type ReportType =
   | 'sales'
+  | 'sales_returns'
   | 'seller_performance'
   | 'customer_receivables'
   | 'purchases'
@@ -82,6 +94,8 @@ export function buildReportData(
     suppliers?: Supplier[];
     customers?: Customer[];
     customerPayments?: CustomerPayment[];
+    salesReturns?: SaleReturn[];
+    customerCredits?: CustomerCredit[];
     staffMembers?: StaffMember[];
     adminMembers?: AdminMember[];
     user?: AuthUserSummary | null;
@@ -105,6 +119,8 @@ export function buildReportData(
     stockAdjustments = [],
     customers = [],
     customerPayments = [],
+    salesReturns = [],
+    customerCredits = [],
     staffMembers = [],
     adminMembers = [],
     user = null,
@@ -119,15 +135,19 @@ export function buildReportData(
         .filter((s) => inRange(s.saleDate))
         .sort((a, b) => b.saleDate.localeCompare(a.saleDate));
       const active = filtered.filter((s) => s.status !== 'cancelled');
-      const totalRev = active.reduce((acc, s) => roundMoney(acc + s.totalAmount), 0);
+      const totalRev = active.reduce((acc, s) => roundMoney(acc + getNetSaleAmount(s)), 0);
       const retailRev = active
         .filter((s) => (s.saleType || 'retail') !== 'wholesale')
-        .reduce((acc, s) => roundMoney(acc + s.totalAmount), 0);
+        .reduce((acc, s) => roundMoney(acc + getNetSaleAmount(s)), 0);
       const wholesaleRev = active
         .filter((s) => s.saleType === 'wholesale')
-        .reduce((acc, s) => roundMoney(acc + s.totalAmount), 0);
-      const totalCogs = active.reduce((acc, s) => roundMoney(acc + s.totalCost), 0);
-      const totalProfit = active.reduce((acc, s) => roundMoney(acc + s.totalProfit), 0);
+        .reduce((acc, s) => roundMoney(acc + getNetSaleAmount(s)), 0);
+      const totalCogs = active.reduce((acc, s) => roundMoney(acc + getNetSaleCost(s)), 0);
+      const totalProfit = active.reduce((acc, s) => roundMoney(acc + getNetSaleProfit(s)), 0);
+      const totalReturned = active.reduce(
+        (acc, s) => roundMoney(acc + Math.max(0, Number(s.returnedAmount) || 0)),
+        0
+      );
       const totalBalanceDue = active.reduce(
         (acc, s) => roundMoney(acc + Math.max(0, Number(s.balanceDue) || 0)),
         0
@@ -154,6 +174,10 @@ export function buildReportData(
         ],
         rows: filtered.map((s) => {
           const isCancelled = s.status === 'cancelled';
+          const netTotal = isCancelled ? roundMoney(s.totalAmount) : getNetSaleAmount(s);
+          const netCost = isCancelled ? roundMoney(s.totalCost) : getNetSaleCost(s);
+          const netProfit = isCancelled ? roundMoney(s.totalProfit) : getNetSaleProfit(s);
+          const netQty = isCancelled ? s.totalQuantity : getNetSaleQuantity(s);
           const amountPaid =
             typeof s.amountPaid === 'number' && Number.isFinite(s.amountPaid)
               ? roundMoney(s.amountPaid)
@@ -165,15 +189,15 @@ export function buildReportData(
               ? roundMoney(s.balanceDue)
               : 0;
           const payStatus =
-            s.paymentStatus === 'unpaid'
-              ? 'Unpaid'
+            balanceDue <= 0
+              ? 'Paid'
               : s.paymentStatus === 'partial'
                 ? 'Partial'
-                : balanceDue > 0
-                  ? amountPaid > 0
+                : s.paymentStatus === 'unpaid'
+                  ? 'Unpaid'
+                  : amountPaid > 0
                     ? 'Partial'
-                    : 'Unpaid'
-                  : 'Paid';
+                    : 'Unpaid';
           return [
             formatDateDDMMYYYY(s.saleDate),
             s.saleNumber,
@@ -182,10 +206,10 @@ export function buildReportData(
             formatSaleSellerLabel(s),
             s.paymentMethod,
             s.itemCount,
-            s.totalQuantity,
-            roundMoney(s.totalAmount),
-            roundMoney(s.totalCost),
-            roundMoney(s.totalProfit),
+            netQty,
+            netTotal,
+            netCost,
+            netProfit,
             amountPaid,
             balanceDue,
             payStatus,
@@ -197,9 +221,85 @@ export function buildReportData(
           { label: 'Total Revenue', value: formatPKR(totalRev) },
           { label: 'Retail Revenue', value: formatPKR(retailRev) },
           { label: 'Wholesale Revenue', value: formatPKR(wholesaleRev) },
+          { label: 'Returns Deducted', value: formatPKR(totalReturned) },
           { label: 'Cost of Goods Sold', value: formatPKR(totalCogs) },
           { label: 'Gross Profit', value: formatPKR(totalProfit) },
           { label: 'Total Balance Due', value: formatPKR(totalBalanceDue) },
+        ],
+      };
+    }
+
+    case 'sales_returns': {
+      const filteredReturns = salesReturns
+        .filter((r) => inRange(r.returnDate))
+        .sort((a, b) => b.returnDate.localeCompare(a.returnDate));
+      const totalReturned = filteredReturns.reduce(
+        (acc, r) => roundMoney(acc + (Number(r.totalReturnAmount) || 0)),
+        0
+      );
+      const totalDueReduction = filteredReturns.reduce(
+        (acc, r) => roundMoney(acc + (Number(r.dueReductionAmount) || 0)),
+        0
+      );
+      const totalCashRefund = filteredReturns.reduce(
+        (acc, r) => roundMoney(acc + (Number(r.cashRefundAmount) || 0)),
+        0
+      );
+      const totalCreditIssued = filteredReturns.reduce(
+        (acc, r) => roundMoney(acc + (Number(r.customerCreditAmount) || 0)),
+        0
+      );
+      const totalDamagedCost = filteredReturns.reduce(
+        (acc, r) => roundMoney(acc + (Number(r.totalDamagedCost) || 0)),
+        0
+      );
+      const openCredits = customerCredits.reduce(
+        (acc, c) =>
+          c.status !== 'exhausted' ? roundMoney(acc + (Number(c.remainingAmount) || 0)) : acc,
+        0
+      );
+
+      return {
+        title: 'Sales Returns & Customer Credits Report',
+        subtitle: `Period: ${rangeLabel}`,
+        columns: [
+          'Return Date',
+          'Return #',
+          'Sale #',
+          'Customer',
+          'Items',
+          'Saleable Qty',
+          'Damaged Qty',
+          'Refund Mode',
+          'Due Reduced (PKR)',
+          'Cash Refund (PKR)',
+          'Credit Issued (PKR)',
+          'Damaged Loss (PKR)',
+          'Total Return (PKR)',
+        ],
+        rows: filteredReturns.map((r) => [
+          formatDateDDMMYYYY(r.returnDate),
+          r.returnNumber,
+          r.saleNumber,
+          r.customerName || 'Walk-in',
+          r.itemCount,
+          roundStockQty(r.saleableBaseQuantity || 0),
+          roundStockQty(r.damagedBaseQuantity || 0),
+          r.refundMethod.replace(/_/g, ' '),
+          roundMoney(r.dueReductionAmount),
+          roundMoney(r.cashRefundAmount),
+          roundMoney(r.customerCreditAmount),
+          roundMoney(r.totalDamagedCost),
+          roundMoney(r.totalReturnAmount),
+        ]),
+        summaryLines: [
+          { label: 'Returns Recorded', value: String(filteredReturns.length) },
+          { label: 'Total Returned Value', value: formatPKR(totalReturned) },
+          { label: 'Due Reductions', value: formatPKR(totalDueReduction) },
+          { label: 'Cash Refunds Issued', value: formatPKR(totalCashRefund) },
+          { label: 'Store Credits Issued (Period)', value: formatPKR(totalCreditIssued) },
+          { label: 'Open Customer Credits (All)', value: formatPKR(openCredits) },
+          { label: 'Damaged Return Loss (FIFO)', value: formatPKR(totalDamagedCost) },
         ],
       };
     }
@@ -298,6 +398,15 @@ export function buildReportData(
         (c) => Math.max(0, Number(c.outstandingBalance) || 0) > 0
       ).length;
 
+      const totalReturnedAll = sortedCustomers.reduce(
+        (acc, c) => roundMoney(acc + Math.max(0, Number(c.totalReturned) || 0)),
+        0
+      );
+      const totalStoreCreditsAll = sortedCustomers.reduce(
+        (acc, c) => roundMoney(acc + Math.max(0, Number(c.creditBalance) || 0)),
+        0
+      );
+
       return {
         title: 'Customer Receivables Report',
         subtitle: `Period Collections: ${rangeLabel} · Open Balances As of Today`,
@@ -311,6 +420,8 @@ export function buildReportData(
           'Collections in Period (PKR)',
           'Open Bills',
           'Status',
+          'Total Returned (PKR)',
+          'Store Credit (PKR)',
         ],
         rows: sortedCustomers.map((c) => [
           c.name,
@@ -324,12 +435,16 @@ export function buildReportData(
           collectionsByCustomer.get(c.id) || 0,
           openInvoicesByCustomer.get(c.id) || 0,
           c.isActive === false ? 'Inactive' : 'Active',
+          roundMoney(Number(c.totalReturned) || 0),
+          roundMoney(Number(c.creditBalance) || 0),
         ]),
         summaryLines: [
           { label: 'Total Customers', value: String(sortedCustomers.length) },
           { label: 'Customers With Balance', value: String(withBalanceCount) },
           { label: 'Total Outstanding Receivables', value: formatPKR(totalReceivables) },
           { label: 'Collections in Period', value: formatPKR(totalCollectionsPeriod) },
+          { label: 'Total Returned (All Customers)', value: formatPKR(totalReturnedAll) },
+          { label: 'Available Store Credits', value: formatPKR(totalStoreCreditsAll) },
         ],
       };
     }
@@ -602,23 +717,28 @@ export function buildReportData(
       );
       const periodReturns = purchaseReturns.filter((r) => inRange(r.returnDate));
       const periodCredits = supplierCredits.filter((c) => inRange(c.creditDate));
+      const periodSalesReturns = salesReturns.filter((r) => inRange(r.returnDate));
+      const periodCustomerCredits = customerCredits.filter((c) => inRange(c.creditDate));
       const periodWithdrawals = ownerWithdrawals.filter((w) => inRange(w.withdrawalDate));
       const periodAdjustments = stockAdjustments.filter((a) => inRange(a.adjustmentDate));
 
-      const revenue = activeSales.reduce((acc, s) => roundMoney(acc + s.totalAmount), 0);
+      const revenue = activeSales.reduce((acc, s) => roundMoney(acc + getNetSaleAmount(s)), 0);
       const retailRevenue = activeSales
         .filter((s) => (s.saleType || 'retail') !== 'wholesale')
-        .reduce((acc, s) => roundMoney(acc + s.totalAmount), 0);
+        .reduce((acc, s) => roundMoney(acc + getNetSaleAmount(s)), 0);
       const wholesaleRevenue = activeSales
         .filter((s) => s.saleType === 'wholesale')
-        .reduce((acc, s) => roundMoney(acc + s.totalAmount), 0);
-      const cogs = activeItems.reduce((acc, i) => roundMoney(acc + i.lineCost), 0);
+        .reduce((acc, s) => roundMoney(acc + getNetSaleAmount(s)), 0);
+      const cogs = activeItems.reduce(
+        (acc, i) => roundMoney(acc + getNetSaleItemStats(i).netLineCost),
+        0
+      );
       const retailCogs = activeItems
         .filter((i) => (i.saleType || 'retail') !== 'wholesale')
-        .reduce((acc, i) => roundMoney(acc + i.lineCost), 0);
+        .reduce((acc, i) => roundMoney(acc + getNetSaleItemStats(i).netLineCost), 0);
       const wholesaleCogs = activeItems
         .filter((i) => i.saleType === 'wholesale')
-        .reduce((acc, i) => roundMoney(acc + i.lineCost), 0);
+        .reduce((acc, i) => roundMoney(acc + getNetSaleItemStats(i).netLineCost), 0);
       const grossProfit = roundMoney(revenue - cogs);
       const totalExp = periodExpenses.reduce((acc, e) => roundMoney(acc + e.amount), 0);
       const customerCollectionsPeriod = customerPayments
@@ -634,6 +754,50 @@ export function buildReportData(
               (acc, s) => roundMoney(acc + Math.max(0, Number(s.balanceDue) || 0)),
               0
             );
+
+      const useSalesReturnDocs = salesReturns.length > 0;
+      const salesReturnsTotalPeriod = useSalesReturnDocs
+        ? periodSalesReturns.reduce(
+            (acc, r) => roundMoney(acc + Math.max(0, Number(r.totalReturnAmount) || 0)),
+            0
+          )
+        : activeSales.reduce(
+            (acc, s) => roundMoney(acc + Math.max(0, Number(s.returnedAmount) || 0)),
+            0
+          );
+      const customerCashRefundsPeriod = useSalesReturnDocs
+        ? periodSalesReturns.reduce(
+            (acc, r) => roundMoney(acc + Math.max(0, Number(r.cashRefundAmount) || 0)),
+            0
+          )
+        : activeSales.reduce(
+            (acc, s) => roundMoney(acc + Math.max(0, Number(s.cashRefunded) || 0)),
+            0
+          );
+      const customerCreditsIssuedPeriod = periodCustomerCredits.reduce(
+        (acc, c) => roundMoney(acc + (Number(c.originalAmount) || 0)),
+        0
+      );
+      const availableCustomerCreditsTotal =
+        customerCredits.length > 0
+          ? customerCredits.reduce(
+              (acc, c) =>
+                c.status !== 'exhausted' ? roundMoney(acc + (Number(c.remainingAmount) || 0)) : acc,
+              0
+            )
+          : customers.reduce(
+              (acc, c) => roundMoney(acc + Math.max(0, Number(c.creditBalance) || 0)),
+              0
+            );
+      const damagedSalesReturnLoss = useSalesReturnDocs
+        ? periodSalesReturns.reduce(
+            (acc, r) => roundMoney(acc + Math.max(0, Number(r.totalDamagedCost) || 0)),
+            0
+          )
+        : activeSales.reduce(
+            (acc, s) => roundMoney(acc + getNetSaleDamagedWriteOffCost(s)),
+            0
+          );
 
       const grossPurchases = periodPurchases.reduce(
         (acc, p) => roundMoney(acc + p.totalAmount),
@@ -666,7 +830,9 @@ export function buildReportData(
         (acc, a) => roundMoney(acc + getStockAdjustmentWriteOffCost(a)),
         0
       );
-      const netProfit = roundMoney(grossProfit - totalExp - damagedExpiredMissingLoss);
+      const netProfit = roundMoney(
+        grossProfit - totalExp - damagedExpiredMissingLoss - damagedSalesReturnLoss
+      );
 
       const ownerPersonalUseCost = periodWithdrawals.reduce(
         (acc, w) => roundMoney(acc + (Number(w.totalCost) || 0)),
@@ -695,11 +861,16 @@ export function buildReportData(
         ...Array.from(expByCat.entries()).map(([cat, amt]) => [`Expense: ${cat}`, formatPKR(amt)]),
         ['Total Business Expenses', formatPKR(totalExp)],
         ['Less: Damaged / Expired / Missing Stock Loss (FIFO Cost)', formatPKR(damagedExpiredMissingLoss)],
+        ['Less: Damaged Sales Return Write-Off Loss (FIFO Cost)', formatPKR(damagedSalesReturnLoss)],
         ['Net Profit / (Loss)', formatPKR(netProfit)],
         ['Net Profit Margin', revenue > 0 ? `${((netProfit / revenue) * 100).toFixed(2)}%` : '0.00%'],
-        ['--- Customer Receivables & Collections (Non-P&L Cash Flow) ---', ''],
+        ['--- Customer Receivables, Returns & Store Credits (Non-P&L Cash Flow) ---', ''],
         ['Customer Collections Received (Period)', formatPKR(customerCollectionsPeriod)],
         ['Open Customer Receivables (All Time)', formatPKR(openCustomerReceivables)],
+        ['Sales Returns Recorded (Period)', formatPKR(salesReturnsTotalPeriod)],
+        ['Customer Cash Refunds Issued (Period)', formatPKR(customerCashRefundsPeriod)],
+        ['Customer Store Credits Issued (Period)', formatPKR(customerCreditsIssuedPeriod)],
+        ['Customer Store Credits Available (Open Balance)', formatPKR(availableCustomerCreditsTotal)],
         ['--- Purchases, Returns & Supplier Account (Non-P&L) ---', ''],
         ['Gross Purchases (Completed)', formatPKR(grossPurchases)],
         ['Less: Purchase Returns', formatPKR(totalReturns)],
@@ -724,7 +895,10 @@ export function buildReportData(
           { label: 'Wholesale Sales', value: formatPKR(wholesaleRevenue) },
           { label: 'COGS', value: formatPKR(cogs) },
           { label: 'Gross Profit', value: formatPKR(grossProfit) },
-          { label: 'Write-Off Loss', value: formatPKR(damagedExpiredMissingLoss) },
+          {
+            label: 'Write-Off Loss',
+            value: formatPKR(roundMoney(damagedExpiredMissingLoss + damagedSalesReturnLoss)),
+          },
           { label: 'Net Profit', value: formatPKR(netProfit) },
           { label: 'Customer Collections', value: formatPKR(customerCollectionsPeriod) },
           { label: 'Open Receivables', value: formatPKR(openCustomerReceivables) },
@@ -776,13 +950,27 @@ export function buildReportData(
         }
         return monthBuckets.get(mk)!;
       };
+      const useSalesReturnDocs = salesReturns.length > 0;
 
       for (const s of sales) {
         if (s.status === 'cancelled' || !inRange(s.saleDate)) continue;
         const b = ensure(getMonthKey(s.saleDate));
-        b.sales = roundMoney(b.sales + s.totalAmount);
-        b.cogs = roundMoney(b.cogs + s.totalCost);
-        b.units += s.totalQuantity;
+        b.sales = roundMoney(b.sales + getNetSaleAmount(s));
+        b.cogs = roundMoney(b.cogs + getNetSaleCost(s));
+        b.units = roundStockQty(b.units + getNetSaleQuantity(s));
+        if (!useSalesReturnDocs) {
+          const dmgCost = getNetSaleDamagedWriteOffCost(s);
+          if (dmgCost > 0) b.writeOffs = roundMoney(b.writeOffs + dmgCost);
+        }
+      }
+      if (useSalesReturnDocs) {
+        for (const sr of salesReturns) {
+          if (!inRange(sr.returnDate)) continue;
+          const cost = roundMoney(Math.max(0, Number(sr.totalDamagedCost) || 0));
+          if (cost <= 0) continue;
+          const b = ensure(getMonthKey(sr.returnDate));
+          b.writeOffs = roundMoney(b.writeOffs + cost);
+        }
       }
       for (const e of expenses) {
         if (!inRange(e.expenseDate)) continue;
@@ -837,13 +1025,26 @@ export function buildReportData(
         }
         return yearBuckets.get(yr)!;
       };
+      const useSalesReturnDocs = salesReturns.length > 0;
 
       for (const s of sales) {
         if (s.status === 'cancelled') continue;
         const b = ensure(s.saleDate.slice(0, 4));
-        b.sales = roundMoney(b.sales + s.totalAmount);
-        b.cogs = roundMoney(b.cogs + s.totalCost);
-        b.units += s.totalQuantity;
+        b.sales = roundMoney(b.sales + getNetSaleAmount(s));
+        b.cogs = roundMoney(b.cogs + getNetSaleCost(s));
+        b.units = roundStockQty(b.units + getNetSaleQuantity(s));
+        if (!useSalesReturnDocs) {
+          const dmgCost = getNetSaleDamagedWriteOffCost(s);
+          if (dmgCost > 0) b.writeOffs = roundMoney(b.writeOffs + dmgCost);
+        }
+      }
+      if (useSalesReturnDocs) {
+        for (const sr of salesReturns) {
+          const cost = roundMoney(Math.max(0, Number(sr.totalDamagedCost) || 0));
+          if (cost <= 0) continue;
+          const b = ensure(sr.returnDate.slice(0, 4));
+          b.writeOffs = roundMoney(b.writeOffs + cost);
+        }
       }
       for (const e of expenses) {
         const b = ensure(e.expenseDate.slice(0, 4));

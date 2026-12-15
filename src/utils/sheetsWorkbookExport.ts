@@ -13,6 +13,7 @@ import type {
   Brand,
   Category,
   Customer,
+  CustomerCredit,
   CustomerPayment,
   ExpenseCategory,
   InventoryBatch,
@@ -20,6 +21,7 @@ import type {
   Product,
   ProductTemplate,
   PurchaseReturn,
+  SaleReturn,
   ShopSettings,
   StorefrontMeta,
   Supplier,
@@ -43,6 +45,8 @@ export interface ManualBackupSnapshotInput {
   suppliers: Supplier[];
   customers?: Customer[];
   customerPayments?: CustomerPayment[];
+  customerCredits?: CustomerCredit[];
+  salesReturns?: SaleReturn[];
   products: Product[];
   expenseCategories: ExpenseCategory[];
   inventoryBatches?: InventoryBatch[];
@@ -77,6 +81,8 @@ export async function buildPaginatedManualBackupPayload(
       suppliers: input.suppliers,
       customers: input.customers,
       customerPayments: input.customerPayments,
+      customerCredits: input.customerCredits,
+      salesReturns: input.salesReturns,
       products: input.products,
       expenseCategories: input.expenseCategories,
       inventoryBatches: input.inventoryBatches,
@@ -101,6 +107,7 @@ export async function buildPaginatedManualBackupPayload(
     suppliers: snapshot.suppliers.length,
     customers: snapshot.customers.length,
     customerPayments: snapshot.customerPayments.length,
+    customerCredits: snapshot.customerCredits.length,
     products: snapshot.products.length,
     expenseCategories: snapshot.expenseCategories.length,
     inventoryBatches: snapshot.inventoryBatches.length,
@@ -111,6 +118,7 @@ export async function buildPaginatedManualBackupPayload(
     ownerWithdrawals: snapshot.ownerWithdrawals.length,
     sales: snapshot.sales.length,
     saleItems: snapshot.saleItems.length,
+    salesReturns: snapshot.salesReturns.length,
     expenses: snapshot.expenses.length,
     stockMovements: snapshot.stockMovements.length,
     stockAdjustments: snapshot.stockAdjustments.length,
@@ -135,9 +143,11 @@ export async function buildPaginatedManualBackupPayload(
     suppliers: snapshot.suppliers,
     customers: snapshot.customers,
     customerPayments: snapshot.customerPayments,
+    customerCredits: snapshot.customerCredits,
     products: snapshot.products,
     sales: snapshot.sales,
     saleItems: snapshot.saleItems,
+    salesReturns: snapshot.salesReturns,
     purchases: snapshot.purchases,
     purchaseItems: snapshot.purchaseItems,
     purchaseReturns: snapshot.purchaseReturns,
@@ -155,6 +165,7 @@ export async function buildPaginatedManualBackupPayload(
   const recordCount =
     snapshot.products.length +
     snapshot.sales.length +
+    snapshot.salesReturns.length +
     snapshot.purchases.length +
     snapshot.expenses.length +
     snapshot.stockAdjustments.length +

@@ -37,6 +37,7 @@ import {
 
 const REPORT_TYPES: Array<{ id: ReportType; label: string; description: string }> = [
   { id: 'sales', label: 'Sales Report', description: 'All completed and cancelled sales with channel, customer, COGS, and balance due' },
+  { id: 'sales_returns', label: 'Sales Returns Report', description: 'Customer returns, cash refunds, invoice due reductions, store credits, and damaged write-offs' },
   { id: 'seller_performance', label: 'Admin & Staff Sales Report', description: 'Compare sales revenue, bills, and profit by each Admin and Staff member' },
   { id: 'customer_receivables', label: 'Customer Receivables Report', description: 'Customer balances, credit limits, payments collected, and open credit bills' },
   { id: 'purchases', label: 'Purchase Report', description: 'Supplier purchases, credits applied, returns, and balances due' },
@@ -64,6 +65,8 @@ export function ReportsPage() {
     suppliers,
     customers = [],
     customerPayments = [],
+    salesReturns = [],
+    customerCredits = [],
     staffMembers,
     adminMembers,
     sales,
@@ -348,6 +351,41 @@ export function ReportsPage() {
     return supplierCredits.filter((c) => c.supplierId === filterSupplierId);
   }, [supplierCredits, filterSupplierId]);
 
+  const filteredSalesReturns = useMemo(() => {
+    if (!hasAnyFilter) return salesReturns;
+    const saleById = new Map(sales.map((s) => [s.id, s]));
+    return salesReturns.filter((r) => {
+      const linkedSale = saleById.get(r.saleId);
+      if (filterStaffId && linkedSale && !matchesSellerFilter(linkedSale, filterStaffId)) return false;
+      if (filterSaleType && linkedSale && (linkedSale.saleType || 'retail') !== filterSaleType) {
+        return false;
+      }
+      if (
+        filterPaymentMethod &&
+        r.cashRefundAmount > 0 &&
+        r.paymentMethod !== filterPaymentMethod
+      ) {
+        return false;
+      }
+      if (
+        hasProductDimensionFilter &&
+        !r.items.some((item) => matchingProductIds.has(item.productId))
+      ) {
+        return false;
+      }
+      return true;
+    });
+  }, [
+    salesReturns,
+    sales,
+    hasAnyFilter,
+    filterStaffId,
+    filterSaleType,
+    filterPaymentMethod,
+    hasProductDimensionFilter,
+    matchingProductIds,
+  ]);
+
   const filteredOwnerWithdrawals = useMemo(() => {
     if (!hasProductDimensionFilter) return ownerWithdrawals;
     return ownerWithdrawals.filter((w) => matchingProductIds.has(w.productId));
@@ -397,8 +435,8 @@ export function ReportsPage() {
           .then((bounds) => {
             if (cancelled || bounds.minYear === null || bounds.maxYear === null) return;
             const cols: ExtendedDateRangeCollection[] = hasProductDimensionFilter
-              ? ['sales', 'saleItems', 'purchases', 'expenses']
-              : ['sales', 'purchases', 'expenses'];
+              ? ['sales', 'saleItems', 'purchases', 'expenses', 'salesReturns']
+              : ['sales', 'purchases', 'expenses', 'salesReturns'];
             return ensureDateRangeLoaded(`${bounds.minYear}-01-01`, `${bounds.maxYear}-12-31`, cols);
           })
           .catch((err) => {
@@ -560,7 +598,9 @@ export function ReportsPage() {
 
     let cols: ExtendedDateRangeCollection[] = [];
     if (reportType === 'sales' || reportType === 'seller_performance') {
-      cols = hasProductDimensionFilter ? ['sales', 'saleItems'] : ['sales'];
+      cols = hasProductDimensionFilter ? ['sales', 'saleItems', 'salesReturns'] : ['sales', 'salesReturns'];
+    } else if (reportType === 'sales_returns') {
+      cols = ['salesReturns', 'sales', 'customerCredits'];
     } else if (reportType === 'customer_receivables') {
       cols = ['sales', 'customerPayments'];
     } else if (reportType === 'purchases') {
@@ -580,16 +620,18 @@ export function ReportsPage() {
         'expenses',
         'purchases',
         'purchaseReturns',
+        'salesReturns',
         'ownerWithdrawals',
         'supplierCredits',
         'customerPayments',
+        'customerCredits',
       ];
     } else if (reportType === 'product_performance') {
-      cols = ['sales', 'saleItems', 'expenses'];
+      cols = ['sales', 'saleItems', 'expenses', 'salesReturns'];
     } else if (reportType === 'monthly_business') {
       cols = hasProductDimensionFilter
-        ? ['sales', 'saleItems', 'purchases', 'expenses']
-        : ['sales', 'purchases', 'expenses'];
+        ? ['sales', 'saleItems', 'purchases', 'expenses', 'salesReturns']
+        : ['sales', 'purchases', 'expenses', 'salesReturns'];
     }
 
     if (cols.length > 0) {
@@ -605,6 +647,7 @@ export function ReportsPage() {
     hotWindowCutoffIso,
     ensureDateRangeLoaded,
     sales.length,
+    salesReturns.length,
     purchases.length,
     expenses.length,
     stockAdjustments.length,
@@ -633,6 +676,8 @@ export function ReportsPage() {
           reportType === 'customer_receivables' || !filterPaymentMethod
             ? customerPayments
             : customerPayments.filter((cp) => cp.paymentMethod === filterPaymentMethod),
+        salesReturns: filteredSalesReturns,
+        customerCredits,
         staffMembers,
         adminMembers,
         user,
@@ -658,6 +703,8 @@ export function ReportsPage() {
       suppliers,
       customers,
       customerPayments,
+      filteredSalesReturns,
+      customerCredits,
       filterPaymentMethod,
       staffMembers,
       adminMembers,

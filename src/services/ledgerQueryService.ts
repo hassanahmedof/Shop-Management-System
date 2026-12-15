@@ -16,18 +16,27 @@ import {
 } from 'firebase/firestore';
 import { db, handleFirestoreError, OperationType } from '../lib/firebase';
 import type {
+  Customer,
+  CustomerCredit,
   CustomerPayment,
   Expense,
   Purchase,
   PurchaseItem,
   Sale,
   SaleItem,
+  SaleReturn,
   StockAdjustment,
   StockMovement,
   SupplierCredit,
 } from '../types/shop';
 import { getStockAdjustmentWriteOffCost } from '../utils/analytics';
-import { addDaysToIso, getKarachiDateIso, getMonthKey, roundMoney } from '../utils/formatters';
+import {
+  addDaysToIso,
+  getKarachiDateIso,
+  getMonthKey,
+  normalizeCustomerWhatsapp,
+  roundMoney,
+} from '../utils/formatters';
 import { roundStockQty } from '../utils/packaging';
 import {
   fetchAllStockAdjustmentsForExport,
@@ -65,6 +74,7 @@ export const HISTORICAL_LEDGER_DATE_FIELDS: Record<HistoricalLedgerCollection, s
 export type DateRangeQueryableCollection =
   | HistoricalLedgerCollection
   | 'purchaseReturns'
+  | 'salesReturns'
   | 'ownerWithdrawals'
   | 'customerPayments';
 
@@ -101,6 +111,12 @@ export interface ShopLifetimeKPIs {
   totalPurchaseReturns: number;
   monthlyPurchaseReturns: number;
   totalCashRefundsFromSuppliers: number;
+  totalSalesReturns: number;
+  monthlySalesReturns: number;
+  totalDamagedReturnWriteOffCost: number;
+  monthlyDamagedReturnWriteOffCost: number;
+  totalCustomerCashRefunds: number;
+  availableCustomerCredits: number;
   ownerWithdrawalsCount: number;
   totalOwnerWithdrawalsCost: number;
   monthlyOwnerWithdrawalsCost: number;
@@ -347,14 +363,20 @@ export async function fetchShopLifetimeKPIs(
     allAdjustments,
     returnsLife,
     returnsMonth,
+    salesReturnsLife,
+    salesReturnsMonth,
     withdrawalsLife,
     withdrawalsMonth,
   ] = await Promise.all([
     fetchAggregateTotalMinusCancelled(shopId, 'sales', [where('ownerUid', '==', shopId)], {
       totalAmount: { type: 'sum', field: 'totalAmount', kind: 'money' },
+      returnedAmount: { type: 'sum', field: 'returnedAmount', kind: 'money' },
+      returnedCost: { type: 'sum', field: 'returnedCost', kind: 'money' },
+      returnedDamagedCost: { type: 'sum', field: 'returnedDamagedCost', kind: 'money' },
+      cashRefunded: { type: 'sum', field: 'cashRefunded', kind: 'money' },
       totalCount: { type: 'count' },
     }),
-    // Exact lifetime COGS source is saleItems.lineCost
+    // Exact lifetime COGS source is saleItems.lineCost minus returned sale cost
     fetchAggregateTotalMinusCancelled(shopId, 'saleItems', [where('ownerUid', '==', shopId)], {
       lineCost: { type: 'sum', field: 'lineCost', kind: 'money' },
     }),
@@ -364,6 +386,8 @@ export async function fetchShopLifetimeKPIs(
       [where('ownerUid', '==', shopId), where('saleType', '==', 'wholesale')],
       {
         totalAmount: { type: 'sum', field: 'totalAmount', kind: 'money' },
+        returnedAmount: { type: 'sum', field: 'returnedAmount', kind: 'money' },
+        returnedCost: { type: 'sum', field: 'returnedCost', kind: 'money' },
         totalCount: { type: 'count' },
       }
     ),
@@ -377,6 +401,7 @@ export async function fetchShopLifetimeKPIs(
     ),
     fetchSingleAggregate(shopId, 'customers', [where('ownerUid', '==', shopId)], {
       outstandingBalance: { type: 'sum', field: 'outstandingBalance', kind: 'money' },
+      creditBalance: { type: 'sum', field: 'creditBalance', kind: 'money' },
     }),
     fetchSingleAggregate(shopId, 'customerPayments', [where('ownerUid', '==', shopId)], {
       amount: { type: 'sum', field: 'amount', kind: 'money' },
@@ -397,6 +422,7 @@ export async function fetchShopLifetimeKPIs(
       ],
       {
         totalAmount: { type: 'sum', field: 'totalAmount', kind: 'money' },
+        returnedAmount: { type: 'sum', field: 'returnedAmount', kind: 'money' },
       }
     ),
     fetchAggregateTotalMinusCancelled(
@@ -440,6 +466,24 @@ export async function fetchShopLifetimeKPIs(
         totalReturnAmount: { type: 'sum', field: 'totalReturnAmount', kind: 'money' },
       }
     ),
+    fetchSingleAggregate(shopId, 'salesReturns', [where('ownerUid', '==', shopId)], {
+      totalReturnAmount: { type: 'sum', field: 'totalReturnAmount', kind: 'money' },
+      cashRefundAmount: { type: 'sum', field: 'cashRefundAmount', kind: 'money' },
+      totalDamagedCost: { type: 'sum', field: 'totalDamagedCost', kind: 'money' },
+    }),
+    fetchSingleAggregate(
+      shopId,
+      'salesReturns',
+      [
+        where('ownerUid', '==', shopId),
+        where('returnDate', '>=', mStart),
+        where('returnDate', '<=', mEnd),
+      ],
+      {
+        totalReturnAmount: { type: 'sum', field: 'totalReturnAmount', kind: 'money' },
+        totalDamagedCost: { type: 'sum', field: 'totalDamagedCost', kind: 'money' },
+      }
+    ),
     fetchSingleAggregate(shopId, 'ownerWithdrawals', [where('ownerUid', '==', shopId)], {
       totalCount: { type: 'count' },
       totalCost: { type: 'sum', field: 'totalCost', kind: 'money' },
@@ -469,11 +513,15 @@ export async function fetchShopLifetimeKPIs(
     }
   }
 
-  const overallRevenue = roundMoney(salesLife.totalAmount);
-  const overallCogs = roundMoney(saleItemsLife.lineCost);
+  const overallRevenue = roundMoney(Math.max(0, salesLife.totalAmount - salesLife.returnedAmount));
+  const overallCogs = roundMoney(Math.max(0, saleItemsLife.lineCost - salesLife.returnedCost));
   const overallGrossProfit = roundMoney(overallRevenue - overallCogs);
-  const wholesaleRevenue = roundMoney(Math.max(0, wholesaleSalesLife.totalAmount));
-  const wholesaleCogs = roundMoney(Math.max(0, wholesaleSaleItemsLife.lineCost));
+  const wholesaleRevenue = roundMoney(
+    Math.max(0, wholesaleSalesLife.totalAmount - wholesaleSalesLife.returnedAmount)
+  );
+  const wholesaleCogs = roundMoney(
+    Math.max(0, wholesaleSaleItemsLife.lineCost - wholesaleSalesLife.returnedCost)
+  );
   const wholesaleGrossProfit = roundMoney(wholesaleRevenue - wholesaleCogs);
   const wholesaleSalesCount = Math.max(0, wholesaleSalesLife.totalCount);
   const retailRevenue = roundMoney(Math.max(0, overallRevenue - wholesaleRevenue));
@@ -482,8 +530,28 @@ export async function fetchShopLifetimeKPIs(
   const retailSalesCount = Math.max(0, salesLife.totalCount - wholesaleSalesCount);
   const totalExpenses = roundMoney(expensesLife.amount);
   const totalPurchases = roundMoney(purchasesLife.totalAmount);
+  const totalSalesReturns = roundMoney(
+    salesReturnsLife.totalReturnAmount > 0
+      ? salesReturnsLife.totalReturnAmount
+      : salesLife.returnedAmount
+  );
+  const monthlySalesReturns = roundMoney(salesReturnsMonth.totalReturnAmount);
+  const totalDamagedReturnWriteOffCost = roundMoney(
+    salesReturnsLife.totalDamagedCost > 0
+      ? salesReturnsLife.totalDamagedCost
+      : salesLife.returnedDamagedCost
+  );
+  const monthlyDamagedReturnWriteOffCost = roundMoney(salesReturnsMonth.totalDamagedCost);
+  const totalCustomerCashRefunds = roundMoney(
+    salesReturnsLife.cashRefundAmount > 0
+      ? salesReturnsLife.cashRefundAmount
+      : salesLife.cashRefunded
+  );
   const overallNetProfit = roundMoney(
-    overallGrossProfit - totalExpenses - totalDamagedExpiredMissingCost
+    overallGrossProfit -
+      totalExpenses -
+      totalDamagedExpiredMissingCost -
+      totalDamagedReturnWriteOffCost
   );
 
   return {
@@ -507,11 +575,17 @@ export async function fetchShopLifetimeKPIs(
     totalPurchaseReturns: roundMoney(returnsLife.totalReturnAmount),
     monthlyPurchaseReturns: roundMoney(returnsMonth.totalReturnAmount),
     totalCashRefundsFromSuppliers: roundMoney(returnsLife.cashRefundAmount),
+    totalSalesReturns,
+    monthlySalesReturns,
+    totalDamagedReturnWriteOffCost,
+    monthlyDamagedReturnWriteOffCost,
+    totalCustomerCashRefunds,
+    availableCustomerCredits: roundMoney(Math.max(0, customersLife.creditBalance)),
     ownerWithdrawalsCount: withdrawalsLife.totalCount,
     totalOwnerWithdrawalsCost: roundMoney(withdrawalsLife.totalCost),
     monthlyOwnerWithdrawalsCost: roundMoney(withdrawalsMonth.totalCost),
     overallNetProfit,
-    yearlySales: roundMoney(salesYear.totalAmount),
+    yearlySales: roundMoney(Math.max(0, salesYear.totalAmount - salesYear.returnedAmount)),
     yearlyPurchases: roundMoney(purchasesYear.totalAmount),
     yearlyExpenses: roundMoney(expensesYear.amount),
     totalSalesCount: salesLife.totalCount,
@@ -581,7 +655,7 @@ export async function fetchYearTotalsUnfiltered(
     Promise.all(
       uniqueYears.map(async (yr) => {
         const { fromDate, toDate } = getYearDateBounds(yr);
-        const [salesAgg, expAgg, purAgg] = await Promise.all([
+        const [salesAgg, expAgg, purAgg, srAgg] = await Promise.all([
           fetchAggregateTotalMinusCancelled(
             shopId,
             'sales',
@@ -592,9 +666,13 @@ export async function fetchYearTotalsUnfiltered(
             ],
             {
               totalAmount: { type: 'sum', field: 'totalAmount', kind: 'money' },
-              // Exact source field used by yearly_business & computeYearlyComparison is sales.totalCost
+              returnedAmount: { type: 'sum', field: 'returnedAmount', kind: 'money' },
+              // Exact source field used by yearly_business & computeYearlyComparison is sales.totalCost - returnedCost
               totalCost: { type: 'sum', field: 'totalCost', kind: 'money' },
+              returnedCost: { type: 'sum', field: 'returnedCost', kind: 'money' },
+              returnedDamagedCost: { type: 'sum', field: 'returnedDamagedCost', kind: 'money' },
               totalQuantity: { type: 'sum', field: 'totalQuantity', kind: 'qty' },
+              returnedQuantity: { type: 'sum', field: 'returnedQuantity', kind: 'qty' },
             }
           ),
           fetchSingleAggregate(
@@ -621,8 +699,20 @@ export async function fetchYearTotalsUnfiltered(
               totalAmount: { type: 'sum', field: 'totalAmount', kind: 'money' },
             }
           ),
+          fetchSingleAggregate(
+            shopId,
+            'salesReturns',
+            [
+              where('ownerUid', '==', shopId),
+              where('returnDate', '>=', fromDate),
+              where('returnDate', '<=', toDate),
+            ],
+            {
+              totalDamagedCost: { type: 'sum', field: 'totalDamagedCost', kind: 'money' },
+            }
+          ),
         ]);
-        return { yr, salesAgg, expAgg, purAgg };
+        return { yr, salesAgg, expAgg, purAgg, srAgg };
       })
     ),
   ]);
@@ -636,20 +726,27 @@ export async function fetchYearTotalsUnfiltered(
     writeOffsByYear.set(yr, roundMoney((writeOffsByYear.get(yr) || 0) + cost));
   }
 
-  return perYearAggs.map(({ yr, salesAgg, expAgg, purAgg }) => {
-    const writeOffs = writeOffsByYear.get(yr) || 0;
-    const grossProfit = roundMoney(salesAgg.totalAmount - salesAgg.totalCost);
+  return perYearAggs.map(({ yr, salesAgg, expAgg, purAgg, srAgg }) => {
+    const adjWriteOffs = writeOffsByYear.get(yr) || 0;
+    const damagedReturnLoss = roundMoney(
+      srAgg.totalDamagedCost > 0 ? srAgg.totalDamagedCost : salesAgg.returnedDamagedCost
+    );
+    const writeOffs = roundMoney(adjWriteOffs + damagedReturnLoss);
+    const netSales = roundMoney(Math.max(0, salesAgg.totalAmount - salesAgg.returnedAmount));
+    const netCogs = roundMoney(Math.max(0, salesAgg.totalCost - salesAgg.returnedCost));
+    const netUnits = roundStockQty(Math.max(0, salesAgg.totalQuantity - salesAgg.returnedQuantity));
+    const grossProfit = roundMoney(netSales - netCogs);
     const netProfit = roundMoney(grossProfit - expAgg.amount - writeOffs);
     return {
       period: yr,
-      sales: salesAgg.totalAmount,
-      cogs: salesAgg.totalCost,
+      sales: netSales,
+      cogs: netCogs,
       grossProfit,
       expenses: expAgg.amount,
       writeOffs,
       netProfit,
       purchases: purAgg.totalAmount,
-      units: salesAgg.totalQuantity,
+      units: netUnits,
     };
   });
 }
@@ -676,7 +773,7 @@ export async function fetchMonthTotalsUnfiltered(
   return Promise.all(
     uniqueMonths.map(async (mk) => {
       const { fromDate, toDate } = getMonthDateBounds(mk);
-      const [salesAgg, expAgg, purAgg] = await Promise.all([
+      const [salesAgg, expAgg, purAgg, srAgg] = await Promise.all([
         fetchAggregateTotalMinusCancelled(
           shopId,
           'sales',
@@ -687,9 +784,13 @@ export async function fetchMonthTotalsUnfiltered(
           ],
           {
             totalAmount: { type: 'sum', field: 'totalAmount', kind: 'money' },
+            returnedAmount: { type: 'sum', field: 'returnedAmount', kind: 'money' },
             // Exact source field used by monthly_business, computeMonthlyComparison & Sheets Monthly Summary
             totalCost: { type: 'sum', field: 'totalCost', kind: 'money' },
+            returnedCost: { type: 'sum', field: 'returnedCost', kind: 'money' },
+            returnedDamagedCost: { type: 'sum', field: 'returnedDamagedCost', kind: 'money' },
             totalQuantity: { type: 'sum', field: 'totalQuantity', kind: 'qty' },
+            returnedQuantity: { type: 'sum', field: 'returnedQuantity', kind: 'qty' },
           }
         ),
         fetchSingleAggregate(
@@ -716,21 +817,40 @@ export async function fetchMonthTotalsUnfiltered(
             totalAmount: { type: 'sum', field: 'totalAmount', kind: 'money' },
           }
         ),
+        fetchSingleAggregate(
+          shopId,
+          'salesReturns',
+          [
+            where('ownerUid', '==', shopId),
+            where('returnDate', '>=', fromDate),
+            where('returnDate', '<=', toDate),
+          ],
+          {
+            totalDamagedCost: { type: 'sum', field: 'totalDamagedCost', kind: 'money' },
+          }
+        ),
       ]);
 
-      const writeOffs = writeOffsByMonth.get(mk) || 0;
-      const grossProfit = roundMoney(salesAgg.totalAmount - salesAgg.totalCost);
+      const adjWriteOffs = writeOffsByMonth.get(mk) || 0;
+      const damagedReturnLoss = roundMoney(
+        srAgg.totalDamagedCost > 0 ? srAgg.totalDamagedCost : salesAgg.returnedDamagedCost
+      );
+      const writeOffs = roundMoney(adjWriteOffs + damagedReturnLoss);
+      const netSales = roundMoney(Math.max(0, salesAgg.totalAmount - salesAgg.returnedAmount));
+      const netCogs = roundMoney(Math.max(0, salesAgg.totalCost - salesAgg.returnedCost));
+      const netUnits = roundStockQty(Math.max(0, salesAgg.totalQuantity - salesAgg.returnedQuantity));
+      const grossProfit = roundMoney(netSales - netCogs);
       const netProfit = roundMoney(grossProfit - expAgg.amount - writeOffs);
       return {
         period: mk,
-        sales: salesAgg.totalAmount,
-        cogs: salesAgg.totalCost,
+        sales: netSales,
+        cogs: netCogs,
         grossProfit,
         expenses: expAgg.amount,
         writeOffs,
         netProfit,
         purchases: purAgg.totalAmount,
-        units: salesAgg.totalQuantity,
+        units: netUnits,
       };
     })
   );
@@ -753,7 +873,9 @@ export async function fetchStaffAllTimeStats(
           {
             totalCount: { type: 'count' },
             totalAmount: { type: 'sum', field: 'totalAmount', kind: 'money' },
+            returnedAmount: { type: 'sum', field: 'returnedAmount', kind: 'money' },
             totalProfit: { type: 'sum', field: 'totalProfit', kind: 'money' },
+            returnedProfit: { type: 'sum', field: 'returnedProfit', kind: 'money' },
           }
         ),
         fetchAggregateTotalMinusCancelled(
@@ -766,6 +888,7 @@ export async function fetchStaffAllTimeStats(
           ],
           {
             totalAmount: { type: 'sum', field: 'totalAmount', kind: 'money' },
+            returnedAmount: { type: 'sum', field: 'returnedAmount', kind: 'money' },
           }
         ),
         fetchAggregateTotalMinusCancelled(
@@ -778,6 +901,7 @@ export async function fetchStaffAllTimeStats(
           ],
           {
             totalAmount: { type: 'sum', field: 'totalAmount', kind: 'money' },
+            returnedAmount: { type: 'sum', field: 'returnedAmount', kind: 'money' },
           }
         ),
       ]);
@@ -787,10 +911,10 @@ export async function fetchStaffAllTimeStats(
         {
           staffId,
           totalOrders: overall.totalCount,
-          allTimeRevenue: overall.totalAmount,
-          allTimeProfit: overall.totalProfit,
-          cashTotal: cash.totalAmount,
-          onlineTotal: online.totalAmount,
+          allTimeRevenue: roundMoney(Math.max(0, overall.totalAmount - overall.returnedAmount)),
+          allTimeProfit: roundMoney(overall.totalProfit - overall.returnedProfit),
+          cashTotal: roundMoney(Math.max(0, cash.totalAmount - cash.returnedAmount)),
+          onlineTotal: roundMoney(Math.max(0, online.totalAmount - online.returnedAmount)),
         },
       ] as const;
     })
@@ -1026,6 +1150,54 @@ export async function fetchSupplierCreditsInRangeByStatus(
   }
 }
 
+export async function fetchCustomerCreditsInRangeByStatus(
+  shopId: string,
+  status: CustomerCredit['status'],
+  fromDate: string,
+  toDate: string
+): Promise<CustomerCredit[]> {
+  if (!shopId || !fromDate || !toDate) return [];
+  const start = fromDate <= toDate ? fromDate : toDate;
+  const end = fromDate <= toDate ? toDate : fromDate;
+  const path = `shops/${shopId}/customerCredits`;
+  try {
+    const colRef = collection(db, 'shops', shopId, 'customerCredits');
+    const items: CustomerCredit[] = [];
+    let cursor: QueryDocumentSnapshot | null = null;
+
+    while (true) {
+      const constraints: QueryConstraint[] = [
+        where('ownerUid', '==', shopId),
+        where('status', '==', status),
+        where('creditDate', '>=', start),
+        where('creditDate', '<=', end),
+        orderBy('creditDate', 'desc'),
+      ];
+      if (cursor) {
+        constraints.push(startAfter(cursor));
+      }
+      constraints.push(limit(RANGE_QUERY_PAGE_SIZE));
+
+      const snap = await getDocs(query(colRef, ...constraints));
+      for (const d of snap.docs) {
+        items.push({
+          id: d.id,
+          ...(d.data() as Omit<CustomerCredit, 'id'>),
+        });
+      }
+      if (snap.docs.length < RANGE_QUERY_PAGE_SIZE) {
+        break;
+      }
+      cursor = snap.docs[snap.docs.length - 1];
+    }
+
+    return items;
+  } catch (err) {
+    if (isNetworkOrOfflineError(err)) throw err;
+    handleFirestoreError(err, OperationType.LIST, path);
+  }
+}
+
 export async function fetchPaginatedCollectionPage<T extends { id: string }>(
   shopId: string,
   colName: string,
@@ -1238,6 +1410,258 @@ export async function fetchPurchaseItemsByPurchaseId(
   }
 }
 
+export async function fetchSalesReturnsBySaleId(
+  shopId: string,
+  saleId: string
+): Promise<SaleReturn[]> {
+  if (!shopId || !saleId) return [];
+  const path = `shops/${shopId}/salesReturns`;
+  try {
+    const snap = await getDocs(
+      query(
+        collection(db, 'shops', shopId, 'salesReturns'),
+        where('ownerUid', '==', shopId),
+        where('saleId', '==', saleId)
+      )
+    );
+    return snap.docs
+      .map((d) => ({
+        id: d.id,
+        ...(d.data() as Omit<SaleReturn, 'id'>),
+      }))
+      .sort((a, b) => (b.returnDate || '').localeCompare(a.returnDate || ''));
+  } catch (err) {
+    if (isNetworkOrOfflineError(err)) throw err;
+    handleFirestoreError(err, OperationType.LIST, path);
+  }
+}
+
+export async function fetchCustomerPaymentsBySaleId(
+  shopId: string,
+  saleId: string
+): Promise<CustomerPayment[]> {
+  if (!shopId || !saleId) return [];
+  const path = `shops/${shopId}/customerPayments`;
+  try {
+    const snap = await getDocs(
+      query(
+        collection(db, 'shops', shopId, 'customerPayments'),
+        where('ownerUid', '==', shopId),
+        where('saleId', '==', saleId)
+      )
+    );
+    return snap.docs
+      .map((d) => ({
+        id: d.id,
+        ...(d.data() as Omit<CustomerPayment, 'id'>),
+      }))
+      .sort((a, b) => (b.paymentDate || '').localeCompare(a.paymentDate || ''));
+  } catch (err) {
+    if (isNetworkOrOfflineError(err)) throw err;
+    handleFirestoreError(err, OperationType.LIST, path);
+  }
+}
+
+export async function fetchCustomerLedgerData(
+  shopId: string,
+  customerId: string
+): Promise<{
+  sales: Sale[];
+  payments: CustomerPayment[];
+  returns: SaleReturn[];
+  credits: CustomerCredit[];
+}> {
+  if (!shopId || !customerId) {
+    return { sales: [], payments: [], returns: [], credits: [] };
+  }
+  const mapSnap = <T extends { id: string }>(snap: Awaited<ReturnType<typeof getDocs>>) =>
+    snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<T, 'id'>) }) as T);
+
+  const [salesSnap, paymentsSnap, returnsSnap, creditsSnap] = await Promise.all([
+    getDocs(
+      query(
+        collection(db, 'shops', shopId, 'sales'),
+        where('ownerUid', '==', shopId),
+        where('customerId', '==', customerId),
+        orderBy('saleDate', 'desc'),
+        limit(200)
+      )
+    ).catch((err) => {
+      if (isNetworkOrOfflineError(err)) throw err;
+      handleFirestoreError(err, OperationType.LIST, `shops/${shopId}/sales`);
+    }),
+    getDocs(
+      query(
+        collection(db, 'shops', shopId, 'customerPayments'),
+        where('ownerUid', '==', shopId),
+        where('customerId', '==', customerId),
+        orderBy('paymentDate', 'desc'),
+        limit(200)
+      )
+    ).catch((err) => {
+      if (isNetworkOrOfflineError(err)) throw err;
+      handleFirestoreError(err, OperationType.LIST, `shops/${shopId}/customerPayments`);
+    }),
+    getDocs(
+      query(
+        collection(db, 'shops', shopId, 'salesReturns'),
+        where('ownerUid', '==', shopId),
+        where('customerId', '==', customerId),
+        orderBy('returnDate', 'desc'),
+        limit(200)
+      )
+    ).catch((err) => {
+      if (isNetworkOrOfflineError(err)) throw err;
+      handleFirestoreError(err, OperationType.LIST, `shops/${shopId}/salesReturns`);
+    }),
+    getDocs(
+      query(
+        collection(db, 'shops', shopId, 'customerCredits'),
+        where('ownerUid', '==', shopId),
+        where('customerId', '==', customerId),
+        orderBy('createdAt', 'asc'),
+        limit(100)
+      )
+    ).catch((err) => {
+      if (isNetworkOrOfflineError(err)) throw err;
+      handleFirestoreError(err, OperationType.LIST, `shops/${shopId}/customerCredits`);
+    }),
+  ]);
+
+  return {
+    sales: mapSnap<Sale>(salesSnap),
+    payments: mapSnap<CustomerPayment>(paymentsSnap),
+    returns: mapSnap<SaleReturn>(returnsSnap),
+    credits: mapSnap<CustomerCredit>(creditsSnap),
+  };
+}
+
+export async function searchSalesTargeted(
+  shopId: string,
+  queryText: string,
+  knownCustomerIds: string[] = []
+): Promise<Sale[]> {
+  const trimmed = queryText.trim();
+  if (!shopId || (!trimmed && knownCustomerIds.length === 0)) return [];
+
+  const tasks: Array<Promise<Sale[]>> = [];
+  const salesCol = collection(db, 'shops', shopId, 'sales');
+
+  if (trimmed) {
+    const numCandidates = Array.from(new Set([trimmed, trimmed.toUpperCase()])).filter(Boolean);
+    for (const candidate of numCandidates) {
+      tasks.push(
+        getDocs(
+          query(
+            salesCol,
+            where('ownerUid', '==', shopId),
+            where('saleNumber', '==', candidate),
+            limit(20)
+          )
+        )
+          .then((snap) =>
+            snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<Sale, 'id'>) }))
+          )
+          .catch((err) => {
+            if (isNetworkOrOfflineError(err)) throw err;
+            handleFirestoreError(err, OperationType.LIST, `shops/${shopId}/sales`);
+          })
+      );
+    }
+
+    const normalizedPhone = normalizeCustomerWhatsapp(trimmed);
+    if (normalizedPhone && normalizedPhone.replace(/\D/g, '').length >= 7) {
+      tasks.push(
+        getDocs(
+          query(
+            salesCol,
+            where('ownerUid', '==', shopId),
+            where('customerWhatsappNormalized', '==', normalizedPhone),
+            orderBy('saleDate', 'desc'),
+            limit(100)
+          )
+        )
+          .then((snap) =>
+            snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<Sale, 'id'>) }))
+          )
+          .catch((err) => {
+            if (isNetworkOrOfflineError(err)) throw err;
+            handleFirestoreError(err, OperationType.LIST, `shops/${shopId}/sales`);
+          })
+      );
+      tasks.push(
+        getDocs(
+          query(
+            collection(db, 'shops', shopId, 'customers'),
+            where('ownerUid', '==', shopId),
+            where('phoneNormalized', '==', normalizedPhone),
+            limit(5)
+          )
+        )
+          .then(async (custSnap) => {
+            const custIds = custSnap.docs.map((d) => d.id).filter((id) => !knownCustomerIds.includes(id));
+            if (custIds.length === 0) return [] as Sale[];
+            const nested = await Promise.all(
+              custIds.map((cid) =>
+                getDocs(
+                  query(
+                    salesCol,
+                    where('ownerUid', '==', shopId),
+                    where('customerId', '==', cid),
+                    orderBy('saleDate', 'desc'),
+                    limit(100)
+                  )
+                ).then((sSnap) =>
+                  sSnap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<Sale, 'id'>) }))
+                )
+              )
+            );
+            return nested.flat();
+          })
+          .catch((err) => {
+            if (isNetworkOrOfflineError(err)) throw err;
+            handleFirestoreError(err, OperationType.LIST, `shops/${shopId}/customers`);
+          })
+      );
+    }
+  }
+
+  const targetCustomerIds = Array.from(new Set(knownCustomerIds.filter(Boolean))).slice(0, 5);
+  for (const cid of targetCustomerIds) {
+    tasks.push(
+      getDocs(
+        query(
+          salesCol,
+          where('ownerUid', '==', shopId),
+          where('customerId', '==', cid),
+          orderBy('saleDate', 'desc'),
+          limit(100)
+        )
+      )
+        .then((snap) =>
+          snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<Sale, 'id'>) }))
+        )
+        .catch((err) => {
+          if (isNetworkOrOfflineError(err)) throw err;
+          handleFirestoreError(err, OperationType.LIST, `shops/${shopId}/sales`);
+        })
+    );
+  }
+
+  const batches = await Promise.all(tasks);
+  const byId = new Map<string, Sale>();
+  for (const list of batches) {
+    for (const s of list) {
+      byId.set(s.id, s);
+    }
+  }
+  return Array.from(byId.values()).sort((a, b) => {
+    const dc = (b.saleDate || '').localeCompare(a.saleDate || '');
+    if (dc !== 0) return dc;
+    return (b.saleDateTime || '').localeCompare(a.saleDateTime || '');
+  });
+}
+
 export function mergeLedgerCollections<T extends { id: string }>(
   liveSlice: T[],
   historicalSlices: T[]
@@ -1388,12 +1812,15 @@ export async function fetchFullShopSnapshotPaginated(
 
 export { getMonthRangeBounds };
 export type {
+  Customer,
+  CustomerCredit,
   CustomerPayment,
   Expense,
   Purchase,
   PurchaseItem,
   Sale,
   SaleItem,
+  SaleReturn,
   StockAdjustment,
   StockMovement,
 };

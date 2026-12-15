@@ -478,6 +478,13 @@ export async function createSalesReturn(
           let damagedBaseQuantity = 0;
           let totalCostRestored = 0;
           let totalDamagedCost = 0;
+          const batchRestorations: Array<{
+            batchId: string;
+            productId: string;
+            productName: string;
+            baseQty: number;
+            unitCostInBase: number;
+          }> = [];
 
           for (const entry of lineResolvedMeta) {
             const { line, sItem, product, unitQty, conv, baseQty, unitLabel } = entry;
@@ -533,6 +540,13 @@ export async function createSalesReturn(
                   slice.batchId,
                   roundStockQty((batchRestoreAccum.get(slice.batchId) || 0) + slice.consumedBaseQty)
                 );
+                batchRestorations.push({
+                  batchId: slice.batchId,
+                  productId: product.id,
+                  productName: clip(product.name, 180),
+                  baseQty: slice.consumedBaseQty,
+                  unitCostInBase: slice.unitCostInBase,
+                });
               }
 
               const prevStock = runningSaleableStock.get(product.id) || 0;
@@ -652,7 +666,8 @@ export async function createSalesReturn(
 
           const prevCashRefunded = roundMoneyUp(Math.max(0, liveSale.cashRefunded || 0));
           const prevCreditIssued = roundMoneyUp(Math.max(0, liveSale.creditIssued || 0));
-          const maxRefundableFromPaid = Math.max(0, livePaid - prevCashRefunded - prevCreditIssued);
+          const maxCashRefundable = Math.max(0, livePaid - prevCashRefunded - prevCreditIssued);
+          const maxTotalRefundable = Math.max(0, livePaid + liveCreditApplied - prevCashRefunded - prevCreditIssued);
 
           const requiredDueReductionFirst = Math.min(totalReturnAmount, liveDue);
           if (dueReductionAmount < requiredDueReductionFirst) {
@@ -665,9 +680,14 @@ export async function createSalesReturn(
               `Due reduction (PKR ${dueReductionAmount}) cannot exceed remaining invoice balance (PKR ${liveDue}).`
             );
           }
-          if (cashRefundAmount + customerCreditAmount > maxRefundableFromPaid) {
+          if (cashRefundAmount > maxCashRefundable) {
             throw new Error(
-              `Cash refund + store credit (PKR ${cashRefundAmount + customerCreditAmount}) cannot exceed net refundable amount paid (PKR ${maxRefundableFromPaid}).`
+              `Cash refund (PKR ${cashRefundAmount}) cannot exceed actual cash paid minus prior refunds (PKR ${maxCashRefundable}).`
+            );
+          }
+          if (cashRefundAmount + customerCreditAmount > maxTotalRefundable) {
+            throw new Error(
+              `Cash refund + store credit (PKR ${cashRefundAmount + customerCreditAmount}) cannot exceed net refundable amount including store credit applied (PKR ${maxTotalRefundable}).`
             );
           }
           if (customerCreditAmount > 0 && !customer) {
@@ -684,7 +704,7 @@ export async function createSalesReturn(
           }
 
           const plannedWrites =
-            batchRestoreAccum.size +
+            batchRestorations.length +
             itemProcessedBase.size +
             new Set([...saleableProductAdded.keys(), ...damagedProductAdded.keys()]).size +
             pendingMovements.length +
@@ -728,18 +748,38 @@ export async function createSalesReturn(
             });
           }
 
-          // Restore saleable inventory batches
-          for (const [bId, addQty] of batchRestoreAccum.entries()) {
-            const batch = batchMap.get(bId);
-            if (!batch || batch.status === 'cancelled') continue;
-            const nextRem = roundStockQty(
-              Math.min(batch.initialBaseQty, Math.max(0, batch.remainingBaseQty) + addQty)
-            );
-            tx.update(shopDoc(uid, 'inventoryBatches', bId), {
-              remainingBaseQty: nextRem,
-              status: nextRem > 0 ? 'active' : 'exhausted',
-              updatedAt: serverTimestamp(),
-            });
+          // Restore saleable inventory batches (or create new active restock batch if original batch missing/cancelled)
+          for (const rest of batchRestorations) {
+            const batch = batchMap.get(rest.batchId);
+            if (!batch || batch.status === 'cancelled') {
+              const newBatchRef = doc(shopCol(uid, 'inventoryBatches'));
+              tx.set(newBatchRef, {
+                ownerUid: uid,
+                productId: rest.productId,
+                productName: rest.productName,
+                purchaseId: liveSale.id,
+                purchaseNumber: clip(`RET-${liveSale.saleNumber}`, 40),
+                purchaseDate: input.returnDate,
+                supplierId: '',
+                supplierName: '',
+                initialBaseQty: rest.baseQty,
+                remainingBaseQty: rest.baseQty,
+                unitCostInBase: rest.unitCostInBase,
+                expiryDate: '',
+                status: 'active',
+                createdAt: serverTimestamp(),
+                updatedAt: serverTimestamp(),
+              });
+            } else {
+              const nextRem = roundStockQty(
+                Math.min(batch.initialBaseQty, Math.max(0, batch.remainingBaseQty) + rest.baseQty)
+              );
+              tx.update(shopDoc(uid, 'inventoryBatches', rest.batchId), {
+                remainingBaseQty: nextRem,
+                status: nextRem > 0 ? 'active' : 'exhausted',
+                updatedAt: serverTimestamp(),
+              });
+            }
           }
 
           // Update returned counters on saleItems

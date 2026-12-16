@@ -1,9 +1,7 @@
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import type { ReactNode } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { clearExpenseCategoryBreakdownCache } from '../services/ledgerQueryService';
 import type { Expense, ExpenseCategory } from '../types/shop';
-import { ExpensesPage } from './ExpensesPage';
 
 const mockState = vi.hoisted(() => ({
   expenses: [] as Expense[],
@@ -29,6 +27,29 @@ const mockState = vi.hoisted(() => ({
     countMatched: true,
   })),
   updateExpense: vi.fn(async () => undefined),
+  createExpense: vi.fn(async () => 'exp_new_123'),
+  syncHistoricalExpenseRecord: vi.fn(async (_id?: string, _isDeleted?: boolean) => undefined),
+}));
+
+vi.mock('../lib/firebase', () => ({
+  auth: { currentUser: { uid: 'shop_exp_1', email: 'owner@caremart.pk' } },
+  db: {},
+  OperationType: {
+    CREATE: 'create',
+    UPDATE: 'update',
+    DELETE: 'delete',
+    LIST: 'list',
+    GET: 'get',
+    WRITE: 'write',
+  },
+  handleFirestoreError: (err: unknown) => {
+    throw err instanceof Error ? err : new Error(String(err));
+  },
+  isNetworkOrOfflineError: () => false,
+}));
+
+vi.mock('firebase/auth', () => ({
+  getAuth: () => ({ currentUser: { uid: 'shop_exp_1' } }),
 }));
 
 vi.mock('recharts', () => ({
@@ -59,12 +80,13 @@ vi.mock('../contexts/ShopDataContext', () => ({
     loadOlderExpenses: vi.fn(async () => undefined),
     hasOlderExpenses: false,
     loadingOlderExpenses: false,
-    syncHistoricalExpenseRecord: vi.fn(async () => undefined),
+    syncHistoricalExpenseRecord: (...args: unknown[]) =>
+      mockState.syncHistoricalExpenseRecord(...(args as [string, boolean])),
   }),
 }));
 
 vi.mock('../services/expensesService', () => ({
-  createExpense: vi.fn(async () => 'exp_new'),
+  createExpense: (...args: unknown[]) => mockState.createExpense(...(args as [])),
   createExpenseCategory: vi.fn(async () => 'cat_new'),
   deleteExpense: vi.fn(async () => undefined),
   updateExpense: (...args: unknown[]) => mockState.updateExpense(...(args as [])),
@@ -81,6 +103,9 @@ vi.mock('../services/ledgerQueryService', async () => {
     fetchAllDocsPaginated: () => mockState.fetchAllDocsPaginated(),
   };
 });
+
+import { clearExpenseCategoryBreakdownCache } from '../services/ledgerQueryService';
+import { ExpensesPage } from './ExpensesPage';
 
 describe('ExpensesPage category breakdown fallback caching', () => {
   beforeEach(() => {
@@ -139,6 +164,8 @@ describe('ExpensesPage category breakdown fallback caching', () => {
     mockState.fetchExpenseCategoryTotals.mockClear();
     mockState.fetchAllDocsPaginated.mockClear();
     mockState.updateExpense.mockClear();
+    mockState.createExpense.mockClear();
+    mockState.syncHistoricalExpenseRecord.mockClear();
   });
 
   afterEach(() => {
@@ -195,6 +222,71 @@ describe('ExpensesPage category breakdown fallback caching', () => {
 
     await waitFor(() => {
       expect(mockState.updateExpense).toHaveBeenCalledTimes(1);
+      expect(mockState.fetchExpenseCategoryTotals).toHaveBeenCalledTimes(2);
+      expect(mockState.fetchAllDocsPaginated).toHaveBeenCalledTimes(2);
+    });
+  });
+
+  it('does not trigger full fallback scan when expenses change locally before lifetimeKPIs.totalExpenses updates', async () => {
+    const view = render(<ExpensesPage />);
+
+    await waitFor(() => {
+      expect(mockState.fetchExpenseCategoryTotals).toHaveBeenCalledTimes(1);
+      expect(mockState.fetchAllDocsPaginated).toHaveBeenCalledTimes(1);
+    });
+
+    // Simulate local expense addition before lifetimeKPIs.totalExpenses refreshes (the 800ms window)
+    mockState.expenses = [
+      ...mockState.expenses,
+      {
+        id: 'exp_temp_2',
+        ownerUid: 'shop_exp_1',
+        title: 'Snacks',
+        categoryId: 'cat_util',
+        categoryName: 'Utilities',
+        amount: 100,
+        expenseDate: '2026-12-11',
+        paymentMethod: 'Cash',
+        notes: '',
+      },
+    ];
+    view.rerender(<ExpensesPage />);
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    // Must NOT fire fetchAllDocsPaginated during pre-KPI-refresh window
+    expect(mockState.fetchExpenseCategoryTotals).toHaveBeenCalledTimes(1);
+    expect(mockState.fetchAllDocsPaginated).toHaveBeenCalledTimes(1);
+  });
+
+  it('syncs historical record and refreshes category breakdown when creating backdated expense', async () => {
+    const { container } = render(<ExpensesPage />);
+
+    await waitFor(() => {
+      expect(mockState.fetchExpenseCategoryTotals).toHaveBeenCalledTimes(1);
+      expect(mockState.fetchAllDocsPaginated).toHaveBeenCalledTimes(1);
+    });
+
+    const titleInput = screen.getByPlaceholderText(/November Shop Rent/i);
+    const amountInput = container.querySelector('form input[type="number"]') as HTMLInputElement;
+    const dateInput = container.querySelector('form input[type="date"]') as HTMLInputElement;
+
+    fireEvent.change(titleInput, {
+      target: { value: 'Historical Generator Repair' },
+    });
+    fireEvent.change(amountInput, {
+      target: { value: '450' },
+    });
+    fireEvent.change(dateInput, {
+      target: { value: '2025-05-10' }, // Before hotWindowCutoffIso (2026-09-01)
+    });
+
+    fireEvent.click(screen.getByRole('button', { name: /Save Expense/i }));
+
+    await waitFor(() => {
+      expect(mockState.createExpense).toHaveBeenCalledTimes(1);
+      expect(mockState.syncHistoricalExpenseRecord).toHaveBeenCalledWith('exp_new_123', false);
       expect(mockState.fetchExpenseCategoryTotals).toHaveBeenCalledTimes(2);
       expect(mockState.fetchAllDocsPaginated).toHaveBeenCalledTimes(2);
     });

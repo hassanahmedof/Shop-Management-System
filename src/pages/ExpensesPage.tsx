@@ -168,10 +168,6 @@ export function ExpensesPage() {
     () => expenseCategories.map((c) => `${c.id}:${c.name}`).join('|'),
     [expenseCategories]
   );
-  const expenseCategorySignature = useMemo(
-    () => expenses.map((e) => `${e.id}:${e.categoryId}:${e.categoryName}:${e.amount}`).join('|'),
-    [expenses]
-  );
 
   useEffect(() => {
     setServerCategoryBreakdown(null);
@@ -179,7 +175,7 @@ export function ExpensesPage() {
 
   useEffect(() => {
     if (!activeShopId || expenseCategories.length === 0 || totalExpenses === undefined) return;
-    const cacheKey = `${activeShopId}::${totalExpenses}::${expenseCategoriesSignature}::${expenseCategorySignature}`;
+    const cacheKey = `${activeShopId}::${totalExpenses}::${expenseCategoriesSignature}::${categoryBreakdownRefreshSeq}`;
     const forceSeqRefresh = categoryBreakdownRefreshSeq !== lastHandledRefreshSeqRef.current;
     if (forceSeqRefresh) {
       lastHandledRefreshSeqRef.current = categoryBreakdownRefreshSeq;
@@ -247,9 +243,9 @@ export function ExpensesPage() {
     return () => {
       cancelled = true;
     };
-    // Signatures capture category/expense field values without re-running on unrelated lifetimeKPIs updates
+    // Signatures and refresh seq capture category/refresh triggers without re-running on local expense changes during 800ms KPI debouncing
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [activeShopId, totalExpenses, expenseCategoriesSignature, expenseCategorySignature, categoryBreakdownRefreshSeq]);
+  }, [activeShopId, totalExpenses, expenseCategoriesSignature, categoryBreakdownRefreshSeq]);
 
   const localCategoryBreakdown = useMemo(() => {
     const map = new Map<string, number>();
@@ -301,7 +297,7 @@ export function ExpensesPage() {
     submitLockRef.current = true;
     setSubmitting(true);
     try {
-      await createExpense(activeShopId, {
+      const newExpenseId = await createExpense(activeShopId, {
         title: trimmedTitle,
         categoryId: cat.id,
         categoryName: cat.name,
@@ -311,6 +307,10 @@ export function ExpensesPage() {
         notes,
       });
       clearExpenseCategoryBreakdownCache(activeShopId);
+      if (expenseDate < hotWindowCutoffIso) {
+        await syncHistoricalExpenseRecord(newExpenseId, false);
+        setCategoryBreakdownRefreshSeq((seq) => seq + 1);
+      }
       showToast({
         title: 'Expense saved',
         message: `${trimmedTitle} (${formatPKR(amt)})`,

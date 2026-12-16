@@ -1096,6 +1096,18 @@ interface CachedRangeSlice<T extends { id: string }> {
 }
 
 const shopRangeCache = new Map<string, Map<string, CachedRangeSlice<{ id: string }>>>();
+let globalRangeEpoch = 0;
+const shopRangeEpoch = new Map<string, number>();
+
+export function getShopRangeEpoch(
+  shopId: string,
+  colName: DateRangeQueryableCollection
+): number {
+  const global = globalRangeEpoch;
+  const shop = shopRangeEpoch.get(shopId) || 0;
+  const col = shopRangeEpoch.get(`${shopId}:${colName}`) || 0;
+  return global * 100000000 + shop * 10000 + col;
+}
 
 function getShopSliceMap(shopId: string): Map<string, CachedRangeSlice<{ id: string }>> {
   let map = shopRangeCache.get(shopId);
@@ -1139,15 +1151,28 @@ export function invalidateRangeCache(
   options?: { fromDate?: string; toDate?: string }
 ): void {
   if (!shopId) {
+    globalRangeEpoch++;
     shopRangeCache.clear();
     return;
   }
   const map = shopRangeCache.get(shopId);
-  if (!map) return;
+  if (!map) {
+    if (!colName) {
+      shopRangeEpoch.set(shopId, (shopRangeEpoch.get(shopId) || 0) + 1);
+    } else {
+      const colKey = `${shopId}:${colName}`;
+      shopRangeEpoch.set(colKey, (shopRangeEpoch.get(colKey) || 0) + 1);
+    }
+    return;
+  }
   if (!colName) {
+    shopRangeEpoch.set(shopId, (shopRangeEpoch.get(shopId) || 0) + 1);
     shopRangeCache.delete(shopId);
     return;
   }
+  const colKey = `${shopId}:${colName}`;
+  shopRangeEpoch.set(colKey, (shopRangeEpoch.get(colKey) || 0) + 1);
+
   const filterStart = options?.fromDate;
   const filterEnd = options?.toDate;
   for (const [key, slice] of map.entries()) {
@@ -1169,6 +1194,8 @@ export async function fetchDateRangeCollection<T extends { id: string }>(
   if (!shopId || !fromDate || !toDate) return [];
   const start = fromDate <= toDate ? fromDate : toDate;
   const end = fromDate <= toDate ? toDate : fromDate;
+
+  const startEpoch = getShopRangeEpoch(shopId, colName);
 
   const sliceMap = getShopSliceMap(shopId);
   if (!options?.bypassCache) {
@@ -1218,7 +1245,11 @@ export async function fetchDateRangeCollection<T extends { id: string }>(
       cursor = snap.docs[snap.docs.length - 1];
     }
 
-    if (!options?.bypassCache && items.length <= RANGE_CACHE_MAX_DOCS) {
+    if (
+      !options?.bypassCache &&
+      items.length <= RANGE_CACHE_MAX_DOCS &&
+      getShopRangeEpoch(shopId, colName) === startEpoch
+    ) {
       const cacheKey = `${colName}:${start}:${end}`;
       sliceMap.set(cacheKey, {
         colName,

@@ -377,7 +377,13 @@ export async function createSalesReturn(
           }
 
           const batchMap = new Map<string, InventoryBatch>();
-          const batchRestoreAccum = new Map<string, number>();
+          const batchRestoreAccum = new Map<string, {
+            batchId: string;
+            productId: string;
+            productName: string;
+            totalBaseQty: number;
+            unitCostInBase: number;
+          }>();
           for (const snap of batchSnaps) {
             if (snap.exists()) {
               const b = { id: snap.id, ...(snap.data() as Omit<InventoryBatch, 'id'>) };
@@ -478,13 +484,6 @@ export async function createSalesReturn(
           let damagedBaseQuantity = 0;
           let totalCostRestored = 0;
           let totalDamagedCost = 0;
-          const batchRestorations: Array<{
-            batchId: string;
-            productId: string;
-            productName: string;
-            baseQty: number;
-            unitCostInBase: number;
-          }> = [];
 
           for (const entry of lineResolvedMeta) {
             const { line, sItem, product, unitQty, conv, baseQty, unitLabel } = entry;
@@ -536,17 +535,18 @@ export async function createSalesReturn(
               totalCostRestored = roundMoney(totalCostRestored + sliced.totalCost);
 
               for (const slice of sliced.restoredAllocations) {
-                batchRestoreAccum.set(
-                  slice.batchId,
-                  roundStockQty((batchRestoreAccum.get(slice.batchId) || 0) + slice.consumedBaseQty)
-                );
-                batchRestorations.push({
-                  batchId: slice.batchId,
-                  productId: product.id,
-                  productName: clip(product.name, 180),
-                  baseQty: slice.consumedBaseQty,
-                  unitCostInBase: slice.unitCostInBase,
-                });
+                const existing = batchRestoreAccum.get(slice.batchId);
+                if (existing) {
+                  existing.totalBaseQty = roundStockQty(existing.totalBaseQty + slice.consumedBaseQty);
+                } else {
+                  batchRestoreAccum.set(slice.batchId, {
+                    batchId: slice.batchId,
+                    productId: product.id,
+                    productName: clip(product.name, 180),
+                    totalBaseQty: slice.consumedBaseQty,
+                    unitCostInBase: slice.unitCostInBase,
+                  });
+                }
               }
 
               const prevStock = runningSaleableStock.get(product.id) || 0;
@@ -666,7 +666,13 @@ export async function createSalesReturn(
 
           const prevCashRefunded = roundMoneyUp(Math.max(0, liveSale.cashRefunded || 0));
           const prevCreditIssued = roundMoneyUp(Math.max(0, liveSale.creditIssued || 0));
-          const maxCashRefundable = Math.max(0, livePaid - prevCashRefunded - prevCreditIssued);
+          const maxCashRefundable = Math.max(
+            0,
+            Math.min(
+              livePaid - prevCashRefunded,
+              livePaid + liveCreditApplied - prevCashRefunded - prevCreditIssued
+            )
+          );
           const maxTotalRefundable = Math.max(0, livePaid + liveCreditApplied - prevCashRefunded - prevCreditIssued);
 
           const requiredDueReductionFirst = Math.min(totalReturnAmount, liveDue);
@@ -704,7 +710,7 @@ export async function createSalesReturn(
           }
 
           const plannedWrites =
-            batchRestorations.length +
+            batchRestoreAccum.size +
             itemProcessedBase.size +
             new Set([...saleableProductAdded.keys(), ...damagedProductAdded.keys()]).size +
             pendingMovements.length +
@@ -749,7 +755,7 @@ export async function createSalesReturn(
           }
 
           // Restore saleable inventory batches (or create new active restock batch if original batch missing/cancelled)
-          for (const rest of batchRestorations) {
+          for (const rest of batchRestoreAccum.values()) {
             const batch = batchMap.get(rest.batchId);
             if (!batch || batch.status === 'cancelled') {
               const newBatchRef = doc(shopCol(uid, 'inventoryBatches'));
@@ -762,8 +768,8 @@ export async function createSalesReturn(
                 purchaseDate: input.returnDate,
                 supplierId: '',
                 supplierName: '',
-                initialBaseQty: rest.baseQty,
-                remainingBaseQty: rest.baseQty,
+                initialBaseQty: rest.totalBaseQty,
+                remainingBaseQty: rest.totalBaseQty,
                 unitCostInBase: rest.unitCostInBase,
                 expiryDate: '',
                 status: 'active',
@@ -772,7 +778,7 @@ export async function createSalesReturn(
               });
             } else {
               const nextRem = roundStockQty(
-                Math.min(batch.initialBaseQty, Math.max(0, batch.remainingBaseQty) + rest.baseQty)
+                Math.min(batch.initialBaseQty, Math.max(0, batch.remainingBaseQty) + rest.totalBaseQty)
               );
               tx.update(shopDoc(uid, 'inventoryBatches', rest.batchId), {
                 remainingBaseQty: nextRem,

@@ -315,14 +315,21 @@ async function verifyFirebaseIdToken(idToken: string): Promise<VerifiedFirebaseU
 }
 
 function parseCookies(cookieHeader: string | undefined): Record<string, string> {
-  const out: Record<string, string> = {};
+  const out: Record<string, string> = Object.create(null);
   if (!cookieHeader) return out;
   for (const part of cookieHeader.split(';')) {
     const idx = part.indexOf('=');
     if (idx <= 0) continue;
     const key = part.slice(0, idx).trim();
+    if (key === '__proto__' || key === 'constructor' || key === 'prototype') continue;
     const val = part.slice(idx + 1).trim();
-    out[key] = decodeURIComponent(val);
+    let decoded = val;
+    try {
+      decoded = decodeURIComponent(val);
+    } catch {
+      decoded = val;
+    }
+    out[key] = decoded;
   }
   return out;
 }
@@ -593,6 +600,17 @@ class SlidingWindowRateLimiter {
           this.buckets.delete(k);
         }
         if (this.buckets.size <= this.maxKeys) break;
+      }
+      if (this.buckets.size > this.maxKeys) {
+        const iterator = this.buckets.keys();
+        while (this.buckets.size > this.maxKeys) {
+          const oldestKey = iterator.next().value;
+          if (oldestKey !== undefined) {
+            this.buckets.delete(oldestKey);
+          } else {
+            break;
+          }
+        }
       }
     }
 
@@ -916,6 +934,7 @@ export function createCaremartApp(overrides: Partial<ServerDependencies> = {}) {
 
   const app = express();
   app.disable('x-powered-by');
+  app.set('trust proxy', 1);
 
   const lookupIpLimiter = new SlidingWindowRateLimiter(20, 60_000);
   const lookupTargetLimiter = new SlidingWindowRateLimiter(8, 60_000);
@@ -925,10 +944,6 @@ export function createCaremartApp(overrides: Partial<ServerDependencies> = {}) {
   const geminiShopLimiter = new SlidingWindowRateLimiter(45, 60_000);
 
   function getClientIp(req: Request): string {
-    const fwd = req.headers['x-forwarded-for'];
-    if (typeof fwd === 'string' && fwd.trim()) {
-      return fwd.split(',')[0].trim().slice(0, 64);
-    }
     return (req.ip || req.socket?.remoteAddress || 'unknown').slice(0, 64);
   }
 

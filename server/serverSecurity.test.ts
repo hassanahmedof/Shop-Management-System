@@ -696,4 +696,16 @@ describe('server HTTP security & verification gates', () => {
       revision: 3,
     });
   });
+
+  it('safely handles malformed cookie encoding and prototype-pollution property keys', async () => {
+    activeServer = await startTestServer(makeDeps());
+    const res = await fetch(`${activeServer.baseUrl}/api/auth/session`, {
+      headers: {
+        Cookie: '__proto__=polluted; constructor=bad; prototype=evil; malformed=%E0%A4%A; valid=test',
+      },
+    });
+    expect(res.status).toBe(401);
+    expect(({} as Record<string, unknown>).polluted).toBeUndefined();
+    expect(({} as Record<string, unknown>).constructor).toBe(Object);
+  });
 });

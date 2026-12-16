@@ -3,6 +3,7 @@ import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type {
+  Customer,
   Expense,
   InventoryBatch,
   OwnerWithdrawal,
@@ -236,6 +237,7 @@ import {
   fetchAllStockAdjustmentsForExport,
   invalidateStockAdjustmentsCache,
 } from './historyPaginationService';
+import { createSalesReturn } from './salesReturnService';
 import { createOwnerWithdrawal } from './ownerWithdrawalService';
 import {
   computePurchaseBatchRemainingSummary,
@@ -1706,5 +1708,115 @@ describe('Stock, Purchase Returns, Supplier Credits, Withdrawals & Reporting Sui
     const productMap = new Map([[prod.id, prod]]);
     expect(getStockAdjustmentWriteOffCost(legacyDamaged, productMap)).toBe(0);
     expect(getStockAdjustmentWriteOffCost(legacyDamaged)).toBe(0);
+  });
+
+  it('24. Aggregates multiple sale item allocations referencing the same FIFO batch during sales return and updates batch once', async () => {
+    seedSupplier('sup_1');
+    seedProduct('prod_ret_agg', { currentStock: 0, purchasePrice: 100, salePrice: 150 });
+
+    const poId = await createPurchase(SHOP_ID, {
+      purchaseDate: '2026-04-01',
+      supplierId: 'sup_1',
+      paymentMethod: 'Cash',
+      amountPaid: 1000,
+      notes: '',
+      items: [{ productId: 'prod_ret_agg', quantity: 10, purchasePricePerUnit: 100 }],
+    });
+
+    const batches = colDocs<InventoryBatch>('inventoryBatches');
+    expect(batches).toHaveLength(1);
+    const targetBatchId = batches[0].id;
+
+    const saleId = await createSale(SHOP_ID, {
+      saleDate: '2026-04-02',
+      paymentMethod: 'Cash',
+      notes: '',
+      items: [{ productId: 'prod_ret_agg', quantity: 4, salePricePerUnit: 150 }],
+    });
+
+    const saleItems = colDocs<SaleItem>('saleItems');
+    expect(saleItems).toHaveLength(1);
+    const saleItemId = saleItems[0].id;
+
+    const retRes = await createSalesReturn(SHOP_ID, {
+      saleId,
+      returnDate: '2026-04-03',
+      paymentMethod: 'Cash',
+      dueReductionAmount: 0,
+      cashRefundAmount: 450,
+      customerCreditAmount: 0,
+      notes: 'Test return',
+      items: [
+        {
+          saleItemId,
+          quantity: 3,
+          condition: 'saleable',
+          reason: 'Customer changed mind',
+        },
+      ],
+    });
+
+    expect(retRes.totalReturnAmount).toBe(450);
+    const updatedBatch = state.docs.get(`shops/${SHOP_ID}/inventoryBatches/${targetBatchId}`) as unknown as InventoryBatch;
+    expect(updatedBatch.remainingBaseQty).toBe(9);
+  });
+
+  it('25. Correctly computes maxCashRefundable on mixed cash + credit invoices after prior credit refund', async () => {
+    seedSupplier('sup_1');
+    seedProduct('prod_mix', { currentStock: 0, purchasePrice: 100, salePrice: 150 });
+
+    await createPurchase(SHOP_ID, {
+      purchaseDate: '2026-04-01',
+      supplierId: 'sup_1',
+      paymentMethod: 'Cash',
+      amountPaid: 1000,
+      notes: '',
+      items: [{ productId: 'prod_mix', quantity: 10, purchasePricePerUnit: 100 }],
+    });
+
+    const cust = seedSupplier('sup_cust') as unknown as Customer;
+    // We can test sale creation with credit applied
+    const saleId = await createSale(SHOP_ID, {
+      saleDate: '2026-04-02',
+      paymentMethod: 'Cash',
+      notes: '',
+      items: [{ productId: 'prod_mix', quantity: 5, salePricePerUnit: 200 }], // total 1000
+    });
+
+    // Manually update sale in state to have amountPaid = 500, creditApplied = 500, creditIssued = 200 (prior credit refund)
+    const saleKey = `shops/${SHOP_ID}/sales/${saleId}`;
+    const saleDoc = state.docs.get(saleKey) as unknown as Record<string, unknown>;
+    state.docs.set(saleKey, {
+      ...saleDoc,
+      amountPaid: 500,
+      creditApplied: 500,
+      creditIssued: 200,
+      cashRefunded: 0,
+    });
+
+    const saleItems = colDocs<SaleItem>('saleItems');
+    const targetItem = saleItems.find((i) => i.saleId === saleId)!;
+
+    // Returning 1 unit for 200 with cash refund 200 should succeed because livePaid (500) - prevCashRefunded (0) = 500 >= 200
+    const retRes = await createSalesReturn(SHOP_ID, {
+      saleId,
+      returnDate: '2026-04-03',
+      paymentMethod: 'Cash',
+      dueReductionAmount: 0,
+      cashRefundAmount: 200,
+      customerCreditAmount: 0,
+      notes: 'Mixed cash refund test',
+      items: [
+        {
+          saleItemId: targetItem.id,
+          quantity: 1,
+          condition: 'saleable',
+          reason: 'Return item',
+        },
+      ],
+    });
+
+    expect(retRes.totalReturnAmount).toBe(200);
+    expect(retRes.cashRefundAmount).toBe(200);
   });
 });

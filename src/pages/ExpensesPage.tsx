@@ -22,8 +22,13 @@ import {
   updateExpense,
 } from '../services/expensesService';
 import {
+  clearExpenseCategoryBreakdownCache,
+  type ExpenseCategoryBreakdownRow,
   fetchAllDocsPaginated,
   fetchExpenseCategoryTotals,
+  getCachedExpenseCategoryBreakdown,
+  getExpenseCategoryBreakdownCacheEpoch,
+  setCachedExpenseCategoryBreakdown,
 } from '../services/ledgerQueryService';
 import type { Expense, PaymentMethod } from '../types/shop';
 import {
@@ -37,6 +42,8 @@ import {
   roundMoney,
   roundMoneyUp,
 } from '../utils/formatters';
+
+const expenseBreakdownInFlight = new Map<string, Promise<ExpenseCategoryBreakdownRow[]>>();
 
 export function ExpensesPage() {
   const { user, shopId } = useAuth();
@@ -55,9 +62,10 @@ export function ExpensesPage() {
   const { showToast } = useToast();
   const todayIso = getKarachiDateIso();
   const [serverCategoryBreakdown, setServerCategoryBreakdown] = useState<
-    Array<{ name: string; total: number }> | null
+    ExpenseCategoryBreakdownRow[] | null
   >(null);
   const [categoryBreakdownRefreshSeq, setCategoryBreakdownRefreshSeq] = useState(0);
+  const lastHandledRefreshSeqRef = useRef(0);
 
   const [title, setTitle] = useState('');
   const [categoryId, setCategoryId] = useState('');
@@ -155,20 +163,44 @@ export function ExpensesPage() {
     }
   }, [todayIso, hotWindowCutoffIso, ensureDateRangeLoaded]);
 
+  const totalExpenses = lifetimeKPIs?.totalExpenses;
+  const expenseCategoriesSignature = useMemo(
+    () => expenseCategories.map((c) => `${c.id}:${c.name}`).join('|'),
+    [expenseCategories]
+  );
   const expenseCategorySignature = useMemo(
-    () => expenses.map((e) => `${e.id}:${e.categoryId}:${e.amount}`).join('|'),
+    () => expenses.map((e) => `${e.id}:${e.categoryId}:${e.categoryName}:${e.amount}`).join('|'),
     [expenses]
   );
 
   useEffect(() => {
-    if (!activeShopId || expenseCategories.length === 0 || !lifetimeKPIs) return;
+    setServerCategoryBreakdown(null);
+  }, [activeShopId]);
+
+  useEffect(() => {
+    if (!activeShopId || expenseCategories.length === 0 || totalExpenses === undefined) return;
+    const cacheKey = `${activeShopId}::${totalExpenses}::${expenseCategoriesSignature}::${expenseCategorySignature}`;
+    const forceSeqRefresh = categoryBreakdownRefreshSeq !== lastHandledRefreshSeqRef.current;
+    if (forceSeqRefresh) {
+      lastHandledRefreshSeqRef.current = categoryBreakdownRefreshSeq;
+      clearExpenseCategoryBreakdownCache(activeShopId);
+    } else {
+      const cached = getCachedExpenseCategoryBreakdown(activeShopId, cacheKey);
+      if (cached) {
+        setServerCategoryBreakdown(cached);
+        return;
+      }
+    }
+
     let cancelled = false;
     const catIds = expenseCategories.map((c) => c.id);
     const nameById = new Map(expenseCategories.map((c) => [c.id, c.name]));
+    const requestEpoch = getExpenseCategoryBreakdownCacheEpoch(activeShopId);
 
-    void fetchExpenseCategoryTotals(activeShopId, catIds, lifetimeKPIs.totalExpenses)
-      .then(async (res) => {
-        if (cancelled) return;
+    let task = forceSeqRefresh ? undefined : expenseBreakdownInFlight.get(cacheKey);
+    if (!task) {
+      task = (async (): Promise<ExpenseCategoryBreakdownRow[]> => {
+        const res = await fetchExpenseCategoryTotals(activeShopId, catIds, totalExpenses);
         if (res.matched) {
           const rows = Object.entries(res.byCategoryId)
             .filter(([, entry]) => entry.amount > 0)
@@ -177,8 +209,8 @@ export function ExpensesPage() {
               total: entry.amount,
             }))
             .sort((a, b) => b.total - a.total);
-          setServerCategoryBreakdown(rows);
-          return;
+          setCachedExpenseCategoryBreakdown(activeShopId, cacheKey, rows, requestEpoch);
+          return rows;
         }
         // Fallback when orphan/deleted category expenses exist so totals remain exact
         const { items: allExpenses } = await fetchAllDocsPaginated<Expense>(
@@ -186,16 +218,27 @@ export function ExpensesPage() {
           'expenses',
           'expenseDate'
         );
-        if (cancelled) return;
         const map = new Map<string, number>();
         for (const exp of allExpenses) {
           map.set(exp.categoryName, roundMoney((map.get(exp.categoryName) || 0) + exp.amount));
         }
-        setServerCategoryBreakdown(
-          Array.from(map.entries())
-            .map(([name, total]) => ({ name, total }))
-            .sort((a, b) => b.total - a.total)
-        );
+        const rows = Array.from(map.entries())
+          .map(([name, total]) => ({ name, total }))
+          .sort((a, b) => b.total - a.total);
+        setCachedExpenseCategoryBreakdown(activeShopId, cacheKey, rows, requestEpoch);
+        return rows;
+      })().finally(() => {
+        if (expenseBreakdownInFlight.get(cacheKey) === task) {
+          expenseBreakdownInFlight.delete(cacheKey);
+        }
+      });
+      expenseBreakdownInFlight.set(cacheKey, task);
+    }
+
+    void task
+      .then((rows) => {
+        if (cancelled) return;
+        setServerCategoryBreakdown(rows);
       })
       .catch((err) => {
         console.warn('Expense category breakdown fetch skipped:', err);
@@ -204,7 +247,9 @@ export function ExpensesPage() {
     return () => {
       cancelled = true;
     };
-  }, [activeShopId, expenseCategories, lifetimeKPIs, expenseCategorySignature, categoryBreakdownRefreshSeq]);
+    // Signatures capture category/expense field values without re-running on unrelated lifetimeKPIs updates
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [activeShopId, totalExpenses, expenseCategoriesSignature, expenseCategorySignature, categoryBreakdownRefreshSeq]);
 
   const localCategoryBreakdown = useMemo(() => {
     const map = new Map<string, number>();
@@ -265,6 +310,7 @@ export function ExpensesPage() {
         paymentMethod,
         notes,
       });
+      clearExpenseCategoryBreakdownCache(activeShopId);
       showToast({
         title: 'Expense saved',
         message: `${trimmedTitle} (${formatPKR(amt)})`,
@@ -355,7 +401,8 @@ export function ExpensesPage() {
       if (editing.expenseDate < hotWindowCutoffIso || editDate < hotWindowCutoffIso) {
         await syncHistoricalExpenseRecord(editing.id, false);
       }
-      if (editing.categoryId !== cat.id || editing.amount !== roundedEditAmt) {
+      if (editing.categoryId !== cat.id || editing.amount !== roundedEditAmt || editing.categoryName !== cat.name) {
+        clearExpenseCategoryBreakdownCache(activeShopId);
         setCategoryBreakdownRefreshSeq((seq) => seq + 1);
       }
       showToast({ title: 'Expense updated', message: trimmedEditTitle, tone: 'success' });
@@ -378,6 +425,7 @@ export function ExpensesPage() {
     setDeletingExpenseId(exp.id);
     try {
       await deleteExpense(activeShopId, exp);
+      clearExpenseCategoryBreakdownCache(activeShopId);
       if (exp.expenseDate < hotWindowCutoffIso) {
         await syncHistoricalExpenseRecord(exp.id, true);
       }
@@ -767,6 +815,8 @@ export function ExpensesPage() {
                           <button
                             type="button"
                             onClick={() => openEdit(exp)}
+                            aria-label={`Edit ${exp.title}`}
+                            title="Edit expense"
                             className="p-1.5 text-[var(--cm-text-muted)] hover:text-[var(--cm-accent-text)] rounded cursor-pointer"
                           >
                             <Edit3 className="w-4 h-4" />

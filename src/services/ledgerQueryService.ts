@@ -275,72 +275,153 @@ export async function fetchSingleAggregate<T extends Record<string, AggregateFie
 }
 
 const completenessSessionCache = new Map<string, ShopCompletenessStatus>();
+const completenessInFlight = new Map<string, Promise<ShopCompletenessStatus>>();
+const undatedDocsSessionCache = new Map<string, unknown[]>();
+const undatedDocsInFlight = new Map<string, Promise<unknown[]>>();
+const completenessCacheEpoch = new Map<string, number>();
+
+function bumpCompletenessEpoch(shopId: string): void {
+  completenessCacheEpoch.set(shopId, (completenessCacheEpoch.get(shopId) || 0) + 1);
+}
 
 export function clearCompletenessCache(shopId?: string): void {
-  if (shopId) completenessSessionCache.delete(shopId);
-  else completenessSessionCache.clear();
+  if (shopId) {
+    bumpCompletenessEpoch(shopId);
+    completenessSessionCache.delete(shopId);
+    completenessInFlight.delete(shopId);
+    const prefix = `${shopId}:`;
+    for (const k of undatedDocsSessionCache.keys()) {
+      if (k.startsWith(prefix)) undatedDocsSessionCache.delete(k);
+    }
+    for (const k of undatedDocsInFlight.keys()) {
+      if (k.startsWith(prefix)) undatedDocsInFlight.delete(k);
+    }
+    return;
+  }
+  for (const k of completenessCacheEpoch.keys()) bumpCompletenessEpoch(k);
+  for (const k of completenessSessionCache.keys()) bumpCompletenessEpoch(k);
+  for (const k of completenessInFlight.keys()) bumpCompletenessEpoch(k);
+  for (const k of undatedDocsSessionCache.keys()) {
+    const sid = k.split(':')[0];
+    if (sid) bumpCompletenessEpoch(sid);
+  }
+  for (const k of undatedDocsInFlight.keys()) {
+    const sid = k.split(':')[0];
+    if (sid) bumpCompletenessEpoch(sid);
+  }
+  completenessSessionCache.clear();
+  completenessInFlight.clear();
+  undatedDocsSessionCache.clear();
+  undatedDocsInFlight.clear();
 }
 
 export async function verifyCollectionDateCompleteness(
   shopId: string,
   options?: { forceRefresh?: boolean }
 ): Promise<ShopCompletenessStatus> {
-  if (!options?.forceRefresh && completenessSessionCache.has(shopId)) {
-    return completenessSessionCache.get(shopId)!;
+  if (!options?.forceRefresh) {
+    const cached = completenessSessionCache.get(shopId);
+    if (cached) return cached;
+    const existing = completenessInFlight.get(shopId);
+    if (existing) return existing;
   }
 
-  const colNames = Object.keys(HISTORICAL_LEDGER_DATE_FIELDS) as HistoricalLedgerCollection[];
-  const entries = await Promise.all(
-    colNames.map(async (colName) => {
-      const dateField = HISTORICAL_LEDGER_DATE_FIELDS[colName];
-      const colRef = collection(db, 'shops', shopId, colName);
-      const [allSnap, datedSnap] = await Promise.all([
-        getCountFromServer(query(colRef, where('ownerUid', '==', shopId))),
-        getCountFromServer(
-          query(colRef, where('ownerUid', '==', shopId), where(dateField, '>=', '0000-00-00'))
-        ),
-      ]);
-      const allCount = Number(allSnap.data().count) || 0;
-      const datedCount = Number(datedSnap.data().count) || 0;
-      const missingCount = Math.max(0, allCount - datedCount);
-      return [colName, { allCount, datedCount, missingCount }] as const;
-    })
-  );
+  const startEpoch = completenessCacheEpoch.get(shopId) || 0;
+  const flightEntry: { promise?: Promise<ShopCompletenessStatus> } = {};
+  const task = (async (): Promise<ShopCompletenessStatus> => {
+    try {
+      const colNames = Object.keys(HISTORICAL_LEDGER_DATE_FIELDS) as HistoricalLedgerCollection[];
+      const entries = await Promise.all(
+        colNames.map(async (colName) => {
+          const dateField = HISTORICAL_LEDGER_DATE_FIELDS[colName];
+          const colRef = collection(db, 'shops', shopId, colName);
+          const [allSnap, datedSnap] = await Promise.all([
+            getCountFromServer(query(colRef, where('ownerUid', '==', shopId))),
+            getCountFromServer(
+              query(colRef, where('ownerUid', '==', shopId), where(dateField, '>=', '0000-00-00'))
+            ),
+          ]);
+          const allCount = Number(allSnap.data().count) || 0;
+          const datedCount = Number(datedSnap.data().count) || 0;
+          const missingCount = Math.max(0, allCount - datedCount);
+          return [colName, { allCount, datedCount, missingCount }] as const;
+        })
+      );
 
-  const collections = Object.fromEntries(entries) as Record<
-    HistoricalLedgerCollection,
-    CollectionCompletenessItem
-  >;
-  const allComplete = Object.values(collections).every((c) => c.missingCount === 0);
-  const status: ShopCompletenessStatus = {
-    allComplete,
-    checkedAt: new Date().toISOString(),
-    collections,
-  };
-  completenessSessionCache.set(shopId, status);
-  return status;
+      const collections = Object.fromEntries(entries) as Record<
+        HistoricalLedgerCollection,
+        CollectionCompletenessItem
+      >;
+      const allComplete = Object.values(collections).every((c) => c.missingCount === 0);
+      const status: ShopCompletenessStatus = {
+        allComplete,
+        checkedAt: new Date().toISOString(),
+        collections,
+      };
+      if ((completenessCacheEpoch.get(shopId) || 0) === startEpoch) {
+        completenessSessionCache.set(shopId, status);
+      }
+      return status;
+    } finally {
+      if (completenessInFlight.get(shopId) === flightEntry.promise) {
+        completenessInFlight.delete(shopId);
+      }
+    }
+  })();
+
+  flightEntry.promise = task;
+  completenessInFlight.set(shopId, task);
+  return task;
 }
 
 export async function fetchUndatedLedgerDocs<T extends { id: string }>(
   shopId: string,
-  colName: HistoricalLedgerCollection
+  colName: HistoricalLedgerCollection,
+  options?: { forceRefresh?: boolean }
 ): Promise<T[]> {
-  const dateField = HISTORICAL_LEDGER_DATE_FIELDS[colName];
-  const allDocs = await fetchAllDocsPaginated<T & Record<string, unknown>>(
-    shopId,
-    colName,
-    undefined,
-    { pageSize: EXPORT_PAGINATION_SIZE, verifyCount: false }
-  );
-  return allDocs.items.filter((docData) => {
-    const val = docData[dateField];
-    return typeof val !== 'string' || val < '0000-00-00';
-  }) as unknown as T[];
+  const cacheKey = `${shopId}:${colName}`;
+  if (!options?.forceRefresh) {
+    const cached = undatedDocsSessionCache.get(cacheKey);
+    if (cached) return cached as T[];
+    const existing = undatedDocsInFlight.get(cacheKey);
+    if (existing) return existing as Promise<T[]>;
+  }
+
+  const startEpoch = completenessCacheEpoch.get(shopId) || 0;
+  const flightEntry: { promise?: Promise<unknown[]> } = {};
+  const task = (async (): Promise<unknown[]> => {
+    try {
+      const dateField = HISTORICAL_LEDGER_DATE_FIELDS[colName];
+      const allDocs = await fetchAllDocsPaginated<T & Record<string, unknown>>(
+        shopId,
+        colName,
+        undefined,
+        { pageSize: EXPORT_PAGINATION_SIZE, verifyCount: false }
+      );
+      const filtered = allDocs.items.filter((docData) => {
+        const val = docData[dateField];
+        return typeof val !== 'string' || val < '0000-00-00';
+      });
+      if ((completenessCacheEpoch.get(shopId) || 0) === startEpoch) {
+        undatedDocsSessionCache.set(cacheKey, filtered);
+      }
+      return filtered;
+    } finally {
+      if (undatedDocsInFlight.get(cacheKey) === flightEntry.promise) {
+        undatedDocsInFlight.delete(cacheKey);
+      }
+    }
+  })();
+
+  flightEntry.promise = task;
+  undatedDocsInFlight.set(cacheKey, task);
+  return task as Promise<T[]>;
 }
 
 export async function fetchShopLifetimeKPIs(
   shopId: string,
-  yearStr?: string
+  yearStr?: string,
+  options?: { stockAdjustments?: StockAdjustment[] }
 ): Promise<ShopLifetimeKPIs> {
   const todayIso = getKarachiDateIso();
   const targetYear = yearStr || todayIso.slice(0, 4);
@@ -449,7 +530,9 @@ export async function fetchShopLifetimeKPIs(
         amount: { type: 'sum', field: 'amount', kind: 'money' },
       }
     ),
-    fetchAllStockAdjustmentsForExport(shopId),
+    options?.stockAdjustments
+      ? Promise.resolve(options.stockAdjustments)
+      : fetchAllStockAdjustmentsForExport(shopId),
     fetchSingleAggregate(shopId, 'purchaseReturns', [where('ownerUid', '==', shopId)], {
       totalReturnAmount: { type: 'sum', field: 'totalReturnAmount', kind: 'money' },
       cashRefundAmount: { type: 'sum', field: 'cashRefundAmount', kind: 'money' },
@@ -956,6 +1039,54 @@ export async function fetchExpenseCategoryTotals(
   };
 }
 
+export interface ExpenseCategoryBreakdownRow {
+  name: string;
+  total: number;
+}
+
+const expenseCategoryBreakdownCache = new Map<
+  string,
+  { key: string; rows: ExpenseCategoryBreakdownRow[] }
+>();
+const expenseCategoryBreakdownEpoch = new Map<string, number>();
+
+export function getExpenseCategoryBreakdownCacheEpoch(shopId: string): number {
+  return expenseCategoryBreakdownEpoch.get(shopId) || 0;
+}
+
+export function getCachedExpenseCategoryBreakdown(
+  shopId: string,
+  key: string
+): ExpenseCategoryBreakdownRow[] | null {
+  const entry = expenseCategoryBreakdownCache.get(shopId);
+  return entry && entry.key === key ? entry.rows : null;
+}
+
+export function setCachedExpenseCategoryBreakdown(
+  shopId: string,
+  key: string,
+  rows: ExpenseCategoryBreakdownRow[],
+  expectedEpoch: number
+): void {
+  if ((expenseCategoryBreakdownEpoch.get(shopId) || 0) !== expectedEpoch) return;
+  expenseCategoryBreakdownCache.set(shopId, { key, rows });
+}
+
+export function clearExpenseCategoryBreakdownCache(shopId?: string): void {
+  if (shopId) {
+    expenseCategoryBreakdownEpoch.set(shopId, (expenseCategoryBreakdownEpoch.get(shopId) || 0) + 1);
+    expenseCategoryBreakdownCache.delete(shopId);
+    return;
+  }
+  for (const k of expenseCategoryBreakdownEpoch.keys()) {
+    expenseCategoryBreakdownEpoch.set(k, (expenseCategoryBreakdownEpoch.get(k) || 0) + 1);
+  }
+  for (const k of expenseCategoryBreakdownCache.keys()) {
+    expenseCategoryBreakdownEpoch.set(k, (expenseCategoryBreakdownEpoch.get(k) || 0) + 1);
+  }
+  expenseCategoryBreakdownCache.clear();
+}
+
 interface CachedRangeSlice<T extends { id: string }> {
   colName: DateRangeQueryableCollection;
   fromDate: string;
@@ -1004,7 +1135,8 @@ function evictRangeCacheIfOversized(shopId: string): void {
 
 export function invalidateRangeCache(
   shopId?: string,
-  colName?: DateRangeQueryableCollection
+  colName?: DateRangeQueryableCollection,
+  options?: { fromDate?: string; toDate?: string }
 ): void {
   if (!shopId) {
     shopRangeCache.clear();
@@ -1016,10 +1148,13 @@ export function invalidateRangeCache(
     shopRangeCache.delete(shopId);
     return;
   }
+  const filterStart = options?.fromDate;
+  const filterEnd = options?.toDate;
   for (const [key, slice] of map.entries()) {
-    if (slice.colName === colName) {
-      map.delete(key);
-    }
+    if (slice.colName !== colName) continue;
+    if (filterStart && slice.toDate < filterStart) continue;
+    if (filterEnd && slice.fromDate > filterEnd) continue;
+    map.delete(key);
   }
 }
 

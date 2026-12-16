@@ -559,4 +559,112 @@ describe('Group 2 Phase 1 ledgerQueryService & composite indexes', () => {
     expect(rows[0]).toMatchObject({ period: '2025', writeOffs: 25, netProfit: 125 });
     expect(rows[1]).toMatchObject({ period: '2026', writeOffs: 0, netProfit: 400 });
   });
+
+  it('scopes invalidateRangeCache to overlapping dates and preserves older cached slices when hot-window invalidation runs', async () => {
+    setDoc('sales', 's_2024', { saleDate: '2024-01-15', totalAmount: 100 });
+    setDoc('sales', 's_2025', { saleDate: '2025-05-10', totalAmount: 200 });
+    setDoc('sales', 's_hot', { saleDate: '2026-12-01', totalAmount: 300 });
+
+    await fetchDateRangeCollection(SHOP_ID, 'sales', 'saleDate', '2024-01-01', '2024-01-31');
+    await fetchDateRangeCollection(SHOP_ID, 'sales', 'saleDate', '2025-05-01', '2025-05-31');
+    await fetchDateRangeCollection(SHOP_ID, 'sales', 'saleDate', '2026-10-01', '2026-12-16');
+    const readsAfterWarm = mockState.rangeQueryCount;
+
+    // Hot-window invalidation (>= 2026-09-18) must only drop 2026-10-01..2026-12-16
+    invalidateRangeCache(SHOP_ID, 'sales', { fromDate: '2026-09-18' });
+
+    const cached2024 = await fetchDateRangeCollection(
+      SHOP_ID,
+      'sales',
+      'saleDate',
+      '2024-01-01',
+      '2024-01-31'
+    );
+    const cached2025 = await fetchDateRangeCollection(
+      SHOP_ID,
+      'sales',
+      'saleDate',
+      '2025-05-01',
+      '2025-05-31'
+    );
+    expect(cached2024).toHaveLength(1);
+    expect(cached2025).toHaveLength(1);
+    expect(mockState.rangeQueryCount).toBe(readsAfterWarm);
+
+    // Date-scoped invalidation on 2025-05-10 drops 2025-05-01..2025-05-31 while keeping 2024 cached
+    invalidateRangeCache(SHOP_ID, 'sales', { fromDate: '2025-05-10', toDate: '2025-05-10' });
+    await fetchDateRangeCollection(SHOP_ID, 'sales', 'saleDate', '2024-01-01', '2024-01-31');
+    expect(mockState.rangeQueryCount).toBe(readsAfterWarm);
+    await fetchDateRangeCollection(SHOP_ID, 'sales', 'saleDate', '2025-05-01', '2025-05-31');
+    expect(mockState.rangeQueryCount).toBe(readsAfterWarm + 1);
+  });
+
+  it('deduplicates and session-caches verifyCollectionDateCompleteness and fetchUndatedLedgerDocs until cleared', async () => {
+    setDoc('sales', 's_valid', { saleDate: '2026-12-01', totalAmount: 100 });
+    setDoc('sales', 's_missing', { totalAmount: 250 });
+
+    const countAgg = () => mockState.aggregateQueryPaths.length;
+    const countSalesGetDocs = () =>
+      mockState.getDocsPaths.filter((p) => p === `shops/${SHOP_ID}/sales`).length;
+
+    const [st1, st2] = await Promise.all([
+      verifyCollectionDateCompleteness(SHOP_ID),
+      verifyCollectionDateCompleteness(SHOP_ID),
+    ]);
+    expect(st1).toEqual(st2);
+    const aggsAfterFirst = countAgg();
+
+    await verifyCollectionDateCompleteness(SHOP_ID);
+    expect(countAgg()).toBe(aggsAfterFirst);
+
+    const [u1, u2] = await Promise.all([
+      fetchUndatedLedgerDocs<{ id: string }>(SHOP_ID, 'sales'),
+      fetchUndatedLedgerDocs<{ id: string }>(SHOP_ID, 'sales'),
+    ]);
+    expect(u1.map((d) => d.id)).toEqual(['s_missing']);
+    expect(u2).toEqual(u1);
+    expect(countSalesGetDocs()).toBe(1);
+
+    // Repeat call hits session cache with zero extra scans
+    const u3 = await fetchUndatedLedgerDocs<{ id: string }>(SHOP_ID, 'sales');
+    expect(u3).toEqual(u1);
+    expect(countSalesGetDocs()).toBe(1);
+
+    // Explicit clear allows fresh scan
+    clearCompletenessCache(SHOP_ID);
+    await fetchUndatedLedgerDocs<{ id: string }>(SHOP_ID, 'sales');
+    expect(countSalesGetDocs()).toBe(2);
+  });
+
+  it('skips stockAdjustments Firestore scan in fetchShopLifetimeKPIs when complete adjustments are provided', async () => {
+    setDoc('sales', 's1', { saleDate: '2026-06-10', status: 'completed', totalAmount: 500, totalCost: 300 });
+    setDoc('stockAdjustments', 'adj1', {
+      adjustmentType: 'damaged',
+      adjustmentDate: '2026-06-11',
+      quantity: 1,
+      totalCost: 40,
+      createdAt: '2026-06-11T10:00:00Z',
+    });
+
+    const kpis = await fetchShopLifetimeKPIs(SHOP_ID, '2026', {
+      stockAdjustments: [
+        {
+          id: 'adj1',
+          ownerUid: SHOP_ID,
+          productId: 'p1',
+          productName: 'Item',
+          adjustmentType: 'damaged',
+          quantity: 1,
+          previousStock: 10,
+          newStock: 9,
+          totalCost: 40,
+          adjustmentDate: '2026-06-11',
+          reason: 'Damaged',
+          notes: '',
+        },
+      ],
+    });
+    expect(kpis.totalDamagedExpiredMissingCost).toBe(40);
+    expect(mockState.getDocsPaths.filter((p) => p === `shops/${SHOP_ID}/stockAdjustments`)).toHaveLength(0);
+  });
 });

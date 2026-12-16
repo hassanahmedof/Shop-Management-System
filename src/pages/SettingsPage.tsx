@@ -62,8 +62,14 @@ import {
 import {
   fetchBackupsCount,
   fetchBackupsPage,
+  invalidateStockAdjustmentsCache,
   mergeByIdKeepingPrimary,
 } from '../services/historyPaginationService';
+import {
+  clearCompletenessCache,
+  clearExpenseCategoryBreakdownCache,
+  invalidateRangeCache,
+} from '../services/ledgerQueryService';
 import {
   createSupplier,
   deleteSupplier,
@@ -550,6 +556,13 @@ export function SettingsPage() {
         },
       });
       setRestoreExecutionResult(result);
+
+      if (result.totalWritten > 0) {
+        clearCompletenessCache(activeShopId);
+        clearExpenseCategoryBreakdownCache(activeShopId);
+        invalidateRangeCache(activeShopId);
+        invalidateStockAdjustmentsCache(activeShopId);
+      }
 
       if (result.success && result.verified) {
         showToast({

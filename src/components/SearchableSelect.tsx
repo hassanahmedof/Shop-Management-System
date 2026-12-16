@@ -245,7 +245,7 @@ export function SearchableSelect({
 
   useEffect(() => {
     if (isOpen && activeOptionRef.current) {
-      activeOptionRef.current.scrollIntoView({ block: 'nearest' });
+      activeOptionRef.current?.scrollIntoView?.({ block: 'nearest' });
     }
   }, [activeIndex, isOpen]);
 

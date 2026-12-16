@@ -640,4 +640,117 @@ describe('ShopDataContext shop-switch concurrency & supplierCredits completeness
     expect(cachedRes).toEqual(res1);
     expect(getDocsMock).toHaveBeenCalledTimes(1);
   });
+
+  it('preserves cached older historical ranges on hot-window sales, invalidates overlapping ranges on historical edits, and reuses loaded stockAdjustments in refreshLifetimeKPIs', async () => {
+    const ledgerMod = await import('../services/ledgerQueryService');
+    const kpiSpy = vi.mocked(ledgerMod.fetchShopLifetimeKPIs);
+    kpiSpy.mockClear();
+
+    render(
+      <ShopDataProvider>
+        <Harness />
+      </ShopDataProvider>
+    );
+
+    await waitFor(() => {
+      expect(state.snapshotSubs.some((s) => s.path === 'shops/shop_A/sales')).toBe(true);
+      expect(state.snapshotSubs.some((s) => s.path === 'shops/shop_A/stockAdjustments')).toBe(true);
+    });
+
+    // Settle all listeners so liveListenersSettled becomes true
+    const settleAdj = makeAdjustment('shop_A', 'adj_small_1');
+    await act(async () => {
+      for (const sub of state.snapshotSubs) {
+        if (sub.path.endsWith('/settings/general')) {
+          sub.onNext({
+            empty: false,
+            exists: () => true,
+            metadata: { fromCache: false },
+            docs: [],
+            data: () => ({ ownerUid: 'shop_A', shopName: 'CareMart' }),
+          });
+        } else if (sub.path === 'shops/shop_A/stockAdjustments') {
+          sub.onNext({
+            empty: false,
+            metadata: { fromCache: false },
+            docs: [{ id: settleAdj.id, data: () => settleAdj as unknown as Record<string, unknown> }],
+          });
+        } else {
+          sub.onNext({ empty: true, metadata: { fromCache: false }, docs: [] });
+        }
+      }
+    });
+
+    // Load two historical ranges older than hotWindowCutoffIso
+    state.fetchDateRangeImpl.mockResolvedValue([]);
+    await act(async () => {
+      await latestShopData!.ensureDateRangeLoaded('2024-01-01', '2024-01-31', ['sales']);
+      await latestShopData!.ensureDateRangeLoaded('2025-05-01', '2025-05-31', ['sales']);
+    });
+    expect(state.fetchDateRangeImpl).toHaveBeenCalledTimes(2);
+
+    // Emit a new hot-window sale (today >= hotWindowCutoffIso)
+    const todaySale = {
+      id: 'sale_today_1',
+      ownerUid: 'shop_A',
+      saleNumber: 'SL-100',
+      saleDate: '2099-01-01',
+      totalAmount: 500,
+    };
+    const salesSub = [...state.snapshotSubs]
+      .reverse()
+      .find((s) => s.path === 'shops/shop_A/sales' && s.constraints.some((c) => c.field === 'saleDate'))!;
+    await act(async () => {
+      salesSub.onNext({
+        empty: false,
+        metadata: { fromCache: false },
+        docs: [{ id: todaySale.id, data: () => todaySale }],
+      });
+    });
+
+    // Both cached older historical ranges MUST still be served from cache (0 new range fetches)
+    await act(async () => {
+      await latestShopData!.ensureDateRangeLoaded('2024-01-01', '2024-01-31', ['sales']);
+      await latestShopData!.ensureDateRangeLoaded('2025-05-01', '2025-05-31', ['sales']);
+    });
+    expect(state.fetchDateRangeImpl).toHaveBeenCalledTimes(2);
+
+    // Editing a historical record in 2025-05-10 invalidates ONLY 2025-05-01..2025-05-31
+    const getDocMock = vi.mocked((await import('firebase/firestore')).getDoc);
+    getDocMock.mockResolvedValueOnce({
+      exists: () => true,
+      id: 'sale_hist_2025',
+      data: () => ({
+        ownerUid: 'shop_A',
+        saleNumber: 'SL-50',
+        saleDate: '2025-05-10',
+        totalAmount: 250,
+      }),
+    } as never);
+
+    await act(async () => {
+      await latestShopData!.syncHistoricalSaleRecord('sale_hist_2025');
+    });
+
+    await act(async () => {
+      await latestShopData!.ensureDateRangeLoaded('2024-01-01', '2024-01-31', ['sales']);
+    });
+    expect(state.fetchDateRangeImpl).toHaveBeenCalledTimes(2);
+
+    await act(async () => {
+      await latestShopData!.ensureDateRangeLoaded('2025-05-01', '2025-05-31', ['sales']);
+    });
+    expect(state.fetchDateRangeImpl).toHaveBeenCalledTimes(3);
+
+    // Verify refreshLifetimeKPIs passes preloaded stockAdjustments when !stockAdjustmentsHasMore
+    kpiSpy.mockClear();
+    await act(async () => {
+      await latestShopData!.refreshLifetimeKPIs();
+    });
+    expect(kpiSpy).toHaveBeenCalledWith(
+      'shop_A',
+      undefined,
+      expect.objectContaining({ stockAdjustments: [settleAdj] })
+    );
+  });
 });

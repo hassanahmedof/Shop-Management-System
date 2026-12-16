@@ -915,6 +915,7 @@ export function ProductsPage({ onOpenCatalogSettings }: ProductsPageProps = {}) 
           unitOptions={unitOptions}
           onClose={closeModal}
           onOpenCatalogSettings={onOpenCatalogSettings}
+          onSwitchToEditProduct={openEditModal}
         />
       )}
     </div>

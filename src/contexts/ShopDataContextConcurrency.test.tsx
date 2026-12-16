@@ -1,6 +1,7 @@
 import { act, render, waitFor } from '@testing-library/react';
+import { getDocs } from 'firebase/firestore';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import type { StockAdjustment, SupplierCredit } from '../types/shop';
+import type { StockAdjustment, SupplierCredit, WebsiteOrderItem } from '../types/shop';
 import { computeDashboardSummary } from '../utils/analytics';
 
 const state = vi.hoisted(() => ({
@@ -495,5 +496,148 @@ describe('ShopDataContext shop-switch concurrency & supplierCredits completeness
       /Missing or insufficient permissions/i
     );
     expect(state.resetShopInitializationCacheMock).toHaveBeenCalledWith('owner_a', 'shop_A');
+  });
+
+  it('loads websiteOrders items on demand with inflight dedupe and caching instead of attaching subcollection onSnapshot listeners', async () => {
+    const getDocsMock = vi.mocked(getDocs);
+    getDocsMock.mockClear();
+
+    render(
+      <ShopDataProvider>
+        <Harness />
+      </ShopDataProvider>
+    );
+
+    await waitFor(() => {
+      expect(
+        state.snapshotSubs.some((s) => s.path === 'shops/shop_A/websiteOrders')
+      ).toBe(true);
+    });
+
+    const ordersSub = state.snapshotSubs.find(
+      (s) => s.path === 'shops/shop_A/websiteOrders'
+    )!;
+    const legacyItem: WebsiteOrderItem = {
+      id: 'legacy_1',
+      ownerUid: 'shop_A',
+      shopId: 'shop_A',
+      orderId: 'wo_legacy',
+      productId: 'p_1',
+      productName: 'Legacy Baby Lotion',
+      unitName: 'Bottle',
+      conversionFactor: 1,
+      quantity: 2,
+      baseQuantity: 2,
+      unitPrice: 250,
+      lineTotal: 500,
+    };
+
+    await act(async () => {
+      ordersSub.onNext({
+        empty: false,
+        metadata: { fromCache: false },
+        docs: [
+          {
+            id: 'wo_pending',
+            data: () => ({
+              ownerUid: 'shop_A',
+              shopId: 'shop_A',
+              orderNumber: 'WEB-1001',
+              customerName: 'Ayesha',
+              customerPhone: '03001234567',
+              customerAddress: 'Lahore',
+              paymentMethod: 'Cash on Delivery',
+              subtotal: 600,
+              deliveryFee: 0,
+              totalAmount: 600,
+              itemCount: 1,
+              totalQuantity: 2,
+              status: 'Pending Confirmation',
+            }),
+          },
+          {
+            id: 'wo_legacy',
+            data: () => ({
+              ownerUid: 'shop_A',
+              shopId: 'shop_A',
+              orderNumber: 'WEB-1000',
+              customerName: 'Bilal',
+              customerPhone: '03219876543',
+              customerAddress: 'Karachi',
+              paymentMethod: 'Cash on Delivery',
+              subtotal: 500,
+              deliveryFee: 0,
+              totalAmount: 500,
+              itemCount: 1,
+              totalQuantity: 2,
+              status: 'Confirmed',
+              items: [legacyItem],
+            }),
+          },
+        ],
+      });
+    });
+
+    // Zero live subcollection onSnapshot listeners should be attached for websiteOrders/*/items
+    expect(
+      state.snapshotSubs.some((s) => s.path.includes('/websiteOrders/') && s.path.endsWith('/items'))
+    ).toBe(false);
+
+    // Legacy inline items remain immediately available
+    const legacyOrder = latestShopData!.websiteOrders.find((o) => o.id === 'wo_legacy');
+    expect(legacyOrder?.itemsLoaded).toBe(true);
+    expect(legacyOrder?.items).toEqual([legacyItem]);
+
+    // Concurrent on-demand loads for wo_pending deduplicate to a single getDocs call
+    let resolveItems!: (snap: { empty: boolean; docs: Array<{ id: string; data: () => Record<string, unknown> }> }) => void;
+    getDocsMock.mockImplementationOnce(
+      () =>
+        new Promise((res) => {
+          resolveItems = res as typeof resolveItems;
+        }) as ReturnType<typeof getDocs>
+    );
+
+    const p1 = latestShopData!.loadWebsiteOrderItems('wo_pending');
+    const p2 = latestShopData!.loadWebsiteOrderItems('wo_pending');
+    expect(getDocsMock).toHaveBeenCalledTimes(1);
+
+    await act(async () => {
+      resolveItems({
+        empty: false,
+        docs: [
+          {
+            id: 'woi_1',
+            data: () => ({
+              ownerUid: 'shop_A',
+              shopId: 'shop_A',
+              orderId: 'wo_pending',
+              productId: 'p_2',
+              productName: 'Pampers Active',
+              unitName: 'Pack',
+              conversionFactor: 1,
+              quantity: 2,
+              baseQuantity: 2,
+              unitPrice: 300,
+              lineTotal: 600,
+            }),
+          },
+        ],
+      });
+    });
+
+    const [res1, res2] = await Promise.all([p1, p2]);
+    expect(res1).toHaveLength(1);
+    expect(res2).toEqual(res1);
+
+    await waitFor(() => {
+      const pendingOrder = latestShopData!.websiteOrders.find((o) => o.id === 'wo_pending');
+      expect(pendingOrder?.itemsLoaded).toBe(true);
+      expect(pendingOrder?.items[0]?.productName).toBe('Pampers Active');
+    });
+
+    // Subsequent call uses in-memory cache (no extra getDocs call)
+    const cachedRes = await latestShopData!.loadWebsiteOrderItems('wo_pending');
+    expect(cachedRes).toEqual(res1);
+    expect(getDocsMock).toHaveBeenCalledTimes(1);
   });
 });

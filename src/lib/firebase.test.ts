@@ -34,13 +34,14 @@ vi.mock('firebase/firestore', () => ({
   persistentMultipleTabManager: () => ({}),
 }));
 
-describe('firebase initialization (P0-3, long-polling transport & offline lifecycle)', () => {
-  it('initializes Firestore with experimentalForceLongPolling and does NOT auto-run getDocFromServer("test/connection") on import', async () => {
+describe('firebase initialization (P0-3, auto-detect long-polling transport & offline lifecycle)', () => {
+  it('initializes Firestore with experimentalAutoDetectLongPolling and does NOT auto-run getDocFromServer("test/connection") on import', async () => {
     const mod = await import('./firebase');
     expect(initializeFirestoreMock).toHaveBeenCalledTimes(1);
     const settings = initializeFirestoreMock.mock.calls[0]?.[1];
-    expect(settings?.experimentalForceLongPolling).toBe(true);
-    expect(settings?.experimentalAutoDetectLongPolling).toBeUndefined();
+    expect(settings?.experimentalAutoDetectLongPolling).toBe(true);
+    expect(settings?.experimentalForceLongPolling).toBeUndefined();
+    expect(settings?.localCache).toBeDefined();
     expect(getDocFromServerMock).not.toHaveBeenCalled();
 
     // Still exported as an explicit manual debug helper

@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ProductsPage } from '../pages/ProductsPage';
 import type { Brand, Category, Product, ProductTemplate, Supplier } from '../types/shop';
@@ -126,6 +126,10 @@ function makeProduct(overrides: Partial<Product>): Product {
 
 describe('ProductsPage deferred search + extracted ProductFormModal isolation and flows', () => {
   beforeEach(() => {
+    Object.defineProperty(Element.prototype, 'scrollIntoView', {
+      writable: true,
+      value: vi.fn(),
+    });
     Object.defineProperty(window, 'matchMedia', {
       writable: true,
       value: vi.fn().mockImplementation((query: string) => ({
@@ -394,5 +398,156 @@ describe('ProductsPage deferred search + extracted ProductFormModal isolation an
         name: 'Molfix Diaper Medium 52s',
       })
     );
+  });
+
+  it('blocks duplicate product creation on normalized identity and switches safely to Edit Existing Product without altering stock', async () => {
+    mockState.products = [
+      makeProduct({
+        id: 'p_dup',
+        name: 'Molfix Diaper',
+        categoryId: 'cat_baby',
+        categoryName: 'Baby Care',
+        brandId: 'br_molfix',
+        brandName: 'Molfix',
+        bottleSize: 'NB',
+        currentStock: 25,
+        purchasePrice: 900,
+        salePrice: 1100,
+      }),
+    ];
+
+    render(<ProductsPage />);
+    fireEvent.click(screen.getByRole('button', { name: /add product/i }));
+
+    // Select Molfix brand
+    fireEvent.focus(screen.getByLabelText('Select brand'));
+    const brandListbox1 = await screen.findByRole('listbox');
+    fireEvent.click(within(brandListbox1).getByText('Molfix').closest('button')!);
+
+    // Enter normalized-identical name + variant/size ('NB' with different whitespace/case)
+    const nameInput = screen.getByPlaceholderText(
+      /auto-filled from suggestion above/i
+    ) as HTMLInputElement;
+    fireEvent.change(nameInput, { target: { value: '  molfix   diaper  ' } });
+
+    fireEvent.click(
+      screen.getByRole('button', { name: /Beverage, Chiller & Returnable Packaging/i })
+    );
+    const sizeInput = screen.getByPlaceholderText(/e\.g\., 250ml, 500ml, 1\.5L/i);
+    fireEvent.change(sizeInput, { target: { value: ' nb ' } });
+
+    // Warning names existing product and submit is blocked by default
+    await waitFor(() => {
+      expect(screen.getByText(/Existing product found/i)).toBeTruthy();
+    });
+    expect(screen.getByRole('button', { name: /Edit Existing Product/i })).toBeTruthy();
+
+    fireEvent.submit(nameInput.closest('form')!);
+    await waitFor(() => {
+      expect(screen.getByText(/already exists for this brand, category, and variant\/size/i)).toBeTruthy();
+    });
+    expect(mockState.createProduct).not.toHaveBeenCalled();
+
+    // Switch safely to Edit Existing Product -> Opening Stock hidden, updateProduct omits currentStock
+    fireEvent.click(screen.getByRole('button', { name: /Edit Existing Product/i }));
+    await waitFor(() => {
+      expect(screen.getByRole('heading', { name: /edit product & packaging/i })).toBeTruthy();
+    });
+    expect(screen.queryByText('Opening Stock')).toBeNull();
+
+    fireEvent.click(screen.getByRole('button', { name: /save changes/i }));
+    await waitFor(() => {
+      expect(mockState.updateProduct).toHaveBeenCalledTimes(1);
+    });
+    expect(mockState.updateProduct).toHaveBeenCalledWith(
+      'owner_1',
+      'p_dup',
+      expect.objectContaining({
+        name: 'Molfix Diaper',
+        bottleSize: 'NB',
+      })
+    );
+    const updatePayload = (mockState.updateProduct.mock.calls[0] as unknown[])[2] as Record<
+      string,
+      unknown
+    >;
+    expect('currentStock' in updatePayload).toBe(false);
+    expect(mockState.createProduct).not.toHaveBeenCalled();
+  });
+
+  it('allows distinct product variants (NB vs S) and permits explicit duplicate override when confirmed', async () => {
+    mockState.products = [
+      makeProduct({
+        id: 'p_nb',
+        name: 'Molfix Diaper',
+        categoryId: 'cat_baby',
+        categoryName: 'Baby Care',
+        brandId: 'br_molfix',
+        brandName: 'Molfix',
+        bottleSize: 'NB',
+      }),
+    ];
+
+    render(<ProductsPage />);
+    fireEvent.click(screen.getByRole('button', { name: /add product/i }));
+
+    fireEvent.focus(screen.getByLabelText('Select brand'));
+    const brandListbox2 = await screen.findByRole('listbox');
+    fireEvent.click(within(brandListbox2).getByText('Molfix').closest('button')!);
+
+    const nameInput = screen.getByPlaceholderText(
+      /auto-filled from suggestion above/i
+    ) as HTMLInputElement;
+    fireEvent.change(nameInput, { target: { value: 'Molfix Diaper' } });
+
+    fireEvent.click(
+      screen.getByRole('button', { name: /Beverage, Chiller & Returnable Packaging/i })
+    );
+    const sizeInput = screen.getByPlaceholderText(/e\.g\., 250ml, 500ml, 1\.5L/i);
+
+    // Distinct variant 'S' must NOT trigger duplicate block
+    fireEvent.change(sizeInput, { target: { value: 'S' } });
+    expect(screen.queryByText(/Existing product found/i)).toBeNull();
+
+    fireEvent.submit(nameInput.closest('form')!);
+    await waitFor(() => {
+      expect(mockState.createProduct).toHaveBeenCalledTimes(1);
+    });
+    expect(mockState.createProduct).toHaveBeenCalledWith(
+      'owner_1',
+      expect.objectContaining({
+        name: 'Molfix Diaper',
+        bottleSize: 'S',
+      })
+    );
+
+    // Re-open and test explicit duplicate override checkbox for exact match 'NB'
+    mockState.createProduct.mockClear();
+    fireEvent.click(screen.getByRole('button', { name: /add product/i }));
+    fireEvent.focus(screen.getByLabelText('Select brand'));
+    const brandListbox3 = await screen.findByRole('listbox');
+    fireEvent.click(within(brandListbox3).getByText('Molfix').closest('button')!);
+    const nameInput2 = screen.getByPlaceholderText(
+      /auto-filled from suggestion above/i
+    ) as HTMLInputElement;
+    fireEvent.change(nameInput2, { target: { value: 'Molfix Diaper' } });
+    fireEvent.click(
+      screen.getByRole('button', { name: /Beverage, Chiller & Returnable Packaging/i })
+    );
+    fireEvent.change(
+      screen.getByPlaceholderText(/e\.g\., 250ml, 500ml, 1\.5L/i),
+      { target: { value: 'NB' } }
+    );
+
+    const overrideCheckbox = screen.getByLabelText(
+      /Confirm create as separate product/i
+    ) as HTMLInputElement;
+    fireEvent.click(overrideCheckbox);
+    expect(overrideCheckbox.checked).toBe(true);
+
+    fireEvent.submit(nameInput2.closest('form')!);
+    await waitFor(() => {
+      expect(mockState.createProduct).toHaveBeenCalledTimes(1);
+    });
   });
 });

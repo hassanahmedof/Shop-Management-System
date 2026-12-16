@@ -228,6 +228,16 @@ function computeDerivedBasePrices(
   return { purchase, sale, wholesale, sourceUnit, conversionsByKey };
 }
 
+function normalizeProductIdentityPart(value?: string | null): string {
+  return (value || '').trim().replace(/\s+/g, ' ').toLowerCase();
+}
+
+function getProductVariantOrSize(product: Product): string {
+  return normalizeProductIdentityPart(
+    (product as Product & { variant?: string }).variant || product.bottleSize
+  );
+}
+
 function buildInitialModalState(
   editing: Product | null,
   categories: Category[],
@@ -321,6 +331,7 @@ export interface ProductFormModalProps {
   unitOptions: SearchableSelectOption[];
   onClose: () => void;
   onOpenCatalogSettings?: () => void;
+  onSwitchToEditProduct?: (product: Product) => void;
 }
 
 export function ProductFormModal({
@@ -342,8 +353,12 @@ export function ProductFormModal({
   unitOptions,
   onClose,
   onOpenCatalogSettings,
+  onSwitchToEditProduct,
 }: ProductFormModalProps) {
   const { showToast } = useToast();
+
+  const [localEditing, setLocalEditing] = useState<Product | null>(null);
+  const activeEditing = editing ?? localEditing;
 
   const [initialState] = useState(() =>
     buildInitialModalState(editing, categories, suppliers)
@@ -361,6 +376,7 @@ export function ProductFormModal({
   const [saving, setSaving] = useState(false);
   const savingLockRef = useRef(false);
   const [error, setError] = useState<string | null>(null);
+  const [confirmedDuplicateKey, setConfirmedDuplicateKey] = useState<string | null>(null);
 
   // Quick inline add for Category / Brand / Supplier
   const [quickType, setQuickType] = useState<'category' | 'brand' | 'supplier' | null>(null);
@@ -379,8 +395,8 @@ export function ProductFormModal({
   const [templateVariant, setTemplateVariant] = useState('');
 
   const templateSearchIndex = useMemo(
-    () => (editing ? null : createTemplateSearchIndex(productTemplates)),
-    [editing, productTemplates]
+    () => (activeEditing ? null : createTemplateSearchIndex(productTemplates)),
+    [activeEditing, productTemplates]
   );
 
   const modalBrandOptions = useMemo<SearchableSelectOption[]>(() => {
@@ -446,36 +462,36 @@ export function ProductFormModal({
   }, [quickType, quickName, brands]);
 
   const suggestedTemplates = useMemo(() => {
-    if (editing || !templateSearchIndex) return [];
+    if (activeEditing || !templateSearchIndex) return [];
     return queryTemplateIndex(templateSearchIndex, {
       categoryId: form.categoryId || undefined,
       brandId: form.brandId || undefined,
       query: deferredTemplateSearch,
     });
-  }, [editing, templateSearchIndex, form.categoryId, form.brandId, deferredTemplateSearch]);
+  }, [activeEditing, templateSearchIndex, form.categoryId, form.brandId, deferredTemplateSearch]);
 
   const existingProductKeys = useMemo(() => {
     const keys = new Set<string>();
     for (const p of products) {
-      if (editing && p.id === editing.id) continue;
+      if (activeEditing && p.id === activeEditing.id) continue;
       const n = p.name.trim().toLowerCase();
       keys.add(`${n}::${p.brandId || ''}`);
       keys.add(n);
     }
     return keys;
-  }, [products, editing]);
+  }, [products, activeEditing]);
 
   const customNameHints = useMemo(() => {
-    if (editing || appliedTemplate) return {};
+    if (activeEditing || appliedTemplate) return {};
     const trimmed = form.name.trim();
     if (trimmed.length < 3) return {};
     return suggestCategoryAndBrandFromName(trimmed, categories, brands);
-  }, [editing, appliedTemplate, form.name, categories, brands]);
+  }, [activeEditing, appliedTemplate, form.name, categories, brands]);
 
   const productsByNormalizedName = useMemo(() => {
     const map = new Map<string, Product[]>();
     for (const p of products) {
-      const key = p.name.trim().toLowerCase();
+      const key = normalizeProductIdentityPart(p.name);
       if (!key) continue;
       const list = map.get(key);
       if (list) list.push(p);
@@ -484,19 +500,69 @@ export function ProductFormModal({
     return map;
   }, [products]);
 
+  const formVariantOrSize = normalizeProductIdentityPart(
+    form.bottleSize || (saveAsTemplate ? templateVariant : '')
+  );
+
   const duplicateProductMatch = useMemo(() => {
-    const q = form.name.trim().toLowerCase();
+    const q = normalizeProductIdentityPart(form.name);
     if (!q) return null;
     const candidates = productsByNormalizedName.get(q);
     if (!candidates) return null;
+    const targetBrandId = (form.brandId || '').trim();
+    const targetCategoryId = (form.categoryId || '').trim();
     return (
       candidates.find(
         (p) =>
-          (!editing || p.id !== editing.id) &&
-          (!form.brandId || !p.brandId || p.brandId === form.brandId)
+          (!activeEditing || p.id !== activeEditing.id) &&
+          (p.brandId || '').trim() === targetBrandId &&
+          (p.categoryId || '').trim() === targetCategoryId &&
+          getProductVariantOrSize(p) === formVariantOrSize
       ) || null
     );
-  }, [productsByNormalizedName, form.name, form.brandId, editing]);
+  }, [
+    productsByNormalizedName,
+    form.name,
+    form.brandId,
+    form.categoryId,
+    formVariantOrSize,
+    activeEditing,
+  ]);
+
+  const duplicateIdentityKey = useMemo(() => {
+    if (activeEditing || !duplicateProductMatch) return '';
+    return `${duplicateProductMatch.id}::${normalizeProductIdentityPart(form.name)}::${(form.brandId || '').trim()}::${(form.categoryId || '').trim()}::${formVariantOrSize}`;
+  }, [
+    activeEditing,
+    duplicateProductMatch,
+    form.name,
+    form.brandId,
+    form.categoryId,
+    formVariantOrSize,
+  ]);
+
+  const isDuplicateConfirmed = Boolean(
+    duplicateIdentityKey && confirmedDuplicateKey === duplicateIdentityKey
+  );
+
+  const handleSwitchToExistingProduct = () => {
+    if (!duplicateProductMatch || savingLockRef.current) return;
+    if (onSwitchToEditProduct) {
+      onSwitchToEditProduct(duplicateProductMatch);
+      return;
+    }
+    const nextState = buildInitialModalState(duplicateProductMatch, categories, suppliers);
+    setLocalEditing(duplicateProductMatch);
+    setForm(nextState.form);
+    setCustomBaseUnitMode(nextState.customBaseUnitMode);
+    setManualBaseOverrides(nextState.manualBaseOverrides);
+    setShowColdDrinkSection(nextState.showColdDrinkSection);
+    setAppliedTemplate(null);
+    setSaveAsTemplate(false);
+    setTemplateVariant('');
+    setConfirmedDuplicateKey(null);
+    setError(null);
+  };
 
   const baseUnitOptions = useMemo<SearchableSelectOption[]>(() => {
     const baseLower = form.baseUnit.trim().toLowerCase();
@@ -788,6 +854,13 @@ export function ProductFormModal({
       return;
     }
 
+    if (!activeEditing && duplicateProductMatch && !isDuplicateConfirmed) {
+      setError(
+        `Product "${duplicateProductMatch.name}" already exists for this brand, category, and variant/size. Click "Edit Existing Product" or confirm creating a separate product.`
+      );
+      return;
+    }
+
     const baseUnit = form.baseUnit.trim() || 'Piece';
     const seenUnits = new Set<string>([baseUnit.toLowerCase()]);
 
@@ -933,8 +1006,8 @@ export function ProductFormModal({
         isActive: form.isActive,
       };
 
-      if (editing) {
-        await updateProduct(activeShopId, editing.id, payload);
+      if (activeEditing) {
+        await updateProduct(activeShopId, activeEditing.id, payload);
         showToast({ title: 'Product updated', message: payload.name, tone: 'success' });
       } else {
         const openingBaseQty = roundStockQty(
@@ -1115,7 +1188,7 @@ export function ProductFormModal({
       <div className="cm-surface border rounded-t-2xl sm:rounded-xl w-full max-w-3xl max-h-[94vh] flex flex-col shadow-xl">
         <div className="px-4 py-3 sm:px-5 border-b border-[var(--cm-border)] flex items-center justify-between shrink-0">
           <h3 className="text-sm sm:text-base font-semibold text-[var(--cm-text-primary)]">
-            {editing ? 'Edit Product & Packaging' : 'Add New Product & Packaging'}
+            {activeEditing ? 'Edit Product & Packaging' : 'Add New Product & Packaging'}
           </h3>
           <button
             type="button"
@@ -1227,7 +1300,7 @@ export function ProductFormModal({
             </div>
 
             {/* One-Tap Catalog Suggestions (Add Mode) */}
-            {!editing && (
+            {!activeEditing && (
               <div className="p-3 cm-subtle border rounded-xl space-y-2.5">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div className="flex items-center gap-1.5">
@@ -1459,7 +1532,53 @@ export function ProductFormModal({
                   className="cm-input w-full px-3 py-2 text-sm border rounded-lg focus:outline-none focus:border-[var(--cm-accent)]"
                 />
 
-                {duplicateProductMatch && (
+                {!activeEditing && duplicateProductMatch && (
+                  <div
+                    role="alert"
+                    className="p-2.5 rounded-lg bg-[var(--cm-warning-soft)] border border-[var(--cm-warning-border)] text-xs text-[var(--cm-warning)] space-y-2"
+                  >
+                    <div className="flex items-start gap-2">
+                      <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
+                      <div className="min-w-0 flex-1 space-y-0.5">
+                        <p className="font-medium text-[var(--cm-text-primary)]">
+                          Existing product found: &ldquo;{duplicateProductMatch.name}&rdquo;
+                          {getProductVariantOrSize(duplicateProductMatch)
+                            ? ` (${(duplicateProductMatch as Product & { variant?: string }).variant || duplicateProductMatch.bottleSize})`
+                            : ''}
+                          .
+                        </p>
+                        <p className="text-[11px] text-[var(--cm-text-secondary)]">
+                          Duplicate creation is blocked to protect stock and catalog history. Edit the existing product instead, or confirm if this is a separate item.
+                        </p>
+                      </div>
+                    </div>
+                    <div className="flex flex-wrap items-center justify-between gap-2 pl-6">
+                      <button
+                        type="button"
+                        disabled={saving}
+                        onClick={handleSwitchToExistingProduct}
+                        className="px-2.5 py-1 text-[11px] font-semibold rounded-md bg-[var(--cm-accent)] text-white hover:bg-[var(--cm-accent-hover)] disabled:opacity-50 cursor-pointer"
+                      >
+                        Edit Existing Product
+                      </button>
+                      <label className="inline-flex items-center gap-1.5 text-[11px] text-[var(--cm-text-primary)] cursor-pointer select-none">
+                        <input
+                          type="checkbox"
+                          checked={isDuplicateConfirmed}
+                          onChange={(e) =>
+                            setConfirmedDuplicateKey(
+                              e.target.checked ? duplicateIdentityKey : null
+                            )
+                          }
+                          className="accent-[var(--cm-accent)]"
+                        />
+                        <span>Confirm create as separate product</span>
+                      </label>
+                    </div>
+                  </div>
+                )}
+
+                {activeEditing && duplicateProductMatch && (
                   <div className="text-[11px] text-[var(--cm-warning)] flex items-center gap-1.5">
                     <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
                     <span>
@@ -1468,7 +1587,7 @@ export function ProductFormModal({
                   </div>
                 )}
 
-                {!editing &&
+                {!activeEditing &&
                   !appliedTemplate &&
                   (customNameHints.categoryId || customNameHints.brandId) &&
                   (customNameHints.categoryId !== form.categoryId ||
@@ -1501,7 +1620,7 @@ export function ProductFormModal({
                     </div>
                   )}
 
-                {!editing && !appliedTemplate && form.name.trim().length > 0 && (
+                {!activeEditing && !appliedTemplate && form.name.trim().length > 0 && (
                   <div className="p-2 cm-subtle border rounded-lg flex flex-wrap items-center justify-between gap-2">
                     <label className="inline-flex items-center gap-2 text-[11px] text-[var(--cm-text-secondary)] cursor-pointer">
                       <input
@@ -2408,7 +2527,7 @@ export function ProductFormModal({
                     />
                   </div>
 
-                  {!editing && (
+                  {!activeEditing && (
                     <div>
                       <label className="block text-[11px] font-medium text-[var(--cm-text-secondary)] mb-1">
                         Opening Stock
@@ -2649,7 +2768,7 @@ export function ProductFormModal({
               disabled={saving}
               className="min-h-[42px] px-5 py-2 text-sm font-semibold text-white bg-[var(--cm-accent)] hover:bg-[var(--cm-accent-hover)] rounded-lg disabled:opacity-50 cursor-pointer"
             >
-              {saving ? 'Saving...' : editing ? 'Save Changes' : 'Add Product'}
+              {saving ? 'Saving...' : activeEditing ? 'Save Changes' : 'Add Product'}
             </button>
           </div>
         </form>

@@ -277,7 +277,6 @@ export async function createSalesReturn(
     ])
   );
 
-  let createdCreditId: string | undefined;
   let resultSummary: CreateSalesReturnResult = {
     returnId: returnRef.id,
     returnNumber,
@@ -304,7 +303,6 @@ export async function createSalesReturn(
         runTransaction(db, async (tx) => {
           missingActiveProductIds = [];
           affectedSaleableProductIds.clear();
-          createdCreditId = undefined;
 
           const saleRef = shopDoc(uid, 'sales', input.saleId);
           const [existingRetSnap, saleSnap, itemSnaps, prodSnaps, batchSnaps] = await Promise.all([
@@ -776,7 +774,6 @@ export async function createSalesReturn(
             const creditRef = doc(shopCol(uid, 'customerCredits'));
             const creditNumber = generateTxnNumber('CC');
             customerCreditRefId = creditRef.id;
-            createdCreditId = creditRef.id;
             tx.set(creditRef, {
               ownerUid: uid,
               creditNumber,

@@ -78,7 +78,6 @@ import type {
   Product,
   Sale,
   SaleItem,
-  SalePaymentStatus,
   SaleReturn,
   SaleReturnCondition,
   SaleType,
@@ -87,7 +86,6 @@ import { getNetSaleAmount, getNetSaleProfit } from '../utils/analytics';
 import {
   csvSafe,
   formatDateDDMMYYYY,
-  formatDateTimeKarachi,
   formatNumber,
   formatPKR,
   getKarachiDateIso,

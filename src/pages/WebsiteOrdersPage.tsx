@@ -103,7 +103,14 @@ export function WebsiteOrdersView({
 }: WebsiteOrdersViewProps) {
   const { user, shopId, staffProfile } = useAuth();
   const activeShopId = shopId || user?.uid || '';
-  const { websiteOrders, products, inventoryBatches, adminMembers, loading } = useShopData();
+  const {
+    websiteOrders,
+    loadWebsiteOrderItems,
+    products,
+    inventoryBatches,
+    adminMembers,
+    loading,
+  } = useShopData();
   const { showToast } = useToast();
 
   const [statusFilter, setStatusFilter] = useState<StatusFilter>('All');
@@ -118,6 +125,7 @@ export function WebsiteOrdersView({
     Record<string, WebsiteOrderItem[]>
   >({});
   const [loadingOrderItemsId, setLoadingOrderItemsId] = useState<string | null>(null);
+  const attemptedOrderItemIdsRef = useRef<Set<string>>(new Set());
   const [busyOrderId, setBusyOrderId] = useState<string | null>(null);
   const busyOrderIdRef = useRef<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
@@ -141,6 +149,8 @@ export function WebsiteOrdersView({
   }, [activeShopId]);
 
   useEffect(() => {
+    attemptedOrderItemIdsRef.current.clear();
+    setOnDemandItemsByOrderId({});
     setHistoricalOrders([]);
     setHistoricalCursor(null);
     setHistoricalHasMore(true);
@@ -207,27 +217,42 @@ export function WebsiteOrdersView({
     return [...merged].sort((a, b) => orderCreatedAtMs(b.createdAt) - orderCreatedAtMs(a.createdAt));
   }, [websiteOrders, historicalOrders]);
 
+  const activeOrderIdSet = useMemo(
+    () => new Set(websiteOrders.map((o) => o.id)),
+    [websiteOrders]
+  );
+
+  const loadOrderItemsOnDemand = useCallback(
+    async (order: WebsiteOrder) => {
+      if (!activeShopId || order.itemsLoaded) return;
+      if (Object.prototype.hasOwnProperty.call(onDemandItemsByOrderId, order.id)) return;
+      if (attemptedOrderItemIdsRef.current.has(order.id)) return;
+      attemptedOrderItemIdsRef.current.add(order.id);
+      setLoadingOrderItemsId(order.id);
+      try {
+        if (activeOrderIdSet.has(order.id) && typeof loadWebsiteOrderItems === 'function') {
+          await loadWebsiteOrderItems(order.id);
+        } else {
+          const fetched = await fetchWebsiteOrderItems(activeShopId, order.id, order.items);
+          setOnDemandItemsByOrderId((prev) => ({ ...prev, [order.id]: fetched }));
+        }
+      } catch {
+        setOnDemandItemsByOrderId((prev) => ({ ...prev, [order.id]: order.items || [] }));
+      } finally {
+        setLoadingOrderItemsId((cur) => (cur === order.id ? null : cur));
+      }
+    },
+    [activeShopId, activeOrderIdSet, loadWebsiteOrderItems, onDemandItemsByOrderId]
+  );
+
   const handleToggleExpandOrder = async (order: WebsiteOrder) => {
     if (expandedOrderId === order.id) {
       setExpandedOrderId(null);
       return;
     }
     setExpandedOrderId(order.id);
-    if (
-      activeShopId &&
-      !order.itemsLoaded &&
-      !Object.prototype.hasOwnProperty.call(onDemandItemsByOrderId, order.id)
-    ) {
-      setLoadingOrderItemsId(order.id);
-      try {
-        const fetched = await fetchWebsiteOrderItems(activeShopId, order.id, order.items);
-        setOnDemandItemsByOrderId((prev) => ({ ...prev, [order.id]: fetched }));
-      } catch {
-        setOnDemandItemsByOrderId((prev) => ({ ...prev, [order.id]: order.items || [] }));
-      } finally {
-        setLoadingOrderItemsId((cur) => (cur === order.id ? null : cur));
-      }
-    }
+    attemptedOrderItemIdsRef.current.delete(order.id);
+    await loadOrderItemsOnDemand(order);
   };
 
   // Custom modal state (confirm / reject / cancel)
@@ -334,6 +359,18 @@ export function WebsiteOrdersView({
     () => filteredOrders.slice(0, orderRenderLimit),
     [filteredOrders, orderRenderLimit]
   );
+
+  useEffect(() => {
+    if (!activeShopId) return;
+    for (const order of visibleOrders) {
+      if (
+        (expandedOrderId === order.id || order.status === 'Pending Confirmation') &&
+        !order.itemsLoaded
+      ) {
+        void loadOrderItemsOnDemand(order);
+      }
+    }
+  }, [activeShopId, visibleOrders, expandedOrderId, loadOrderItemsOnDemand]);
 
   const getOrderStockIssues = (order: WebsiteOrder): string[] => {
     if (readOnlyFinancialConfirmation) return [];

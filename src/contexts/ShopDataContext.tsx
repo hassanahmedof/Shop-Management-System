@@ -187,6 +187,7 @@ interface ShopDataContextValue {
   staffSales: StaffSale[];
   storefrontCatalog: StorefrontCatalogItem[];
   websiteOrders: WebsiteOrder[];
+  loadWebsiteOrderItems: (orderId: string, force?: boolean) => Promise<WebsiteOrderItem[]>;
   loading: boolean;
   hotWindowCutoffIso: string;
   lifetimeKPIs: ShopLifetimeKPIs | null;
@@ -355,12 +356,16 @@ export function ShopDataProvider({ children }: { children: ReactNode }) {
 
   const hotWindowCutoffIso = useMemo(() => getHotWindowCutoffIso(), []);
 
-  const websiteOrderItemUnsubsRef = useRef<{
+  const rawWebsiteOrdersRef = useRef(rawWebsiteOrders);
+  rawWebsiteOrdersRef.current = rawWebsiteOrders;
+  const websiteOrderItemsMapRef = useRef<Record<string, WebsiteOrderItem[]>>({});
+  websiteOrderItemsMapRef.current = websiteOrderItemsMap;
+  const websiteOrderItemInflightRef = useRef<{
     scopeKey: string;
-    unsubs: Map<string, () => void>;
+    inflight: Map<string, Promise<WebsiteOrderItem[]>>;
   }>({
     scopeKey: '',
-    unsubs: new Map(),
+    inflight: new Map(),
   });
 
 function haveSameRawPackaging(
@@ -1277,44 +1282,29 @@ function isStaffCatalogSameForIntelligence(
     staffProfile?.permissions?.canViewOwnSales,
   ]);
 
-  // Manage live subcollection listeners for /shops/{shopId}/websiteOrders/{orderId}/items
+  const canLoadWebsiteOrderItems =
+    Boolean(user && shopId && sessionRole && shopReady && !initializingShop) &&
+    (sessionRole === 'owner' ||
+      (sessionRole === 'sales_staff' &&
+        Boolean(staffProfile?.isActive) &&
+        Boolean(staffProfile?.permissions?.canAddSales)));
+  const websiteOrdersScopeKey = canLoadWebsiteOrderItems ? `${shopId}:${sessionRole}` : '';
+
+  // Keep in-memory website order items cache scoped and pruned when headers disappear
   useEffect(() => {
-    const canListenOrderItems =
-      Boolean(user && shopId && sessionRole && shopReady && !initializingShop) &&
-      (sessionRole === 'owner' ||
-        (sessionRole === 'sales_staff' &&
-          Boolean(staffProfile?.isActive) &&
-          Boolean(staffProfile?.permissions?.canAddSales)));
-
-    const registry = websiteOrderItemUnsubsRef.current;
-    const nextScopeKey = canListenOrderItems ? `${shopId}:${sessionRole}` : '';
-
-    if (registry.scopeKey !== nextScopeKey) {
-      for (const unsub of registry.unsubs.values()) {
-        unsub();
-      }
-      registry.unsubs.clear();
-      registry.scopeKey = nextScopeKey;
+    const registry = websiteOrderItemInflightRef.current;
+    if (registry.scopeKey !== websiteOrdersScopeKey) {
+      registry.inflight.clear();
+      registry.scopeKey = websiteOrdersScopeKey;
+      websiteOrderItemsMapRef.current = {};
       setWebsiteOrderItemsMap({});
     }
 
-    if (!canListenOrderItems || !shopId) {
+    if (!websiteOrdersScopeKey) {
       return;
     }
 
     const allOrderIds = new Set(rawWebsiteOrders.map((o) => o.id));
-    // P4: Only subscribe live to subcollection items for active Pending Confirmation orders
-    const desiredOrderIds = new Set(
-      rawWebsiteOrders.filter((o) => o.status === 'Pending Confirmation').map((o) => o.id)
-    );
-
-    // Unsubscribe non-pending or deleted orders
-    for (const [orderId, unsub] of registry.unsubs.entries()) {
-      if (!desiredOrderIds.has(orderId)) {
-        unsub();
-        registry.unsubs.delete(orderId);
-      }
-    }
     setWebsiteOrderItemsMap((prev) => {
       let pruned = false;
       for (const k of Object.keys(prev)) {
@@ -1330,60 +1320,83 @@ function isStaffCatalogSameForIntelligence(
           delete next[k];
         }
       }
+      websiteOrderItemsMapRef.current = next;
       return next;
     });
+  }, [websiteOrdersScopeKey, rawWebsiteOrders]);
 
-    // Subscribe any newly arrived Pending Confirmation order headers
-    for (const order of rawWebsiteOrders) {
-      if (order.status !== 'Pending Confirmation') continue;
-      if (registry.unsubs.has(order.id)) continue;
-      const itemsPath = `shops/${shopId}/websiteOrders/${order.id}/items`;
-      const itemsQ = query(
-        collection(db, 'shops', shopId, 'websiteOrders', order.id, 'items'),
-        where('ownerUid', '==', shopId)
-      );
-      const unsub = onSnapshot(
-        itemsQ,
-        (snap) => {
-          const items = snap.docs.map((d) => ({
-            id: d.id,
-            ...(d.data() as Omit<WebsiteOrderItem, 'id'>),
-          }));
-          setWebsiteOrderItemsMap((prev) => ({
-            ...prev,
-            [order.id]: items,
-          }));
-        },
-        (error) => {
-          if (isNetworkOrOfflineError(error)) {
-            return;
-          }
-          handleFirestoreError(error, OperationType.LIST, itemsPath);
-        }
-      );
-      registry.unsubs.set(order.id, unsub);
-    }
-  }, [
-    user,
-    shopId,
-    sessionRole,
-    shopReady,
-    initializingShop,
-    staffProfile?.isActive,
-    staffProfile?.permissions?.canAddSales,
-    rawWebsiteOrders,
-  ]);
-
-  // Clean up all order-item subcollection listeners on provider unmount
+  // Clear any in-flight tracking on provider unmount
   useEffect(() => {
-    const registry = websiteOrderItemUnsubsRef.current;
+    const registry = websiteOrderItemInflightRef.current;
     return () => {
-      for (const unsub of registry.unsubs.values()) {
-        unsub();
-      }
-      registry.unsubs.clear();
+      registry.inflight.clear();
     };
   }, []);
+
+  const loadWebsiteOrderItems = useCallback(
+    async (orderId: string, force = false): Promise<WebsiteOrderItem[]> => {
+      if (!orderId || !shopId || !websiteOrdersScopeKey) return [];
+      if (!force && Object.prototype.hasOwnProperty.call(websiteOrderItemsMapRef.current, orderId)) {
+        return websiteOrderItemsMapRef.current[orderId];
+      }
+
+      const registry = websiteOrderItemInflightRef.current;
+      if (registry.scopeKey !== websiteOrdersScopeKey) {
+        registry.inflight.clear();
+        registry.scopeKey = websiteOrdersScopeKey;
+      }
+
+      const existingPromise = !force ? registry.inflight.get(orderId) : undefined;
+      if (existingPromise) {
+        return existingPromise;
+      }
+
+      const requestScopeKey = websiteOrdersScopeKey;
+      const header = rawWebsiteOrdersRef.current.find((o) => o.id === orderId);
+      const legacyItems = Array.isArray(header?.items) ? [...header.items] : [];
+      const itemsPath = `shops/${shopId}/websiteOrders/${orderId}/items`;
+      const itemsQ = query(
+        collection(db, 'shops', shopId, 'websiteOrders', orderId, 'items'),
+        where('ownerUid', '==', shopId)
+      );
+
+      const fetchPromise = getDocs(itemsQ)
+        .then((snap) => {
+          const items = !snap.empty
+            ? snap.docs.map((d) => ({
+                id: d.id,
+                ...(d.data() as Omit<WebsiteOrderItem, 'id'>),
+              }))
+            : legacyItems;
+          if (websiteOrderItemInflightRef.current.scopeKey === requestScopeKey) {
+            websiteOrderItemsMapRef.current = {
+              ...websiteOrderItemsMapRef.current,
+              [orderId]: items,
+            };
+            setWebsiteOrderItemsMap((prev) => ({
+              ...prev,
+              [orderId]: items,
+            }));
+          }
+          return items;
+        })
+        .catch((error) => {
+          if (isNetworkOrOfflineError(error)) {
+            return legacyItems;
+          }
+          handleFirestoreError(error, OperationType.LIST, itemsPath);
+        })
+        .finally(() => {
+          if (websiteOrderItemInflightRef.current.scopeKey === requestScopeKey) {
+            websiteOrderItemInflightRef.current.inflight.delete(orderId);
+          }
+        });
+
+      registry.inflight.set(orderId, fetchPromise);
+      return fetchPromise;
+    },
+    [shopId, websiteOrdersScopeKey]
+  );
 
   const sales = useMemo(() => {
     if (!ENABLE_GROUP2_WINDOWING) return liveSales;
@@ -2716,10 +2729,14 @@ function isStaffCatalogSameForIntelligence(
   useEffect(() => {
     if (sessionRole !== 'owner' || !shopId || !liveListenersSettled) return;
     const allowedStaffUids = computeAllowedStaffUidsFromList(staffMembers);
-    const pendingReservedByProduct = computePendingReservationsFromOrders(websiteOrders);
+    const hasUnloadedPendingOrders = websiteOrders.some(
+      (o) => o.status === 'Pending Confirmation' && !o.itemsLoaded
+    );
     setCachedCatalogProjectionContext(shopId, {
       allowedStaffUids,
-      pendingReservedByProduct,
+      ...(hasUnloadedPendingOrders
+        ? {}
+        : { pendingReservedByProduct: computePendingReservationsFromOrders(websiteOrders) }),
     });
 
     const sig = [...allowedStaffUids].sort().join(',');
@@ -3229,6 +3246,7 @@ function isStaffCatalogSameForIntelligence(
       staffSales: sortedStaffSales,
       storefrontCatalog: sortedStorefrontCatalog,
       websiteOrders: sortedWebsiteOrders,
+      loadWebsiteOrderItems,
       loading,
       hotWindowCutoffIso,
       lifetimeKPIs,
@@ -3311,6 +3329,7 @@ function isStaffCatalogSameForIntelligence(
       sortedStaffSales,
       sortedStorefrontCatalog,
       sortedWebsiteOrders,
+      loadWebsiteOrderItems,
       loading,
       hotWindowCutoffIso,
       lifetimeKPIs,

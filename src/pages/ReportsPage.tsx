@@ -357,7 +357,8 @@ export function ReportsPage() {
     return salesReturns.filter((r) => {
       const linkedSale = saleById.get(r.saleId);
       if (filterStaffId && linkedSale && !matchesSellerFilter(linkedSale, filterStaffId)) return false;
-      if (filterSaleType && linkedSale && (linkedSale.saleType || 'retail') !== filterSaleType) {
+      const returnSaleType = linkedSale ? linkedSale.saleType || 'retail' : r.saleType || 'retail';
+      if (filterSaleType && returnSaleType !== filterSaleType) {
         return false;
       }
       if (

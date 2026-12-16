@@ -383,6 +383,8 @@ export async function createSalesReturn(
             productName: string;
             totalBaseQty: number;
             unitCostInBase: number;
+            expiryDate: string;
+            requiresExpiry: boolean;
           }>();
           for (const snap of batchSnaps) {
             if (snap.exists()) {
@@ -534,10 +536,40 @@ export async function createSalesReturn(
               saleableBaseQuantity = roundStockQty(saleableBaseQuantity + baseQty);
               totalCostRestored = roundMoney(totalCostRestored + sliced.totalCost);
 
+              const allocExpiryByBatch = new Map<string, string>();
+              if (Array.isArray(sItem.batchAllocations)) {
+                for (const rawAlloc of sItem.batchAllocations) {
+                  const exp = clip((rawAlloc as { expiryDate?: string })?.expiryDate, 20);
+                  if (rawAlloc?.batchId && exp && !allocExpiryByBatch.has(rawAlloc.batchId)) {
+                    allocExpiryByBatch.set(rawAlloc.batchId, exp);
+                  }
+                }
+              }
+              const productRequiresExpiry =
+                Boolean(clip(product.expiryDate, 20)) ||
+                Boolean((product as { trackExpiry?: boolean }).trackExpiry);
+
               for (const slice of sliced.restoredAllocations) {
+                const sliceExpiry = allocExpiryByBatch.get(slice.batchId) || '';
                 const existing = batchRestoreAccum.get(slice.batchId);
                 if (existing) {
-                  existing.totalBaseQty = roundStockQty(existing.totalBaseQty + slice.consumedBaseQty);
+                  const prevQty = existing.totalBaseQty;
+                  const nextQty = roundStockQty(prevQty + slice.consumedBaseQty);
+                  existing.unitCostInBase =
+                    nextQty > 0
+                      ? roundMoney(
+                          (prevQty * existing.unitCostInBase +
+                            slice.consumedBaseQty * slice.unitCostInBase) /
+                            nextQty
+                        )
+                      : existing.unitCostInBase;
+                  existing.totalBaseQty = nextQty;
+                  if (!existing.expiryDate && sliceExpiry) {
+                    existing.expiryDate = sliceExpiry;
+                  }
+                  if (productRequiresExpiry) {
+                    existing.requiresExpiry = true;
+                  }
                 } else {
                   batchRestoreAccum.set(slice.batchId, {
                     batchId: slice.batchId,
@@ -545,6 +577,8 @@ export async function createSalesReturn(
                     productName: clip(product.name, 180),
                     totalBaseQty: slice.consumedBaseQty,
                     unitCostInBase: slice.unitCostInBase,
+                    expiryDate: sliceExpiry,
+                    requiresExpiry: productRequiresExpiry,
                   });
                 }
               }
@@ -723,6 +757,20 @@ export async function createSalesReturn(
             );
           }
 
+          const replacementExpiryByBatchId = new Map<string, string>();
+          for (const rest of batchRestoreAccum.values()) {
+            const batch = batchMap.get(rest.batchId);
+            if (!batch || batch.status === 'cancelled') {
+              const recoveredExpiry = clip(batch?.expiryDate, 20) || clip(rest.expiryDate, 20);
+              if (rest.requiresExpiry && !recoveredExpiry) {
+                throw new Error(
+                  `Cannot return saleable stock for expiry-tracked product "${rest.productName}" because original batch "${rest.batchId}" has no recoverable expiry date.`
+                );
+              }
+              replacementExpiryByBatchId.set(rest.batchId, recoveredExpiry);
+            }
+          }
+
           let customerCreditRefId = '';
           if (customerCreditAmount > 0 && customer) {
             const creditRef = doc(shopCol(uid, 'customerCredits'));
@@ -771,7 +819,7 @@ export async function createSalesReturn(
                 initialBaseQty: rest.totalBaseQty,
                 remainingBaseQty: rest.totalBaseQty,
                 unitCostInBase: rest.unitCostInBase,
-                expiryDate: '',
+                expiryDate: replacementExpiryByBatchId.get(rest.batchId) || '',
                 status: 'active',
                 createdAt: serverTimestamp(),
                 updatedAt: serverTimestamp(),
@@ -958,7 +1006,7 @@ export async function createSalesReturn(
   } catch (err) {
     if (
       err instanceof Error &&
-      /not found|cannot return|cannot record|does not belong|remaining|exceed|equal|must be|reduced first|credit|cancelled|split the return/i.test(
+      /not found|cannot return|cannot record|does not belong|remaining|exceed|equal|must be|reduced first|credit|cancelled|split the return|expiry/i.test(
         err.message
       )
     ) {

@@ -1469,6 +1469,11 @@ export function SalesPage() {
     if (!activeShopId || !editingSale || savingEditLockRef.current) return;
     setEditError(null);
 
+    if (editRows.length === 0) {
+      setEditError('Please add at least one product row to save changes.');
+      return;
+    }
+
     const items: SaleLineDraft[] = [];
     for (const r of editRows) {
       if (!r.productId) {
@@ -1519,9 +1524,13 @@ export function SalesPage() {
     );
     let resolvedEditPaid: number | undefined;
     if (editPaymentMode === 'unpaid') {
-      const parsedPaid =
-        editAmountPaid.trim() === '' ? 0 : roundMoneyUp(Number(editAmountPaid) || 0);
-      if (parsedPaid < 0 || parsedPaid > editTotalAmount) {
+      const rawPaid = editAmountPaid.trim() === '' ? 0 : Number(editAmountPaid);
+      if (!Number.isFinite(rawPaid) || rawPaid < 0) {
+        setEditError('Amount paid must be a valid non-negative number.');
+        return;
+      }
+      const parsedPaid = roundMoneyUp(rawPaid);
+      if (parsedPaid > editTotalAmount) {
         setEditError(
           `Amount paid (${formatPKR(parsedPaid)}) cannot exceed sale total (${formatPKR(editTotalAmount)}).`
         );

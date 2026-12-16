@@ -57,6 +57,7 @@ export function ExpensesPage() {
   const [serverCategoryBreakdown, setServerCategoryBreakdown] = useState<
     Array<{ name: string; total: number }> | null
   >(null);
+  const [categoryBreakdownRefreshSeq, setCategoryBreakdownRefreshSeq] = useState(0);
 
   const [title, setTitle] = useState('');
   const [categoryId, setCategoryId] = useState('');
@@ -154,6 +155,11 @@ export function ExpensesPage() {
     }
   }, [todayIso, hotWindowCutoffIso, ensureDateRangeLoaded]);
 
+  const expenseCategorySignature = useMemo(
+    () => expenses.map((e) => `${e.id}:${e.categoryId}:${e.amount}`).join('|'),
+    [expenses]
+  );
+
   useEffect(() => {
     if (!activeShopId || expenseCategories.length === 0 || !lifetimeKPIs) return;
     let cancelled = false;
@@ -198,7 +204,7 @@ export function ExpensesPage() {
     return () => {
       cancelled = true;
     };
-  }, [activeShopId, expenseCategories, lifetimeKPIs, expenses.length]);
+  }, [activeShopId, expenseCategories, lifetimeKPIs, expenseCategorySignature, categoryBreakdownRefreshSeq]);
 
   const localCategoryBreakdown = useMemo(() => {
     const map = new Map<string, number>();
@@ -348,6 +354,9 @@ export function ExpensesPage() {
       );
       if (editing.expenseDate < hotWindowCutoffIso || editDate < hotWindowCutoffIso) {
         await syncHistoricalExpenseRecord(editing.id, false);
+      }
+      if (editing.categoryId !== cat.id || editing.amount !== roundedEditAmt) {
+        setCategoryBreakdownRefreshSeq((seq) => seq + 1);
       }
       showToast({ title: 'Expense updated', message: trimmedEditTitle, tone: 'success' });
       setEditing(null);

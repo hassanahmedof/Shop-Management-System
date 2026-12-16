@@ -25,6 +25,7 @@ const state = vi.hoisted(() => ({
   onBeforeTransactionStart: null as null | ((attempt: number) => void),
   getDocsPaths: [] as string[],
   txGetPaths: [] as string[],
+  txUpdatePaths: [] as string[],
 }));
 
 vi.mock('../lib/firebase', () => ({
@@ -185,6 +186,7 @@ vi.mock('firebase/firestore', () => {
         staged.set(ref.path, structuredClone(data));
       },
       update: (ref: { path: string }, patch: Record<string, unknown>) => {
+        state.txUpdatePaths.push(ref.path);
         const cur = staged.get(ref.path) || {};
         staged.set(ref.path, { ...cur, ...structuredClone(patch) });
       },
@@ -331,6 +333,7 @@ describe('Stock, Purchase Returns, Supplier Credits, Withdrawals & Reporting Sui
     state.onBeforeTransactionStart = null;
     state.getDocsPaths = [];
     state.txGetPaths = [];
+    state.txUpdatePaths = [];
     invalidateStockAdjustmentsCache();
   });
 
@@ -1818,5 +1821,143 @@ describe('Stock, Purchase Returns, Supplier Credits, Withdrawals & Reporting Sui
 
     expect(retRes.totalReturnAmount).toBe(200);
     expect(retRes.cashRefundAmount).toBe(200);
+  });
+
+  it('26. Aggregates restorations when two separate sale items reference the same FIFO batchId (single update write)', async () => {
+    seedSupplier('sup_1');
+    seedProduct('prod_same_batch', { currentStock: 0, purchasePrice: 100, salePrice: 150 });
+
+    await createPurchase(SHOP_ID, {
+      purchaseDate: '2026-04-01',
+      supplierId: 'sup_1',
+      paymentMethod: 'Cash',
+      amountPaid: 2000,
+      notes: '',
+      items: [{ productId: 'prod_same_batch', quantity: 20, purchasePricePerUnit: 100 }],
+    });
+
+    const batches = colDocs<InventoryBatch>('inventoryBatches');
+    expect(batches).toHaveLength(1);
+    const batchId = batches[0].id;
+
+    // Create a sale with two distinct line items consuming from the exact same FIFO batch
+    const saleId = await createSale(SHOP_ID, {
+      saleDate: '2026-04-02',
+      paymentMethod: 'Cash',
+      notes: '',
+      items: [
+        { productId: 'prod_same_batch', unitName: 'Bottle', conversionFactor: 1, quantity: 3, salePricePerUnit: 150 },
+        { productId: 'prod_same_batch', unitName: 'Case', conversionFactor: 12, quantity: 1, salePricePerUnit: 1800 },
+      ],
+    });
+
+    const afterSaleBatch = state.docs.get(`shops/${SHOP_ID}/inventoryBatches/${batchId}`) as unknown as InventoryBatch;
+    expect(afterSaleBatch.remainingBaseQty).toBe(5); // 20 - 3 - 12 = 5
+
+    const saleItems = colDocs<SaleItem>('saleItems').filter((i) => i.saleId === saleId);
+    expect(saleItems).toHaveLength(2);
+    const bottleItem = saleItems.find((i) => i.unitName === 'Bottle')!;
+    const caseItem = saleItems.find((i) => i.unitName === 'Case')!;
+
+    state.txUpdatePaths = [];
+    const retRes = await createSalesReturn(SHOP_ID, {
+      saleId,
+      returnDate: '2026-04-03',
+      paymentMethod: 'Cash',
+      dueReductionAmount: 0,
+      cashRefundAmount: 900, // 2 Bottles (300) + 4 Bottles from Case (600)
+      customerCreditAmount: 0,
+      notes: 'Multi-item same batch return',
+      items: [
+        { saleItemId: bottleItem.id, quantity: 2, condition: 'saleable', reason: 'Excess' },
+        { saleItemId: caseItem.id, unitName: 'Bottle', conversionFactor: 1, quantity: 4, condition: 'saleable', reason: 'Excess pack' },
+      ],
+    });
+
+    expect(retRes.totalReturnAmount).toBe(900); // 2*150 + 4*(1800/12)=600 -> 900
+    expect(retRes.saleableBaseQuantity).toBe(6);
+
+    const batchUpdates = state.txUpdatePaths.filter(
+      (p) => p === `shops/${SHOP_ID}/inventoryBatches/${batchId}`
+    );
+    expect(batchUpdates).toHaveLength(1);
+
+    const restoredBatch = state.docs.get(`shops/${SHOP_ID}/inventoryBatches/${batchId}`) as unknown as InventoryBatch;
+    expect(restoredBatch.remainingBaseQty).toBe(11); // 5 + 2 + 4 = 11
+  });
+
+  it('27. Preserves recovered expiryDate on replacement RET batch and rejects missing expiry on expiry-tracked products', async () => {
+    seedSupplier('sup_1');
+    seedProduct('prod_exp_cancelled', {
+      currentStock: 0,
+      purchasePrice: 100,
+      salePrice: 150,
+      expiryDate: '2027-08-15',
+    });
+
+    await createPurchase(SHOP_ID, {
+      purchaseDate: '2026-04-01',
+      supplierId: 'sup_1',
+      paymentMethod: 'Cash',
+      amountPaid: 1000,
+      notes: '',
+      items: [
+        {
+          productId: 'prod_exp_cancelled',
+          quantity: 10,
+          purchasePricePerUnit: 100,
+          expiryDate: '2027-08-15',
+        },
+      ],
+    });
+
+    const origBatch = colDocs<InventoryBatch>('inventoryBatches')[0];
+    const saleId = await createSale(SHOP_ID, {
+      saleDate: '2026-04-02',
+      paymentMethod: 'Cash',
+      notes: '',
+      items: [{ productId: 'prod_exp_cancelled', quantity: 2, salePricePerUnit: 150 }],
+    });
+    const saleItem = colDocs<SaleItem>('saleItems').find((i) => i.saleId === saleId)!;
+
+    // Simulate original batch cancelled later while preserving its historical expiryDate
+    state.docs.set(`shops/${SHOP_ID}/inventoryBatches/${origBatch.id}`, {
+      ...origBatch,
+      status: 'cancelled',
+      remainingBaseQty: 0,
+    } as unknown as Record<string, unknown>);
+
+    await createSalesReturn(SHOP_ID, {
+      saleId,
+      returnDate: '2026-04-03',
+      paymentMethod: 'Cash',
+      dueReductionAmount: 0,
+      cashRefundAmount: 150,
+      customerCreditAmount: 0,
+      notes: 'Cancelled batch expiry preservation',
+      items: [{ saleItemId: saleItem.id, quantity: 1, condition: 'saleable', reason: 'Exchange' }],
+    });
+
+    const replacementBatch = colDocs<InventoryBatch>('inventoryBatches').find(
+      (b) => b.id !== origBatch.id && b.purchaseNumber.startsWith('RET-')
+    );
+    expect(replacementBatch).toBeDefined();
+    expect(replacementBatch!.expiryDate).toBe('2027-08-15');
+    expect(replacementBatch!.remainingBaseQty).toBe(1);
+
+    // Case B: Original batch is completely deleted and product tracks expiry -> no recoverable expiryDate
+    state.docs.delete(`shops/${SHOP_ID}/inventoryBatches/${origBatch.id}`);
+    await expect(
+      createSalesReturn(SHOP_ID, {
+        saleId,
+        returnDate: '2026-04-04',
+        paymentMethod: 'Cash',
+        dueReductionAmount: 0,
+        cashRefundAmount: 150,
+        customerCreditAmount: 0,
+        notes: 'Missing batch expiry rejection',
+        items: [{ saleItemId: saleItem.id, quantity: 1, condition: 'saleable', reason: 'Exchange' }],
+      })
+    ).rejects.toThrow(/no recoverable expiry date/i);
   });
 });

@@ -229,6 +229,12 @@ export function ExpensesPage() {
     if (!activeShopId || submitLockRef.current) return;
     setError(null);
 
+    const trimmedTitle = title.trim();
+    if (!trimmedTitle) {
+      setError('Please enter a valid expense title.');
+      return;
+    }
+
     const cat = expenseCategories.find((c) => c.id === (categoryId || expenseCategories[0]?.id));
     if (!cat) {
       setError('Please select an expense category.');
@@ -245,7 +251,7 @@ export function ExpensesPage() {
     setSubmitting(true);
     try {
       await createExpense(activeShopId, {
-        title: title.trim(),
+        title: trimmedTitle,
         categoryId: cat.id,
         categoryName: cat.name,
         amount: amt,
@@ -255,7 +261,7 @@ export function ExpensesPage() {
       });
       showToast({
         title: 'Expense saved',
-        message: `${title.trim()} (${formatPKR(amt)})`,
+        message: `${trimmedTitle} (${formatPKR(amt)})`,
         tone: 'success',
       });
       setTitle('');
@@ -303,9 +309,26 @@ export function ExpensesPage() {
   const handleSaveEdit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!activeShopId || !editing || savingEditLockRef.current) return;
+
+    const trimmedEditTitle = editTitle.trim();
+    if (!trimmedEditTitle) {
+      showToast({ title: 'Validation error', message: 'Expense title cannot be empty.', tone: 'error' });
+      return;
+    }
+
     const cat = expenseCategories.find((c) => c.id === editCatId);
+    if (!cat) {
+      showToast({ title: 'Validation error', message: 'Please select a valid expense category.', tone: 'error' });
+      return;
+    }
+
     const rawEditAmt = Number(editAmount);
-    const roundedEditAmt = Number.isFinite(rawEditAmt) && rawEditAmt > 0 ? roundMoneyUp(rawEditAmt) : 0;
+    if (!Number.isFinite(rawEditAmt) || rawEditAmt <= 0) {
+      showToast({ title: 'Validation error', message: 'Amount must be greater than zero.', tone: 'error' });
+      return;
+    }
+    const roundedEditAmt = roundMoneyUp(rawEditAmt);
+
     savingEditLockRef.current = true;
     setSavingEdit(true);
     try {
@@ -313,9 +336,9 @@ export function ExpensesPage() {
         activeShopId,
         editing.id,
         {
-          title: editTitle.trim(),
-          categoryId: cat?.id || editing.categoryId,
-          categoryName: cat?.name || editing.categoryName,
+          title: trimmedEditTitle,
+          categoryId: cat.id,
+          categoryName: cat.name,
           amount: roundedEditAmt,
           expenseDate: editDate,
           paymentMethod: editPayment,
@@ -326,7 +349,7 @@ export function ExpensesPage() {
       if (editing.expenseDate < hotWindowCutoffIso || editDate < hotWindowCutoffIso) {
         await syncHistoricalExpenseRecord(editing.id, false);
       }
-      showToast({ title: 'Expense updated', message: editTitle.trim(), tone: 'success' });
+      showToast({ title: 'Expense updated', message: trimmedEditTitle, tone: 'success' });
       setEditing(null);
     } catch (err) {
       showToast({

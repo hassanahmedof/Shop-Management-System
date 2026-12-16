@@ -78,9 +78,14 @@ vi.mock('../services/inventoryBatchService', () => ({
   selectMinimalFifoBatchPrefix: vi.fn(),
 }));
 
-vi.mock('../services/ledgerQueryService', () => ({
-  fetchSaleItemsBySaleId: vi.fn(async () => []),
-}));
+vi.mock('../services/ledgerQueryService', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../services/ledgerQueryService')>();
+  return {
+    ...actual,
+    fetchSaleItemsBySaleId: vi.fn(async () => []),
+    searchSalesTargeted: vi.fn(async () => []),
+  };
+});
 
 vi.mock('../services/recordSearchService', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../services/recordSearchService')>();

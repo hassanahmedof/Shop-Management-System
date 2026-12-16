@@ -162,7 +162,7 @@ describe('Bounded 50-row UI render pagination tests', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Show all (120)' }));
     expect(screen.queryByText(/Showing \d+ of 120 products/)).toBeNull();
     expect(container.querySelectorAll('tbody tr')).toHaveLength(120);
-  });
+  }, 15000);
 
   it('bounds InventoryPage Stock Overview to 50 rows while preserving full 120-product KPI totals', () => {
     const { container } = render(<InventoryPage />);

@@ -136,6 +136,10 @@ interface ReturnLineDraftState {
 }
 
 const SALES_HISTORY_PAGE_SIZE = 30;
+const EMPTY_SALES_RETURNS: SaleReturn[] = [];
+const EMPTY_CUSTOMER_CREDITS: CustomerCredit[] = [];
+const EMPTY_CUSTOMERS: Customer[] = [];
+const EMPTY_CUSTOMER_PAYMENTS: CustomerPayment[] = [];
 
 function createRequestToken(prefix: string): string {
   if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
@@ -199,10 +203,10 @@ export function SalesPage() {
     productTemplates,
     sales,
     saleItems,
-    salesReturns = [],
-    customerCredits = [],
-    customers = [],
-    customerPayments = [],
+    salesReturns = EMPTY_SALES_RETURNS,
+    customerCredits = EMPTY_CUSTOMER_CREDITS,
+    customers = EMPTY_CUSTOMERS,
+    customerPayments = EMPTY_CUSTOMER_PAYMENTS,
     staffMembers,
     adminMembers,
     settings,
@@ -602,7 +606,7 @@ export function SalesPage() {
   useEffect(() => {
     const q = deferredSearchTerm.trim();
     if (!activeShopId || q.length < 2) {
-      setSearchedHistoricalSales([]);
+      setSearchedHistoricalSales((prev) => (prev.length === 0 ? prev : []));
       setSearchingHistoricalSales(false);
       return;
     }

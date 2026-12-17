@@ -14,6 +14,7 @@ import {
 import { useEffect, useRef, useState } from 'react';
 import { useAuth } from '../contexts/AuthContext';
 import { useTheme } from '../contexts/ThemeContext';
+import { getSafeUserErrorMessage } from '../utils/userErrorMessage';
 
 type LoginTab = 'owner' | 'staff';
 type OwnerMode = 'signin' | 'setup';
@@ -153,9 +154,24 @@ export function LoginScreen() {
         `Password setup / reset email sent to ${targetEmail}. Open the link in your inbox (or Spam folder) to set a password, then sign in above.`
       );
     } catch (err) {
-      setLocalError(
-        err instanceof Error ? err.message : 'Unable to send password reset email. Check the email address and try again.'
-      );
+      const code =
+        typeof err === 'object' && err !== null && 'code' in err
+          ? String((err as { code?: unknown }).code || '')
+          : '';
+      if (code === 'auth/too-many-requests') {
+        setLocalError('Too many reset requests. Please wait a moment and try again.');
+      } else if (code === 'auth/invalid-email') {
+        setLocalError('Please enter a valid Owner email address.');
+      } else if (code === 'auth/user-not-found') {
+        setLocalError('No Owner account found for that email address.');
+      } else {
+        setLocalError(
+          getSafeUserErrorMessage(
+            err,
+            'Unable to send password reset email. Check the email address and try again.'
+          )
+        );
+      }
     } finally {
       sendingResetLockRef.current = false;
       setSendingReset(false);

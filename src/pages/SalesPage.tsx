@@ -115,6 +115,7 @@ import {
   matchesSellerFilter,
   resolveCurrentAdminSeller,
 } from '../utils/sellerAttribution';
+import { getSafeUserErrorMessage } from '../utils/userErrorMessage';
 
 interface LineFormRow {
   key: string;
@@ -258,6 +259,7 @@ export function SalesPage() {
   const [quickCustAddress, setQuickCustAddress] = useState('');
   const [quickCustLimit, setQuickCustLimit] = useState('');
   const [savingQuickCust, setSavingQuickCust] = useState(false);
+  const quickCustLockRef = useRef(false);
 
   // Numeric Keypad Overlay Target (supports both New Sale & Edit Sale rows)
   const [keypadTarget, setKeypadTarget] = useState<{
@@ -343,6 +345,7 @@ export function SalesPage() {
   const [custNotesInput, setCustNotesInput] = useState('');
   const [custIsActiveInput, setCustIsActiveInput] = useState(true);
   const [savingCustModal, setSavingCustModal] = useState(false);
+  const custModalLockRef = useRef(false);
   const [custModalError, setCustModalError] = useState<string | null>(null);
   const [deletingCustId, setDeletingCustId] = useState<string | null>(null);
 
@@ -1342,7 +1345,7 @@ export function SalesPage() {
         }
       });
     } catch (err) {
-      setFormError(err instanceof Error ? err.message : 'Failed to save sale.');
+      setFormError(getSafeUserErrorMessage(err, 'Failed to save sale.'));
     } finally {
       submitLockRef.current = false;
       setSubmitting(false);
@@ -1367,7 +1370,7 @@ export function SalesPage() {
   );
 
   const handleQuickCreateCustomer = async () => {
-    if (!activeShopId || savingQuickCust) return;
+    if (!activeShopId || quickCustLockRef.current) return;
     setFormError(null);
     const trimmed = quickCustName.trim();
     if (!trimmed) {
@@ -1388,6 +1391,7 @@ export function SalesPage() {
       setFormError('Credit limit cannot be negative.');
       return;
     }
+    quickCustLockRef.current = true;
     setSavingQuickCust(true);
     try {
       const existingByPhone = phoneInput
@@ -1431,8 +1435,9 @@ export function SalesPage() {
         tone: 'success',
       });
     } catch (err) {
-      setFormError(err instanceof Error ? err.message : 'Failed to add customer.');
+      setFormError(getSafeUserErrorMessage(err, 'Failed to add customer.'));
     } finally {
+      quickCustLockRef.current = false;
       setSavingQuickCust(false);
     }
   };
@@ -1612,7 +1617,7 @@ export function SalesPage() {
       setEditingSale(null);
       showToast({ title: 'Sale updated', message: editingSale.saleNumber, tone: 'success' });
     } catch (err) {
-      setEditError(err instanceof Error ? err.message : 'Failed to update sale.');
+      setEditError(getSafeUserErrorMessage(err, 'Failed to update sale.'));
     } finally {
       savingEditLockRef.current = false;
       setSavingEdit(false);
@@ -1666,7 +1671,7 @@ export function SalesPage() {
         });
       }
     } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Failed to cancel sale.';
+      const msg = getSafeUserErrorMessage(err, 'Failed to cancel sale.');
       setFormError(msg);
       showToast({
         title: 'Cancel failed',
@@ -1711,7 +1716,7 @@ export function SalesPage() {
           setDetailPayments((prev) => mergeLedgerCollections(pays, prev));
         }
       } catch (err) {
-        setReturnError(err instanceof Error ? err.message : 'Failed to load invoice details.');
+        setReturnError(getSafeUserErrorMessage(err, 'Failed to load invoice details.'));
       } finally {
         setDetailLoading(false);
       }
@@ -1739,7 +1744,7 @@ export function SalesPage() {
       } catch (err) {
         showToast({
           title: 'Ledger load warning',
-          message: err instanceof Error ? err.message : 'Could not fetch complete historical ledger.',
+          message: getSafeUserErrorMessage(err, 'Could not fetch complete historical ledger.'),
           tone: 'warning',
         });
       } finally {
@@ -1771,7 +1776,7 @@ export function SalesPage() {
           void openCustomerLedgerModal(customer);
         }
       } catch (err) {
-        const msg = err instanceof Error ? err.message : 'Failed to apply store credit.';
+        const msg = getSafeUserErrorMessage(err, 'Failed to apply store credit.');
         setReturnError(msg);
         showToast({ title: 'Store credit error', message: msg, tone: 'warning' });
       } finally {
@@ -3084,13 +3089,14 @@ export function SalesPage() {
 
         const handleSaveCustomerModal = async (e: React.FormEvent) => {
           e.preventDefault();
-          if (!activeShopId || savingCustModal) return;
+          if (!activeShopId || custModalLockRef.current) return;
           setCustModalError(null);
           const rawLimit = custCreditLimitInput.trim() !== '' ? Number(custCreditLimitInput) : 0;
           if (!Number.isFinite(rawLimit) || rawLimit < 0) {
             setCustModalError('Credit limit cannot be negative.');
             return;
           }
+          custModalLockRef.current = true;
           setSavingCustModal(true);
           try {
             const payload = {
@@ -3112,8 +3118,9 @@ export function SalesPage() {
             }
             setCustomerModal({ open: false, editing: null });
           } catch (err) {
-            setCustModalError(err instanceof Error ? err.message : 'Failed to save customer.');
+            setCustModalError(getSafeUserErrorMessage(err, 'Failed to save customer.'));
           } finally {
+            custModalLockRef.current = false;
             setSavingCustModal(false);
           }
         };
@@ -3134,7 +3141,7 @@ export function SalesPage() {
           } catch (err) {
             showToast({
               title: 'Cannot delete customer',
-              message: err instanceof Error ? err.message : 'Delete blocked.',
+              message: getSafeUserErrorMessage(err, 'Delete blocked.'),
               tone: 'warning',
             });
           } finally {
@@ -3183,7 +3190,7 @@ export function SalesPage() {
             });
             setCollectModal(null);
           } catch (err) {
-            setCollectError(err instanceof Error ? err.message : 'Failed to collect payment.');
+            setCollectError(getSafeUserErrorMessage(err, 'Failed to collect payment.'));
           } finally {
             collectLockRef.current = false;
             setSavingCollect(false);
@@ -4240,7 +4247,7 @@ export function SalesPage() {
             ]);
             setDetailReturns(updatedReturns);
           } catch (err) {
-            setReturnError(err instanceof Error ? err.message : 'Failed to record sales return.');
+            setReturnError(getSafeUserErrorMessage(err, 'Failed to record sales return.'));
           } finally {
             returnLockRef.current = false;
             setSubmittingReturn(false);

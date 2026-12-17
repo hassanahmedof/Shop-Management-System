@@ -25,6 +25,7 @@ import type {
   WebsiteOrderItem,
 } from '../types/shop';
 import { roundMoneyUp } from '../utils/formatters';
+import { isQuotaExhaustedError } from '../utils/userErrorMessage';
 import {
   getEffectiveBaseUnit,
   roundStockQty,
@@ -837,7 +838,7 @@ export async function syncCatalogProjectionsForProducts(
     return { written, deleted };
   } catch (err) {
     guard.abort();
-    if (!options?.suppressRetryEnqueue) {
+    if (!options?.suppressRetryEnqueue && !isQuotaExhaustedError(err)) {
       const nonSupersededIds = uniqueIds.filter(isLatestForProduct);
       if (nonSupersededIds.length > 0) {
         enqueueCatalogProjectionRetry(shopId, nonSupersededIds);

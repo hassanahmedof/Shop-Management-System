@@ -42,6 +42,7 @@ import {
   roundMoney,
   roundMoneyUp,
 } from '../utils/formatters';
+import { getSafeUserErrorMessage } from '../utils/userErrorMessage';
 
 const expenseBreakdownInFlight = new Map<string, Promise<ExpenseCategoryBreakdownRow[]>>();
 
@@ -320,7 +321,7 @@ export function ExpensesPage() {
       setAmount('');
       setNotes('');
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to save expense.');
+      setError(getSafeUserErrorMessage(err, 'Failed to save expense.'));
     } finally {
       submitLockRef.current = false;
       setSubmitting(false);
@@ -339,7 +340,7 @@ export function ExpensesPage() {
     } catch (err) {
       showToast({
         title: 'Failed to add category',
-        message: err instanceof Error ? err.message : 'Could not create expense category.',
+        message: getSafeUserErrorMessage(err, 'Could not create expense category.'),
         tone: 'error',
       });
     } finally {
@@ -410,7 +411,7 @@ export function ExpensesPage() {
     } catch (err) {
       showToast({
         title: 'Update failed',
-        message: err instanceof Error ? err.message : 'Failed to update expense.',
+        message: getSafeUserErrorMessage(err, 'Failed to update expense.'),
         tone: 'error',
       });
     } finally {
@@ -433,7 +434,7 @@ export function ExpensesPage() {
     } catch (err) {
       showToast({
         title: 'Delete failed',
-        message: err instanceof Error ? err.message : 'Failed to delete expense.',
+        message: getSafeUserErrorMessage(err, 'Failed to delete expense.'),
         tone: 'error',
       });
     } finally {

@@ -1,6 +1,7 @@
 import { AlertCircle, AlertTriangle, CheckCircle2, Info, X } from 'lucide-react';
 import type { ReactNode } from 'react';
 import { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react';
+import { sanitizeUiAlertText } from '../utils/userErrorMessage';
 
 export type ToastTone = 'warning' | 'error' | 'success' | 'info';
 
@@ -52,6 +53,10 @@ export function ToastProvider({ children }: { children: ReactNode }) {
       const id = input.id || `toast-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
       const tone: ToastTone = input.tone || 'info';
       const durationMs = input.durationMs ?? (tone === 'warning' || tone === 'error' ? 14000 : 7000);
+      const safeMessage =
+        tone === 'error' || tone === 'warning'
+          ? sanitizeUiAlertText(input.message, 'Operation failed. Please try again.')
+          : input.message;
 
       const existingTimer = timersRef.current.get(id);
       if (existingTimer !== undefined) {
@@ -62,7 +67,7 @@ export function ToastProvider({ children }: { children: ReactNode }) {
       const item: ToastItem = {
         id,
         title: input.title,
-        message: input.message,
+        message: safeMessage,
         tone,
         actionLabel: input.actionLabel,
         onAction: input.onAction,

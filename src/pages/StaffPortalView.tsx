@@ -60,6 +60,7 @@ import {
   validateSaleLineForSaleType,
 } from '../utils/packaging';
 import { recordPerfMetric, startPerfTimer } from '../utils/perfMonitor';
+import { getSafeUserErrorMessage } from '../utils/userErrorMessage';
 
 interface StaffPortalViewProps {
   activeSection: StaffPortalSection;
@@ -352,7 +353,7 @@ export function StaffPortalView({ activeSection, onNavigate }: StaffPortalViewPr
     } catch (err) {
       showToast({
         title: 'Load Failed',
-        message: err instanceof Error ? err.message : 'Unable to load older bills.',
+        message: getSafeUserErrorMessage(err, 'Unable to load older bills.'),
         tone: 'error',
       });
     } finally {
@@ -950,7 +951,7 @@ export function StaffPortalView({ activeSection, onNavigate }: StaffPortalViewPr
         throw onlineErr;
       }
     } catch (err) {
-      setSaleError(err instanceof Error ? err.message : 'Failed to save sale.');
+      setSaleError(getSafeUserErrorMessage(err, 'Failed to save sale.'));
     } finally {
       submitLockRef.current = false;
       setSubmitting(false);

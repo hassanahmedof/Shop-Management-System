@@ -29,6 +29,7 @@ import {
   type SheetsErrorResolution,
   SheetsOAuthError,
 } from '../utils/sheetsErrorHandling';
+import { getSafeUserErrorMessage } from '../utils/userErrorMessage';
 
 const LOGIN_AUDIT_SESSION_PREFIX = 'cm_login_audit_';
 const LOW_STOCK_TOAST_SESSION_PREFIX = 'cm_low_stock_notified_';
@@ -265,13 +266,25 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
           if (verifyRes.status === 401 || verifyRes.status === 403) {
             await rejectUnauthorizedSession(
-              verifyData.error || 'Your staff credentials are inactive or unauthorized.'
+              verifyData.error
+                ? getSafeUserErrorMessage(
+                    verifyData.error,
+                    'Your staff credentials are inactive or unauthorized.'
+                  )
+                : 'Your staff credentials are inactive or unauthorized.'
             );
             return;
           }
 
           if (!verifyRes.ok) {
-            throw new Error(verifyData.error || `Server verification unavailable (${verifyRes.status}).`);
+            throw new Error(
+              verifyData.error
+                ? getSafeUserErrorMessage(
+                    verifyData.error,
+                    `Server verification unavailable (${verifyRes.status}).`
+                  )
+                : `Server verification unavailable (${verifyRes.status}).`
+            );
           }
 
           if (
@@ -280,7 +293,12 @@ export function AuthProvider({ children }: { children: ReactNode }) {
             !verifyData.shopId
           ) {
             await rejectUnauthorizedSession(
-              verifyData.error || 'Your staff credentials are inactive or unauthorized.'
+              verifyData.error
+                ? getSafeUserErrorMessage(
+                    verifyData.error,
+                    'Your staff credentials are inactive or unauthorized.'
+                  )
+                : 'Your staff credentials are inactive or unauthorized.'
             );
             return;
           }
@@ -368,8 +386,12 @@ export function AuthProvider({ children }: { children: ReactNode }) {
           !verifyData.ownerProof
         ) {
           await rejectUnauthorizedSession(
-            verifyData.error ||
-              'Access Denied. This account is not authorized to access the Owner/Admin panel.'
+            verifyData.error
+              ? getSafeUserErrorMessage(
+                  verifyData.error,
+                  'Access Denied. This account is not authorized to access the Owner/Admin panel.'
+                )
+              : 'Access Denied. This account is not authorized to access the Owner/Admin panel.'
           );
           void refreshOwnerSetupStatus();
           return;
@@ -404,7 +426,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         setSessionRole(null);
         setShopId(null);
         setStaffProfile(null);
-        setAuthError(err instanceof Error ? err.message : 'Failed to initialize shop workspace.');
+        setAuthError(getSafeUserErrorMessage(err, 'Failed to initialize shop workspace.'));
         setShopReady(false);
       }
     } finally {
@@ -457,7 +479,12 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         if (verifyRes.status === 401 || verifyRes.status === 403) {
           const data = (await verifyRes.json().catch(() => ({}))) as { error?: string };
           await rejectUnauthorizedSession(
-            data.error || 'Your staff credentials are inactive or unauthorized.'
+            data.error
+              ? getSafeUserErrorMessage(
+                  data.error,
+                  'Your staff credentials are inactive or unauthorized.'
+                )
+              : 'Your staff credentials are inactive or unauthorized.'
           );
           return;
         }
@@ -470,7 +497,12 @@ export function AuthProvider({ children }: { children: ReactNode }) {
           };
           if (!data.authorized || data.role !== 'sales_staff' || data.shopId !== shopId) {
             await rejectUnauthorizedSession(
-              data.error || 'Your staff credentials are inactive or unauthorized.'
+              data.error
+                ? getSafeUserErrorMessage(
+                    data.error,
+                    'Your staff credentials are inactive or unauthorized.'
+                  )
+                : 'Your staff credentials are inactive or unauthorized.'
             );
             return;
           }
@@ -612,7 +644,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
           'Email/Password sign-in is disabled in Firebase Authentication Console (Authentication -> Sign-in method -> Email/Password).'
         );
       } else {
-        setAuthError(err instanceof Error ? err.message : 'Unable to sign in.');
+        setAuthError(getSafeUserErrorMessage(err, 'Unable to sign in.'));
       }
       throw err;
     }
@@ -685,7 +717,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
           'Email/Password sign-in is disabled in Firebase Authentication Console (Authentication -> Sign-in method -> Email/Password).'
         );
       } else {
-        setAuthError(err instanceof Error ? err.message : 'Unable to create Owner/Admin account.');
+        setAuthError(getSafeUserErrorMessage(err, 'Unable to create Owner/Admin account.'));
       }
       throw err;
     }
@@ -717,7 +749,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
           'Google popup was closed or blocked in this preview frame. Either open the app URL in a new browser tab, or use "Send Password Setup Link" with your Owner email.'
         );
       } else {
-        setAuthError(err instanceof Error ? err.message : 'Google recovery sign-in failed.');
+        setAuthError(getSafeUserErrorMessage(err, 'Google recovery sign-in failed.'));
       }
       throw err;
     }
@@ -782,7 +814,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       ) {
         setAuthError('Incorrect username or password. Ask the shop owner if your password was reset.');
       } else {
-        setAuthError(err instanceof Error ? err.message : 'Staff sign-in failed. Please try again.');
+        setAuthError(getSafeUserErrorMessage(err, 'Staff sign-in failed. Please try again.'));
       }
       throw err;
     }
@@ -856,9 +888,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
           setInitializingShop(false);
           setLoading(false);
           setAuthError(
-            err instanceof Error && err.message
-              ? err.message
-              : 'Unable to sign out right now. Please try again.'
+            getSafeUserErrorMessage(err, 'Unable to sign out right now. Please try again.')
           );
           setSigningOut(false);
         }

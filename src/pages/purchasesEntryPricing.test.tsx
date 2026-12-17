@@ -412,8 +412,9 @@ describe('PurchasesPage cost & sell price validation', () => {
 
     await waitFor(() => {
       expect(
-        screen.getByText(/updated firestore\.rules have not been deployed to Firebase yet/i)
+        screen.getByText(/You do not have permission to update product sell prices during purchase/i)
       ).toBeTruthy();
     });
+    expect(screen.queryByText(/shops\/owner_1/i)).toBeNull();
   });
 });

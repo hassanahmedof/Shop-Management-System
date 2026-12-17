@@ -91,6 +91,7 @@ import type {
 } from '../types/shop';
 import { getKarachiDateIso, getMonthKey, getPreviousMonthKey } from '../utils/formatters';
 import { recordPerfMetric, startPerfTimer } from '../utils/perfMonitor';
+import { getSafeUserErrorMessage, isQuotaExhaustedError } from '../utils/userErrorMessage';
 import {
   buildPolicyEnforcedResolution,
   classifySheetsSyncError,
@@ -2085,13 +2086,21 @@ export function GoogleSheetsSyncProvider({
         }
 
         const msg = err instanceof Error ? err.message : 'Google Sheets background sync failed.';
+        const isDbQuotaExhausted = isQuotaExhaustedError(err);
+        const safeSummary = isDbQuotaExhausted
+          ? getSafeUserErrorMessage(err, 'Database daily quota is full.')
+          : undefined;
         const resolution = classifySheetsSyncError({
-          message: msg,
+          message: safeSummary || msg,
           serviceAccountConfigured: capabilitiesRef.current.serviceAccountConfigured,
           serviceAccountEmail: capabilitiesRef.current.serviceAccountEmail,
           serviceAccountStatus: capabilitiesRef.current.serviceAccountStatus,
           serviceAccountDiagnostic: capabilitiesRef.current.serviceAccountDiagnostic,
         });
+        if (safeSummary) {
+          resolution.summary = safeSummary;
+          resolution.retryable = false;
+        }
         const isAuthErr =
           resolution.code === 'token_expired' ||
           resolution.code === 'token_missing' ||
@@ -2103,13 +2112,14 @@ export function GoogleSheetsSyncProvider({
           coveredBgTaskIds,
           resolution.summary,
           {
-            deferWithoutPenalty: isAuthErr,
+            deferWithoutPenalty: isAuthErr && !isDbQuotaExhausted,
+            forcePermanentFail: isDbQuotaExhausted,
           }
         );
 
         await persistPendingJob(
           tabsToSync,
-          isAuthErr ? 'pending' : 'failed',
+          isAuthErr && !isDbQuotaExhausted ? 'pending' : 'failed',
           resolution.summary,
           attempt + 1
         );
@@ -2126,7 +2136,7 @@ export function GoogleSheetsSyncProvider({
         setLocalErrorResolution(resolution);
         recordSyncFailure();
 
-        if (!isAuthErr && nextRetryAt !== null) {
+        if (!isDbQuotaExhausted && !isAuthErr && nextRetryAt !== null) {
           const delayMs = Math.max(1500, nextRetryAt - Date.now());
           retryTimerRef.current = window.setTimeout(() => {
             void executeSync(tabsToSync, {
@@ -2134,7 +2144,7 @@ export function GoogleSheetsSyncProvider({
               forceFullChunked: options?.forceFullChunked,
             });
           }, delayMs);
-        } else if (!isAuthErr && attempt < 3) {
+        } else if (!isDbQuotaExhausted && !isAuthErr && attempt < 3) {
           const delayMs = [5000, 15000, 45000][attempt] || 45000;
           retryTimerRef.current = window.setTimeout(() => {
             void executeSync(tabsToSync, {

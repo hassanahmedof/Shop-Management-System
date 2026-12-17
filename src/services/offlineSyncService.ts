@@ -23,6 +23,12 @@ import {
   roundStockQty,
   sanitizePositiveRuleQty,
 } from '../utils/packaging';
+import {
+  getSafeUserErrorMessage,
+  isPermissionDeniedError,
+  isQuotaExhaustedError,
+  QUOTA_EXHAUSTED_USER_MESSAGE,
+} from '../utils/userErrorMessage';
 import { createStaffSale, toDeterministicStaffSaleId } from './staffService';
 
 const SESSION_CACHE_PREFIX = 'cm_offline_staff_session_';
@@ -141,6 +147,10 @@ function evictNonCriticalCaches(): void {
 }
 
 export function isNetworkOrOfflineError(err: unknown): boolean {
+  if (isQuotaExhaustedError(err) || isPermissionDeniedError(err)) {
+    return false;
+  }
+
   const code =
     typeof err === 'object' && err !== null && 'code' in err
       ? String((err as { code?: unknown }).code || '').toLowerCase()
@@ -817,6 +827,17 @@ export async function syncQueuedOfflineSales(
         options?.onQueueUpdated?.(queue);
         syncedCount += 1;
       } catch (err) {
+        if (isQuotaExhaustedError(err)) {
+          queue = updateQueuedOfflineSale(shopId, staff.authUid, item.localId, {
+            syncStatus: 'failed',
+            lastError: QUOTA_EXHAUSTED_USER_MESSAGE,
+            retryCount: item.retryCount + 1,
+          });
+          options?.onQueueUpdated?.(queue);
+          failedCount += 1;
+          break;
+        }
+
         if (isNetworkOrOfflineError(err)) {
           queue = updateQueuedOfflineSale(shopId, staff.authUid, item.localId, {
             syncStatus: 'pending',
@@ -827,7 +848,7 @@ export async function syncQueuedOfflineSales(
           break;
         }
 
-        const msg = err instanceof Error ? err.message : 'Failed to sync sale.';
+        const msg = getSafeUserErrorMessage(err, 'Failed to sync sale.');
         queue = updateQueuedOfflineSale(shopId, staff.authUid, item.localId, {
           syncStatus: 'failed',
           lastError: msg,

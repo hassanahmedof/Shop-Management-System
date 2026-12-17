@@ -40,6 +40,11 @@ import {
   pluralizeUnit,
   roundStockQty,
 } from '../utils/packaging';
+import {
+  getSafeUserErrorMessage,
+  isPermissionDeniedError,
+  isQuotaExhaustedError,
+} from '../utils/userErrorMessage';
 
 interface PurchaseRowDraft {
   key: string;
@@ -443,23 +448,13 @@ export function PurchasesPage() {
   };
 
   const formatPurchaseSaveError = (err: unknown, hasSellPriceEdit: boolean): string => {
-    const rawMsg = err instanceof Error ? err.message : 'Failed to save purchase.';
-    let displayMsg = rawMsg;
-    try {
-      const parsed = JSON.parse(rawMsg) as { error?: string };
-      if (parsed && typeof parsed.error === 'string' && parsed.error) {
-        displayMsg = parsed.error;
-      }
-    } catch {
-      // Plain error message
+    if (isQuotaExhaustedError(err)) {
+      return getSafeUserErrorMessage(err, 'Failed to save purchase.');
     }
-    if (
-      hasSellPriceEdit &&
-      /Missing or insufficient permissions|permission-denied/i.test(displayMsg)
-    ) {
-      return 'Cannot update sell price during purchase because the updated firestore.rules have not been deployed to Firebase yet. Deploy firestore.rules in Firebase Console, or keep the existing sell price unchanged to save this purchase.';
+    if (hasSellPriceEdit && isPermissionDeniedError(err)) {
+      return 'You do not have permission to update product sell prices during purchase. Keep the existing sell price unchanged to save this purchase.';
     }
-    return displayMsg;
+    return getSafeUserErrorMessage(err, 'Failed to save purchase.');
   };
 
   const handleSavePurchase = async (e: React.FormEvent) => {
@@ -598,7 +593,7 @@ export function PurchasesPage() {
       setNewSupAddress('');
       setShowNewSupplier(false);
     } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Failed to create supplier.';
+      const msg = getSafeUserErrorMessage(err, 'Failed to create supplier.');
       setError(msg);
       showToast({
         title: 'Supplier Not Added',
@@ -663,7 +658,7 @@ export function PurchasesPage() {
         tone: 'success',
       });
     } catch (err) {
-      setSettleErr(err instanceof Error ? err.message : 'Failed to record payment.');
+      setSettleErr(getSafeUserErrorMessage(err, 'Failed to record payment.'));
     } finally {
       settlingLockRef.current = false;
       setSettling(false);
@@ -870,7 +865,7 @@ export function PurchasesPage() {
         tone: 'success',
       });
     } catch (err) {
-      setReturnErr(err instanceof Error ? err.message : 'Failed to record purchase return.');
+      setReturnErr(getSafeUserErrorMessage(err, 'Failed to record purchase return.'));
     } finally {
       returnLockRef.current = false;
       setSubmittingReturn(false);
@@ -896,7 +891,7 @@ export function PurchasesPage() {
         tone: 'success',
       });
     } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Failed to cancel purchase.';
+      const msg = getSafeUserErrorMessage(err, 'Failed to cancel purchase.');
       setError(msg);
       showToast({
         title: 'Cannot cancel purchase',

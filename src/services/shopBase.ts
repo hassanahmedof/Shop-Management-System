@@ -6,6 +6,7 @@ import {
 } from 'firebase/firestore';
 import { db } from '../lib/firebase';
 import type { Product } from '../types/shop';
+import { isQuotaExhaustedError } from '../utils/userErrorMessage';
 
 export const STOREFRONT_META_SIG_PREFIX = 'cm_storefront_meta_sig_v1_';
 
@@ -106,6 +107,9 @@ export async function withOfflineRetry<T>(fn: () => Promise<T>, retries = 2): Pr
       return await fn();
     } catch (err) {
       lastErr = err;
+      if (isQuotaExhaustedError(err)) {
+        throw err;
+      }
       const msg = err instanceof Error ? err.message.toLowerCase() : String(err).toLowerCase();
       const code =
         typeof err === 'object' && err !== null && 'code' in err ? String((err as { code: unknown }).code) : '';

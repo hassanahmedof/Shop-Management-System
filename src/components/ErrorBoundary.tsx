@@ -1,6 +1,7 @@
 import type { ErrorInfo, ReactNode } from 'react';
 import { Component } from 'react';
 import { AlertTriangle, RotateCcw } from 'lucide-react';
+import { getSafeUserErrorMessage } from '../utils/userErrorMessage';
 
 interface Props {
   children: ReactNode;
@@ -30,15 +31,10 @@ export class ErrorBoundary extends Component<Props, State> {
 
   public render() {
     if (this.state.hasError) {
-      let friendly = this.state.message;
-      try {
-        const parsed = JSON.parse(this.state.message);
-        if (parsed && parsed.error) {
-          friendly = `${parsed.error} (${parsed.operationType || 'operation'} on ${parsed.path || 'database'})`;
-        }
-      } catch {
-        // Not JSON, keep message
-      }
+      const friendly = getSafeUserErrorMessage(
+        this.state.message,
+        'Unable to load shop data right now. Please reload and try again.'
+      );
 
       return (
         <div className="min-h-screen bg-[var(--cm-bg-app)] flex items-center justify-center p-6">

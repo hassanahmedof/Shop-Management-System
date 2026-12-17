@@ -1,4 +1,4 @@
-import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import type { ReactNode } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { BrandManagerSection } from '../components/BrandManagerSection';
@@ -24,6 +24,7 @@ import type {
   WebsiteOrderItem,
 } from '../types/shop';
 import { getKarachiDateIso } from '../utils/formatters';
+import { QUOTA_EXHAUSTED_USER_MESSAGE } from '../utils/userErrorMessage';
 
 interface Deferred<T> {
   promise: Promise<T>;
@@ -55,9 +56,11 @@ const mockStore = vi.hoisted(() => ({
   websiteOrders: [] as WebsiteOrder[],
   toastCalls: [] as Array<{ title?: string; message?: string; tone?: string }>,
   cancelPurchase: vi.fn<() => Promise<void>>(async () => undefined),
+  createPurchase: vi.fn<() => Promise<string>>(async () => 'po_new'),
   settlePurchaseBalance: vi.fn<() => Promise<void>>(async () => undefined),
   createSupplier: vi.fn(async () => 'sup_new'),
   updateSupplier: vi.fn<() => Promise<void>>(async () => undefined),
+  createSale: vi.fn<() => Promise<string>>(async () => 'sale_new'),
   cancelSale: vi.fn<() => Promise<void>>(async () => undefined),
   editSale: vi.fn<() => Promise<void>>(async () => undefined),
   createExpense: vi.fn(async () => 'exp_new'),
@@ -203,6 +206,7 @@ vi.mock('../services/purchasesService', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../services/purchasesService')>();
   return {
     ...actual,
+    createPurchase: (...args: unknown[]) => mockStore.createPurchase(...(args as [])),
     cancelPurchase: (...args: unknown[]) => mockStore.cancelPurchase(...(args as [])),
     settlePurchaseBalance: (...args: unknown[]) => mockStore.settlePurchaseBalance(...(args as [])),
   };
@@ -221,6 +225,7 @@ vi.mock('../services/salesService', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../services/salesService')>();
   return {
     ...actual,
+    createSale: (...args: unknown[]) => mockStore.createSale(...(args as [])),
     cancelSale: (...args: unknown[]) => mockStore.cancelSale(...(args as [])),
     editSale: (...args: unknown[]) => mockStore.editSale(...(args as [])),
   };
@@ -1012,5 +1017,142 @@ describe('Duplicate-click protection across CareMart pages and modals', () => {
     await waitFor(() => {
       expect(delCatBtn.disabled).toBe(false);
     });
+  });
+
+  it('SalesPage: prevents duplicate Save Sale submissions, sanitizes raw quota JSON, and preserves cart & notes on failure', async () => {
+    const saveDeferred = createDeferred<string>();
+    mockStore.createSale.mockReturnValueOnce(saveDeferred.promise);
+    Element.prototype.scrollIntoView = vi.fn();
+    Object.defineProperty(window, 'matchMedia', {
+      writable: true,
+      value: vi.fn().mockImplementation((query: string) => ({
+        matches: !query.includes('max-width'),
+        media: query,
+        onchange: null,
+        addEventListener: vi.fn(),
+        removeEventListener: vi.fn(),
+        addListener: vi.fn(),
+        removeListener: vi.fn(),
+        dispatchEvent: vi.fn(),
+      })),
+    });
+
+    render(<SalesPage />);
+
+    // Add a product via Quick Add Product search
+    const searchInput = document.getElementById('quick-add-product-search') as HTMLInputElement;
+    fireEvent.focus(searchInput);
+    fireEvent.change(searchInput, { target: { value: 'LEO Baby Wipes' } });
+    const listbox = await screen.findByRole('listbox');
+    const productOption = within(listbox).getByRole('button', { name: /LEO/i });
+    fireEvent.click(productOption);
+
+    const noteInput = document.getElementById('sale-notes') as HTMLInputElement;
+    fireEvent.change(noteInput, { target: { value: 'Preserve me on quota error' } });
+
+    const saveBtn = screen.getByRole('button', { name: /^Save Sale$/i }) as HTMLButtonElement;
+    fireEvent.click(saveBtn);
+    fireEvent.click(saveBtn);
+
+    expect(mockStore.createSale).toHaveBeenCalledTimes(1);
+    expect(saveBtn.disabled).toBe(true);
+    expect(saveBtn.textContent).toContain('Saving Sale...');
+
+    await act(async () => {
+      saveDeferred.reject(
+        new Error(
+          JSON.stringify({
+            error: '8 RESOURCE_EXHAUSTED: Quota exceeded',
+            operationType: 'write',
+            path: 'shops/owner_1/sales/sale_abc',
+            authInfo: { userId: 'owner_1', email: 'owner@caremart.pk' },
+          })
+        )
+      );
+    });
+
+    await waitFor(() => {
+      expect(saveBtn.disabled).toBe(false);
+    });
+    expect(screen.getByText(QUOTA_EXHAUSTED_USER_MESSAGE)).toBeTruthy();
+    expect(screen.queryByText(/authInfo/i)).toBeNull();
+    expect(screen.queryByText(/shops\/owner_1/i)).toBeNull();
+    // Cart item & notes preserved after failure
+    expect((document.getElementById('sale-notes') as HTMLInputElement).value).toBe(
+      'Preserve me on quota error'
+    );
+    expect(screen.getByRole('button', { name: /Clear All \(1\)/i })).toBeTruthy();
+  });
+
+  it('PurchasesPage: prevents duplicate Save Purchase submissions, sanitizes raw quota JSON, and preserves rows & notes on failure', async () => {
+    const saveDeferred = createDeferred<string>();
+    mockStore.createPurchase.mockReturnValueOnce(saveDeferred.promise);
+    Element.prototype.scrollIntoView = vi.fn();
+
+    render(<PurchasesPage />);
+
+    // Select supplier
+    const supTrigger = screen.getByLabelText('Select supplier');
+    fireEvent.click(supTrigger);
+    fireEvent.focus(supTrigger);
+    const supListboxes = screen.getAllByRole('listbox');
+    fireEvent.click(
+      within(supListboxes[supListboxes.length - 1]).getByRole('button', {
+        name: /Metro Distributors/i,
+      })
+    );
+
+    // Quick add product
+    const prodTrigger = screen.getByLabelText('Quick add purchase product');
+    fireEvent.click(prodTrigger);
+    fireEvent.focus(prodTrigger);
+    const prodListboxes = screen.getAllByRole('listbox');
+    fireEvent.click(
+      within(prodListboxes[prodListboxes.length - 1]).getByRole('button', {
+        name: /LEO Baby Wipes/i,
+      })
+    );
+
+    const noteInput = screen.getByPlaceholderText(
+      'Invoice reference or delivery details'
+    ) as HTMLInputElement;
+    fireEvent.change(noteInput, { target: { value: 'Keep PO draft on failure' } });
+
+    const saveBtn = screen.getByRole('button', { name: /^Save Purchase$/i }) as HTMLButtonElement;
+    fireEvent.click(saveBtn);
+    fireEvent.click(saveBtn);
+
+    expect(mockStore.createPurchase).toHaveBeenCalledTimes(1);
+    expect(saveBtn.disabled).toBe(true);
+    expect(saveBtn.textContent).toContain('Saving...');
+
+    await act(async () => {
+      saveDeferred.reject(
+        new Error(
+          JSON.stringify({
+            error: 'Firestore read failed (429).',
+            operationType: 'write',
+            path: 'shops/owner_1/purchases/po_abc',
+            authInfo: { userId: 'owner_1', email: 'owner@caremart.pk' },
+          })
+        )
+      );
+    });
+
+    await waitFor(() => {
+      expect(saveBtn.disabled).toBe(false);
+    });
+    expect(screen.getByText(QUOTA_EXHAUSTED_USER_MESSAGE)).toBeTruthy();
+    expect(screen.queryByText(/authInfo/i)).toBeNull();
+    expect(screen.queryByText(/shops\/owner_1/i)).toBeNull();
+    // Purchased row & notes preserved after failure
+    expect(
+      (
+        screen.getByPlaceholderText(
+          'Invoice reference or delivery details'
+        ) as HTMLInputElement
+      ).value
+    ).toBe('Keep PO draft on failure');
+    expect(screen.getByText(/Purchased Items \(1\)/i)).toBeTruthy();
   });
 });

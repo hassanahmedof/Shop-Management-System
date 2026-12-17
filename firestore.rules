@@ -1279,7 +1279,7 @@ service cloud.firestore {
         && data.customerPhone is string && data.customerPhone.size() >= 7 && data.customerPhone.size() <= 24
         && data.customerPhone.matches('^[0-9+\\-() ]{7,24}$')
         && data.customerAddress is string && data.customerAddress.size() >= 5 && data.customerAddress.size() <= 400
-        && data.customerNotes is string && data.customerNotes.size() <= 500
+        && (!('customerNotes' in data) || data.customerNotes == null || (data.customerNotes is string && data.customerNotes.size() <= 500))
         && data.paymentMethod == 'Cash on Delivery'
         && data.itemCount is number && data.itemCount >= 1 && data.itemCount <= 50
         && data.totalQuantity is number && data.totalQuantity > 0 && data.totalQuantity <= 100000
@@ -1296,7 +1296,7 @@ service cloud.firestore {
     function isValidWebsiteOrderCreate(data, shopId) {
       return data.keys().hasAll([
           'ownerUid', 'shopId', 'orderNumber', 'customerName', 'customerPhone',
-          'customerAddress', 'customerNotes', 'paymentMethod', 'status',
+          'customerAddress', 'paymentMethod', 'status',
           'itemCount', 'totalQuantity', 'subtotal', 'deliveryFee',
           'totalAmount', 'createdAt', 'updatedAt'
         ])
@@ -1316,7 +1316,7 @@ service cloud.firestore {
     function isValidWebsiteOrderUpdate(data, shopId) {
       return data.keys().hasAll([
           'ownerUid', 'shopId', 'orderNumber', 'customerName', 'customerPhone',
-          'customerAddress', 'customerNotes', 'paymentMethod', 'status',
+          'customerAddress', 'paymentMethod', 'status',
           'itemCount', 'totalQuantity', 'subtotal', 'deliveryFee',
           'totalAmount', 'createdAt', 'updatedAt'
         ])
@@ -2459,7 +2459,10 @@ service cloud.firestore {
           && incoming().customerName == existing().customerName
           && incoming().customerPhone == existing().customerPhone
           && incoming().customerAddress == existing().customerAddress
-          && incoming().customerNotes == existing().customerNotes
+          && (
+            (!('customerNotes' in incoming()) && !('customerNotes' in existing())) ||
+            ('customerNotes' in incoming() && 'customerNotes' in existing() && incoming().customerNotes == existing().customerNotes)
+          )
           && incoming().paymentMethod == existing().paymentMethod
           && (!('items' in incoming()) || ('items' in existing() && incoming().items == existing().items))
           && incoming().itemCount == existing().itemCount

@@ -184,6 +184,13 @@ describe('firestore.rules security invariants & lookup optimizations', () => {
     );
     expect(ordersList).toContain('isOwner(shopId)');
     expect(ordersList).toContain('staffCanAddSales(shopId)');
+    const ordersUpdate = ordersBlock.slice(
+      ordersBlock.indexOf('allow update:'),
+      ordersBlock.indexOf(';', ordersBlock.indexOf('allow update:'))
+    );
+    expect(ordersUpdate).toContain("!('customerNotes' in incoming()) && !('customerNotes' in existing())");
+    expect(ordersUpdate).toContain("'status', 'outForDeliveryAt', 'updatedAt'");
+    expect(ordersUpdate).toContain("'status', 'deliveredAt', 'updatedAt'");
     const orderItemsBlock = extractBlock(ordersBlock, /match \/items\/\{itemId\}/);
     const itemsGet = orderItemsBlock.slice(
       orderItemsBlock.indexOf('allow get:'),

@@ -998,7 +998,7 @@
       },
       "required": [
         "ownerUid", "shopId", "orderNumber", "customerName", "customerPhone", "customerAddress",
-        "customerNotes", "paymentMethod", "status", "itemCount", "totalQuantity",
+        "paymentMethod", "status", "itemCount", "totalQuantity",
         "subtotal", "deliveryFee", "totalAmount", "createdAt", "updatedAt"
       ]
     },

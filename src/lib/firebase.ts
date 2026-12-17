@@ -10,6 +10,15 @@ import {
   persistentLocalCache,
   persistentMultipleTabManager,
 } from 'firebase/firestore';
+import {
+  isNetworkConnectionError,
+  isPermissionDeniedError,
+  isQuotaExhaustedError,
+  NETWORK_ERROR_USER_MESSAGE,
+  PERMISSION_DENIED_USER_MESSAGE,
+  QUOTA_EXHAUSTED_USER_MESSAGE,
+} from '../utils/userErrorMessage';
+
 interface FirebaseWebConfig {
   projectId: string;
   appId: string;
@@ -224,13 +233,59 @@ export interface FirestoreErrorInfo {
   };
 }
 
+function toSafeFirestoreUserErrorMessage(error: unknown, fallbackMessage?: string): string {
+  if (isQuotaExhaustedError(error) || (fallbackMessage && isQuotaExhaustedError(fallbackMessage))) {
+    return QUOTA_EXHAUSTED_USER_MESSAGE;
+  }
+  if (isPermissionDeniedError(error) || (fallbackMessage && isPermissionDeniedError(fallbackMessage))) {
+    return PERMISSION_DENIED_USER_MESSAGE;
+  }
+  if (isNetworkConnectionError(error) || (fallbackMessage && isNetworkConnectionError(fallbackMessage))) {
+    return NETWORK_ERROR_USER_MESSAGE;
+  }
+
+  const code =
+    typeof error === 'object' && error !== null && 'code' in error
+      ? String((error as { code?: unknown }).code || '').toLowerCase()
+      : '';
+  const msg = `${error instanceof Error ? error.message : typeof error === 'string' ? error : ''} ${fallbackMessage || ''}`.toLowerCase();
+
+  if (code.includes('resource-exhausted') || msg.includes('quota exceeded') || msg.includes('429')) {
+    return QUOTA_EXHAUSTED_USER_MESSAGE;
+  }
+  if (code.includes('permission-denied') || msg.includes('missing or insufficient permissions') || code.includes('403')) {
+    return PERMISSION_DENIED_USER_MESSAGE;
+  }
+  if (
+    code.includes('unavailable') ||
+    code.includes('aborted') ||
+    msg.includes('unavailable') ||
+    msg.includes('aborted') ||
+    msg.includes('network') ||
+    msg.includes('connection')
+  ) {
+    return NETWORK_ERROR_USER_MESSAGE;
+  }
+
+  return 'Firestore operation failed. Please try again.';
+}
+
 export function handleFirestoreError(
   error: unknown,
   operationType: OperationType,
   path: string | null
 ): never {
+  const rawErrorMessage =
+    error instanceof Error
+      ? error.message
+      : typeof error === 'string'
+        ? error
+        : typeof error === 'object' && error !== null && 'message' in error && (error as { message?: unknown }).message
+          ? String((error as { message?: unknown }).message)
+          : String(error);
+
   const errInfo: FirestoreErrorInfo = {
-    error: error instanceof Error ? error.message : String(error),
+    error: rawErrorMessage,
     authInfo: {
       userId: auth.currentUser?.uid,
       email: auth.currentUser?.email,
@@ -247,7 +302,7 @@ export function handleFirestoreError(
     path,
   };
   console.error('Firestore Error: ', JSON.stringify(errInfo));
-  throw new Error(JSON.stringify(errInfo));
+  throw new Error(toSafeFirestoreUserErrorMessage(error, errInfo.error));
 }
 
 // Explicit manual debug helper only (not auto-run on module load)

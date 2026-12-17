@@ -206,10 +206,10 @@ describe('Group 1 scalability optimizations', () => {
   });
 
   it('exports expected Group 1 bounded limits, PKT day range helper, and deduplicating merge helper', () => {
-    expect(AUDIT_LOGS_LIVE_LIMIT).toBe(30);
+    expect(AUDIT_LOGS_LIVE_LIMIT).toBe(10);
     expect(BACKUPS_LIVE_LIMIT).toBe(10);
-    expect(STOCK_ADJUSTMENTS_LIVE_LIMIT).toBe(30);
-    expect(STAFF_SALES_LIVE_LIMIT).toBe(30);
+    expect(STOCK_ADJUSTMENTS_LIVE_LIMIT).toBe(10);
+    expect(STAFF_SALES_LIVE_LIMIT).toBe(10);
     expect(ACTIVE_WEBSITE_ORDER_STATUSES).toEqual([
       'Pending Confirmation',
       'Confirmed',

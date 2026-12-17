@@ -48,7 +48,7 @@ import { isNetworkOrOfflineError } from './offlineSyncService';
 export const ENABLE_GROUP2_WINDOWING = true;
 export const ENABLE_GROUP2_SHEETS_DELTA = true;
 
-export const GROUP2_HOT_WINDOW_DAYS = 30;
+export const GROUP2_HOT_WINDOW_DAYS = 7;
 export const DEFAULT_CURSOR_PAGE_SIZE = 50;
 export const EXPORT_PAGINATION_SIZE = 500;
 export const RANGE_QUERY_PAGE_SIZE = 1000;

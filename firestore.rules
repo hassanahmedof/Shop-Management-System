@@ -1314,33 +1314,34 @@ service cloud.firestore {
     }
 
     function isValidWebsiteOrderUpdate(data, shopId) {
-      return data.keys().hasAll([
-          'ownerUid', 'shopId', 'orderNumber', 'customerName', 'customerPhone',
-          'customerAddress', 'paymentMethod', 'status',
-          'itemCount', 'totalQuantity', 'subtotal', 'deliveryFee',
-          'totalAmount', 'createdAt', 'updatedAt'
-        ])
-        && data.keys().hasOnly([
-          'ownerUid', 'shopId', 'orderNumber', 'customerName', 'customerPhone',
-          'customerAddress', 'customerNotes', 'paymentMethod', 'status',
-          'items', 'itemCount', 'totalQuantity', 'subtotal', 'deliveryFee',
-          'totalAmount', 'linkedSaleId', 'linkedSaleNumber', 'rejectionReason',
-          'confirmedBy', 'confirmedByName', 'confirmedAt', 'outForDeliveryAt',
-          'deliveredAt', 'cancelledAt', 'createdAt', 'updatedAt'
-        ])
+      return data.keys().hasAll(['ownerUid', 'status', 'updatedAt'])
+        && data.ownerUid is string && data.ownerUid == shopId && data.ownerUid.size() <= 128
+        && (!('shopId' in data) || data.shopId == null || (data.shopId is string && data.shopId == shopId && data.shopId.size() <= 128))
+        && (!('orderNumber' in data) || data.orderNumber == null || (data.orderNumber is string && data.orderNumber.size() >= 1 && data.orderNumber.size() <= 100))
+        && (!('customerName' in data) || data.customerName == null || (data.customerName is string && data.customerName.size() >= 1 && data.customerName.size() <= 150))
+        && (!('customerPhone' in data) || data.customerPhone == null || (data.customerPhone is string && data.customerPhone.size() <= 40))
+        && (!('customerAddress' in data) || data.customerAddress == null || (data.customerAddress is string && data.customerAddress.size() <= 600))
+        && (!('customerNotes' in data) || data.customerNotes == null || (data.customerNotes is string && data.customerNotes.size() <= 500))
+        && (!('paymentMethod' in data) || data.paymentMethod == null || (data.paymentMethod is string && data.paymentMethod.size() >= 1 && data.paymentMethod.size() <= 60))
         && data.status is string && data.status in [
           'Pending Confirmation', 'Confirmed', 'Out for Delivery', 'Delivered', 'Cancelled/Rejected'
         ]
-        && (!('linkedSaleId' in data) || (data.linkedSaleId is string && isValidId(data.linkedSaleId)))
-        && (!('linkedSaleNumber' in data) || (data.linkedSaleNumber is string && data.linkedSaleNumber.size() >= 1 && data.linkedSaleNumber.size() <= 40))
-        && (!('rejectionReason' in data) || (data.rejectionReason is string && data.rejectionReason.size() >= 1 && data.rejectionReason.size() <= 300))
-        && (!('confirmedBy' in data) || (data.confirmedBy is string && data.confirmedBy.size() >= 1 && data.confirmedBy.size() <= 128))
-        && (!('confirmedByName' in data) || (data.confirmedByName is string && data.confirmedByName.size() >= 1 && data.confirmedByName.size() <= 120))
-        && (!('confirmedAt' in data) || data.confirmedAt is timestamp)
-        && (!('outForDeliveryAt' in data) || data.outForDeliveryAt is timestamp)
-        && (!('deliveredAt' in data) || data.deliveredAt is timestamp)
-        && (!('cancelledAt' in data) || data.cancelledAt is timestamp)
-        && isValidWebsiteOrderCore(data, shopId);
+        && (!('itemCount' in data) || data.itemCount == null || (data.itemCount is number && data.itemCount >= 0 && data.itemCount <= 500))
+        && (!('totalQuantity' in data) || data.totalQuantity == null || (data.totalQuantity is number && data.totalQuantity >= 0 && data.totalQuantity <= 1000000))
+        && (!('subtotal' in data) || data.subtotal == null || (data.subtotal is number && data.subtotal >= 0 && data.subtotal <= 10000000))
+        && (!('deliveryFee' in data) || data.deliveryFee == null || (data.deliveryFee is number && data.deliveryFee >= 0 && data.deliveryFee <= 100000))
+        && (!('totalAmount' in data) || data.totalAmount == null || (data.totalAmount is number && data.totalAmount >= 0 && data.totalAmount <= 10100000))
+        && (!('linkedSaleId' in data) || data.linkedSaleId == null || data.linkedSaleId == '' || (data.linkedSaleId is string && isValidId(data.linkedSaleId)))
+        && (!('linkedSaleNumber' in data) || data.linkedSaleNumber == null || data.linkedSaleNumber == '' || (data.linkedSaleNumber is string && data.linkedSaleNumber.size() <= 60))
+        && (!('rejectionReason' in data) || data.rejectionReason == null || data.rejectionReason == '' || (data.rejectionReason is string && data.rejectionReason.size() <= 300))
+        && (!('confirmedBy' in data) || data.confirmedBy == null || data.confirmedBy == '' || (data.confirmedBy is string && data.confirmedBy.size() <= 128))
+        && (!('confirmedByName' in data) || data.confirmedByName == null || data.confirmedByName == '' || (data.confirmedByName is string && data.confirmedByName.size() <= 120))
+        && (!('confirmedAt' in data) || data.confirmedAt == null || data.confirmedAt is timestamp || (data.confirmedAt is string && data.confirmedAt.size() <= 64))
+        && (!('outForDeliveryAt' in data) || data.outForDeliveryAt == null || data.outForDeliveryAt is timestamp || (data.outForDeliveryAt is string && data.outForDeliveryAt.size() <= 64))
+        && (!('deliveredAt' in data) || data.deliveredAt == null || data.deliveredAt is timestamp || (data.deliveredAt is string && data.deliveredAt.size() <= 64))
+        && (!('cancelledAt' in data) || data.cancelledAt == null || data.cancelledAt is timestamp || (data.cancelledAt is string && data.cancelledAt.size() <= 64))
+        && (!('createdAt' in data) || data.createdAt == null || data.createdAt is timestamp || (data.createdAt is string && data.createdAt.size() <= 64))
+        && data.updatedAt is timestamp;
     }
 
     // ------------------------------------------------------------------
@@ -2454,23 +2455,59 @@ service cloud.firestore {
           && isValidWebsiteOrderUpdate(incoming(), shopId)
           && existing().ownerUid == shopId
           && incoming().ownerUid == existing().ownerUid
-          && incoming().shopId == existing().shopId
-          && incoming().orderNumber == existing().orderNumber
-          && incoming().customerName == existing().customerName
-          && incoming().customerPhone == existing().customerPhone
-          && incoming().customerAddress == existing().customerAddress
+          && (
+            (!('shopId' in incoming()) && !('shopId' in existing())) ||
+            ('shopId' in incoming() && 'shopId' in existing() && incoming().shopId == existing().shopId)
+          )
+          && (
+            (!('orderNumber' in incoming()) && !('orderNumber' in existing())) ||
+            ('orderNumber' in incoming() && 'orderNumber' in existing() && incoming().orderNumber == existing().orderNumber)
+          )
+          && (
+            (!('customerName' in incoming()) && !('customerName' in existing())) ||
+            ('customerName' in incoming() && 'customerName' in existing() && incoming().customerName == existing().customerName)
+          )
+          && (
+            (!('customerPhone' in incoming()) && !('customerPhone' in existing())) ||
+            ('customerPhone' in incoming() && 'customerPhone' in existing() && incoming().customerPhone == existing().customerPhone)
+          )
+          && (
+            (!('customerAddress' in incoming()) && !('customerAddress' in existing())) ||
+            ('customerAddress' in incoming() && 'customerAddress' in existing() && incoming().customerAddress == existing().customerAddress)
+          )
           && (
             (!('customerNotes' in incoming()) && !('customerNotes' in existing())) ||
             ('customerNotes' in incoming() && 'customerNotes' in existing() && incoming().customerNotes == existing().customerNotes)
           )
-          && incoming().paymentMethod == existing().paymentMethod
+          && (
+            (!('paymentMethod' in incoming()) && !('paymentMethod' in existing())) ||
+            ('paymentMethod' in incoming() && 'paymentMethod' in existing() && incoming().paymentMethod == existing().paymentMethod)
+          )
           && (!('items' in incoming()) || ('items' in existing() && incoming().items == existing().items))
-          && incoming().itemCount == existing().itemCount
-          && incoming().totalQuantity == existing().totalQuantity
-          && incoming().subtotal == existing().subtotal
-          && incoming().deliveryFee == existing().deliveryFee
-          && incoming().totalAmount == existing().totalAmount
-          && incoming().createdAt == existing().createdAt
+          && (
+            (!('itemCount' in incoming()) && !('itemCount' in existing())) ||
+            ('itemCount' in incoming() && 'itemCount' in existing() && incoming().itemCount == existing().itemCount)
+          )
+          && (
+            (!('totalQuantity' in incoming()) && !('totalQuantity' in existing())) ||
+            ('totalQuantity' in incoming() && 'totalQuantity' in existing() && incoming().totalQuantity == existing().totalQuantity)
+          )
+          && (
+            (!('subtotal' in incoming()) && !('subtotal' in existing())) ||
+            ('subtotal' in incoming() && 'subtotal' in existing() && incoming().subtotal == existing().subtotal)
+          )
+          && (
+            (!('deliveryFee' in incoming()) && !('deliveryFee' in existing())) ||
+            ('deliveryFee' in incoming() && 'deliveryFee' in existing() && incoming().deliveryFee == existing().deliveryFee)
+          )
+          && (
+            (!('totalAmount' in incoming()) && !('totalAmount' in existing())) ||
+            ('totalAmount' in incoming() && 'totalAmount' in existing() && incoming().totalAmount == existing().totalAmount)
+          )
+          && (
+            (!('createdAt' in incoming()) && !('createdAt' in existing())) ||
+            ('createdAt' in incoming() && 'createdAt' in existing() && incoming().createdAt == existing().createdAt)
+          )
           && incoming().updatedAt == request.time
           && (
             (
@@ -2481,6 +2518,19 @@ service cloud.firestore {
                 'status', 'linkedSaleId', 'linkedSaleNumber', 'confirmedBy', 'confirmedByName', 'confirmedAt', 'updatedAt'
               ])
               && ('linkedSaleId' in incoming())
+              && incoming().linkedSaleId is string
+              && isValidId(incoming().linkedSaleId)
+              && ('linkedSaleNumber' in incoming())
+              && incoming().linkedSaleNumber is string
+              && incoming().linkedSaleNumber.size() >= 1
+              && ('confirmedBy' in incoming())
+              && incoming().confirmedBy is string
+              && incoming().confirmedBy.size() >= 1
+              && ('confirmedByName' in incoming())
+              && incoming().confirmedByName is string
+              && incoming().confirmedByName.size() >= 1
+              && ('confirmedAt' in incoming())
+              && incoming().confirmedAt == request.time
               && existsAfter(/databases/$(database)/documents/shops/$(shopId)/sales/$(incoming().linkedSaleId))
             ) ||
             (
@@ -2490,6 +2540,12 @@ service cloud.firestore {
               && incoming().diff(existing()).affectedKeys().hasOnly([
                 'status', 'rejectionReason', 'cancelledAt', 'updatedAt'
               ])
+              && ('rejectionReason' in incoming())
+              && incoming().rejectionReason is string
+              && incoming().rejectionReason.size() >= 1
+              && incoming().rejectionReason.size() <= 300
+              && ('cancelledAt' in incoming())
+              && incoming().cancelledAt == request.time
             ) ||
             (
               (isOwner(shopId) || staffCanAddSales(shopId))
@@ -2498,6 +2554,8 @@ service cloud.firestore {
               && incoming().diff(existing()).affectedKeys().hasOnly([
                 'status', 'outForDeliveryAt', 'updatedAt'
               ])
+              && ('outForDeliveryAt' in incoming())
+              && incoming().outForDeliveryAt == request.time
             ) ||
             (
               (isOwner(shopId) || staffCanAddSales(shopId))
@@ -2506,6 +2564,8 @@ service cloud.firestore {
               && incoming().diff(existing()).affectedKeys().hasOnly([
                 'status', 'deliveredAt', 'updatedAt'
               ])
+              && ('deliveredAt' in incoming())
+              && incoming().deliveredAt == request.time
             )
           );
         allow delete: if false;

@@ -189,8 +189,16 @@ describe('firestore.rules security invariants & lookup optimizations', () => {
       ordersBlock.indexOf(';', ordersBlock.indexOf('allow update:'))
     );
     expect(ordersUpdate).toContain("!('customerNotes' in incoming()) && !('customerNotes' in existing())");
+    expect(ordersUpdate).toContain("!('shopId' in incoming()) && !('shopId' in existing())");
+    expect(ordersUpdate).toContain("!('deliveryFee' in incoming()) && !('deliveryFee' in existing())");
     expect(ordersUpdate).toContain("'status', 'outForDeliveryAt', 'updatedAt'");
+    expect(ordersUpdate).toContain('incoming().outForDeliveryAt == request.time');
     expect(ordersUpdate).toContain("'status', 'deliveredAt', 'updatedAt'");
+    expect(ordersUpdate).toContain('incoming().deliveredAt == request.time');
+
+    const orderUpdateFn = extractBlock(rulesText, /function isValidWebsiteOrderUpdate\(data, shopId\)/);
+    expect(orderUpdateFn).toContain("data.keys().hasAll(['ownerUid', 'status', 'updatedAt'])");
+    expect(orderUpdateFn).not.toContain('data.keys().hasOnly(');
     const orderItemsBlock = extractBlock(ordersBlock, /match \/items\/\{itemId\}/);
     const itemsGet = orderItemsBlock.slice(
       orderItemsBlock.indexOf('allow get:'),

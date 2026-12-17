@@ -58,10 +58,9 @@ service cloud.firestore {
     }
 
     function isAuthorizedAdminDoc(uid) {
-      return !exists(/databases/$(database)/documents/admins/$(uid)) || (
-        get(/databases/$(database)/documents/admins/$(uid)).data.role == 'owner'
-        && get(/databases/$(database)/documents/admins/$(uid)).data.email == request.auth.token.email.lower()
-      );
+      return exists(/databases/$(database)/documents/admins/$(uid))
+        && get(/databases/$(database)/documents/admins/$(uid)).data.role == 'owner'
+        && get(/databases/$(database)/documents/admins/$(uid)).data.email == request.auth.token.email.lower();
     }
 
     // Caller (isOwner) must verify isOwnerAuthUser() && isNotStaffAccount(request.auth.uid)

@@ -26,10 +26,10 @@ import type {
   WebsiteOrderStatus,
 } from '../types/shop';
 
-export const AUDIT_LOGS_LIVE_LIMIT = 100;
-export const BACKUPS_LIVE_LIMIT = 50;
-export const STOCK_ADJUSTMENTS_LIVE_LIMIT = 100;
-export const STAFF_SALES_LIVE_LIMIT = 100;
+export const AUDIT_LOGS_LIVE_LIMIT = 30;
+export const BACKUPS_LIVE_LIMIT = 10;
+export const STOCK_ADJUSTMENTS_LIVE_LIMIT = 30;
+export const STAFF_SALES_LIVE_LIMIT = 30;
 export const HISTORICAL_PAGE_SIZE = 50;
 
 export const ACTIVE_WEBSITE_ORDER_STATUSES: WebsiteOrderStatus[] = [

@@ -188,16 +188,19 @@ describe('firestore.rules security invariants & lookup optimizations', () => {
       ordersBlock.indexOf('allow update:'),
       ordersBlock.indexOf(';', ordersBlock.indexOf('allow update:'))
     );
-    expect(ordersUpdate).toContain("!('customerNotes' in incoming()) && !('customerNotes' in existing())");
-    expect(ordersUpdate).toContain("!('shopId' in incoming()) && !('shopId' in existing())");
-    expect(ordersUpdate).toContain("!('deliveryFee' in incoming()) && !('deliveryFee' in existing())");
+    expect(ordersUpdate).toContain('existing().ownerUid == shopId');
+    expect(ordersUpdate).toContain('incoming().ownerUid == existing().ownerUid');
+    expect(ordersUpdate).toContain('incoming().updatedAt == request.time');
     expect(ordersUpdate).toContain("'status', 'outForDeliveryAt', 'updatedAt'");
     expect(ordersUpdate).toContain('incoming().outForDeliveryAt == request.time');
     expect(ordersUpdate).toContain("'status', 'deliveredAt', 'updatedAt'");
     expect(ordersUpdate).toContain('incoming().deliveredAt == request.time');
+    // Ensure non-transition immutable fields are protected via affectedKeys().hasOnly(...) rather than redundant per-field checks
+    expect(ordersUpdate).not.toContain("!('shopId' in incoming()) && !('shopId' in existing())");
 
     const orderUpdateFn = extractBlock(rulesText, /function isValidWebsiteOrderUpdate\(data, shopId\)/);
     expect(orderUpdateFn).toContain("data.keys().hasAll(['ownerUid', 'status', 'updatedAt'])");
+    expect(orderUpdateFn).toContain("!('customerNotes' in data) || data.customerNotes == null");
     expect(orderUpdateFn).not.toContain('data.keys().hasOnly(');
     const orderItemsBlock = extractBlock(ordersBlock, /match \/items\/\{itemId\}/);
     const itemsGet = orderItemsBlock.slice(

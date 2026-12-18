@@ -1430,16 +1430,17 @@ export function ProductFormModal({
         import('firebase/storage'),
       ]);
       const storage = getStorage(getApp());
-      const fileBaseId =
-        activeEditing?.id ||
-        (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
-          ? crypto.randomUUID()
-          : `${Date.now()}_${Math.random().toString(36).slice(2, 10)}`);
-      const storagePath = `products/${fileBaseId}_${Date.now()}.${extension}`;
+      const slug = (form.name || activeEditing?.name || '')
+        .toLowerCase()
+        .replace(/[^a-z0-9]+/g, '-')
+        .replace(/^-+|-+$/g, '')
+        .slice(0, 80)
+        .replace(/-+$/g, '') || 'product';
+      const storagePath = `products/${slug}.${extension}`;
       const storageRef = ref(storage, storagePath);
       const uploadResult = await uploadBytes(storageRef, blob, {
         contentType,
-        cacheControl: 'public, max-age=31536000',
+        cacheControl: 'public, max-age=3600',
       });
       const downloadUrl = await getDownloadURL(uploadResult.ref);
 

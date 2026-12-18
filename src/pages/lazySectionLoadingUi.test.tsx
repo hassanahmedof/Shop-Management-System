@@ -2,6 +2,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-libra
 import type { ReactNode } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { AuditLog, BackupRecord, ExpenseCategory } from '../types/shop';
+import { addDaysToIso, getKarachiDateIso } from '../utils/formatters';
 
 const uiState = vi.hoisted(() => ({
   auditLogs: [] as AuditLog[],
@@ -16,6 +17,12 @@ const uiState = vi.hoisted(() => ({
   expenseCategoriesLoading: false,
   expenseCategoriesLoaded: false,
   expenseCategoriesError: null as string | null,
+  stockAdjustmentsHasMore: false,
+  hotWindowCutoffIso: '2026-12-10',
+  ensureDateRangeLoaded: vi.fn(async () => undefined),
+  ensureAllStockAdjustmentsLoaded: vi.fn(async () => undefined),
+  refreshLifetimeKPIs: vi.fn(async () => undefined),
+  refreshLifetimeKPIsIfStale: vi.fn(async () => undefined),
   ensureAuditLogsLoaded: vi.fn(async (_force?: boolean) => uiState.auditLogs),
   ensureBackupsLoaded: vi.fn(async (_force?: boolean) => uiState.backups),
   ensureExpenseCategoriesLoaded: vi.fn(async (_force?: boolean) => uiState.expenseCategories),
@@ -120,15 +127,19 @@ vi.mock('../contexts/ShopDataContext', () => ({
     expenses: [],
     stockMovements: [],
     stockAdjustments: [],
+    stockAdjustmentsHasMore: uiState.stockAdjustmentsHasMore,
     staffMembers: [],
     adminMembers: [],
     websiteOrders: [],
     loading: false,
-    hotWindowCutoffIso: '2026-12-10',
+    hotWindowCutoffIso: uiState.hotWindowCutoffIso,
     lifetimeKPIs: null,
+    lifetimeKPIsLoading: false,
+    refreshLifetimeKPIs: uiState.refreshLifetimeKPIs,
+    refreshLifetimeKPIsIfStale: uiState.refreshLifetimeKPIsIfStale,
     rangeLoading: false,
-    ensureDateRangeLoaded: vi.fn(async () => undefined),
-    ensureAllStockAdjustmentsLoaded: vi.fn(async () => undefined),
+    ensureDateRangeLoaded: uiState.ensureDateRangeLoaded,
+    ensureAllStockAdjustmentsLoaded: uiState.ensureAllStockAdjustmentsLoaded,
     loadOlderExpenses: vi.fn(async () => undefined),
     hasOlderExpenses: false,
     loadingOlderExpenses: false,
@@ -242,6 +253,8 @@ describe('Lazy section loading triggers across Settings, ActivityLogs, Dashboard
     uiState.expenseCategoriesLoading = false;
     uiState.expenseCategoriesLoaded = true;
     uiState.expenseCategoriesError = null;
+    uiState.stockAdjustmentsHasMore = false;
+    uiState.hotWindowCutoffIso = addDaysToIso(getKarachiDateIso(), -6);
   });
 
   afterEach(() => {
@@ -327,6 +340,41 @@ describe('Lazy section loading triggers across Settings, ActivityLogs, Dashboard
     await waitFor(() => {
       expect(uiState.createExpenseCategory).toHaveBeenCalledTimes(1);
       expect(uiState.ensureExpenseCategoriesLoaded).toHaveBeenCalledWith(true);
+    });
+  });
+
+  it('DashboardPage defaults to 7-day window without scanning historical ranges or stockAdjustments on mount, and loads on historical range/refresh', async () => {
+    const todayIso = getKarachiDateIso();
+    const expectedFrom = addDaysToIso(todayIso, -6);
+    uiState.hotWindowCutoffIso = expectedFrom;
+    uiState.stockAdjustmentsHasMore = true;
+
+    render(<DashboardPage onNavigate={vi.fn()} />);
+
+    const fromInput = screen.getByLabelText('From') as HTMLInputElement;
+    expect(fromInput.value).toBe(expectedFrom);
+    expect(uiState.refreshLifetimeKPIsIfStale).toHaveBeenCalledTimes(1);
+    expect(uiState.ensureDateRangeLoaded).not.toHaveBeenCalled();
+    expect(uiState.ensureAllStockAdjustmentsLoaded).not.toHaveBeenCalled();
+
+    // Selecting an older 30-day range triggers range load + full stockAdjustments load
+    const thirtyDaysAgo = addDaysToIso(todayIso, -29);
+    fireEvent.change(fromInput, { target: { value: thirtyDaysAgo } });
+    await waitFor(() => {
+      expect(uiState.ensureDateRangeLoaded).toHaveBeenCalledWith(thirtyDaysAgo, todayIso, [
+        'sales',
+        'saleItems',
+        'expenses',
+        'salesReturns',
+      ]);
+      expect(uiState.ensureAllStockAdjustmentsLoaded).toHaveBeenCalledTimes(1);
+    });
+
+    // Clicking Refresh triggers manual KPI refresh + full stockAdjustments check
+    fireEvent.click(screen.getByRole('button', { name: /Refresh/i }));
+    await waitFor(() => {
+      expect(uiState.refreshLifetimeKPIs).toHaveBeenCalledTimes(1);
+      expect(uiState.ensureAllStockAdjustmentsLoaded).toHaveBeenCalledTimes(2);
     });
   });
 });

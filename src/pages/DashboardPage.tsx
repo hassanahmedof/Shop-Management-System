@@ -9,6 +9,7 @@ import {
   Package,
   Plus,
   Receipt,
+  RefreshCw,
   ShoppingBag,
   ShoppingCart,
   TrendingUp,
@@ -93,6 +94,9 @@ export function DashboardPage({ onNavigate }: DashboardPageProps) {
     loading,
     hotWindowCutoffIso,
     lifetimeKPIs,
+    lifetimeKPIsLoading,
+    refreshLifetimeKPIs,
+    refreshLifetimeKPIsIfStale,
     ensureDateRangeLoaded,
     ensureAllStockAdjustmentsLoaded,
     rangeLoading,
@@ -100,7 +104,7 @@ export function DashboardPage({ onNavigate }: DashboardPageProps) {
   const sheetsSync = useGoogleSheetsSync();
 
   const todayIso = getKarachiDateIso();
-  const [fromDate, setFromDate] = useState(() => addDaysToIso(todayIso, -29));
+  const [fromDate, setFromDate] = useState(() => addDaysToIso(todayIso, -6));
   const [toDate, setToDate] = useState(() => todayIso);
   const [salesGranularity, setSalesGranularity] = useState<SalesGranularity>('daily');
   const [overviewChartMode, setOverviewChartMode] = useState<
@@ -126,28 +130,45 @@ export function DashboardPage({ onNavigate }: DashboardPageProps) {
   const safeThreshold = Math.max(1, Math.floor(Number(reorderThresholdInput) || 10));
 
   useEffect(() => {
+    void refreshLifetimeKPIsIfStale?.();
+    const handleVisibilityChange = () => {
+      if (typeof document !== 'undefined' && document.visibilityState === 'visible') {
+        void refreshLifetimeKPIsIfStale?.();
+      }
+    };
+    document.addEventListener('visibilitychange', handleVisibilityChange);
+    return () => {
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
+    };
+  }, [refreshLifetimeKPIsIfStale]);
+
+  useEffect(() => {
+    if (!fromDate || !toDate) return;
+    if (fromDate < hotWindowCutoffIso) {
+      void ensureDateRangeLoaded(fromDate, toDate, ['sales', 'saleItems', 'expenses', 'salesReturns']);
+      if (stockAdjustmentsHasMore) {
+        void ensureAllStockAdjustmentsLoaded().catch((err) => {
+          console.warn('Full stockAdjustments load skipped:', err);
+        });
+      }
+    }
+  }, [
+    fromDate,
+    toDate,
+    hotWindowCutoffIso,
+    stockAdjustmentsHasMore,
+    ensureDateRangeLoaded,
+    ensureAllStockAdjustmentsLoaded,
+  ]);
+
+  const handleManualRefresh = () => {
+    void refreshLifetimeKPIs?.();
     if (stockAdjustmentsHasMore) {
       void ensureAllStockAdjustmentsLoaded().catch((err) => {
         console.warn('Full stockAdjustments load skipped:', err);
       });
     }
-  }, [stockAdjustmentsHasMore, ensureAllStockAdjustmentsLoaded]);
-
-  useEffect(() => {
-    if (!fromDate || !toDate) return;
-    const startMs = Date.parse(`${fromDate}T00:00:00Z`);
-    const endMs = Date.parse(`${toDate}T00:00:00Z`);
-    const spanDays =
-      Number.isFinite(startMs) && Number.isFinite(endMs)
-        ? Math.max(1, Math.round((endMs - startMs) / 86_400_000) + 1)
-        : 30;
-    const prevTo = addDaysToIso(fromDate, -1);
-    const prevFrom = addDaysToIso(prevTo, -(spanDays - 1));
-    const minStart = prevFrom < fromDate ? prevFrom : fromDate;
-    if (minStart < hotWindowCutoffIso) {
-      void ensureDateRangeLoaded(minStart, toDate, ['sales', 'saleItems', 'expenses', 'salesReturns']);
-    }
-  }, [fromDate, toDate, hotWindowCutoffIso, ensureDateRangeLoaded]);
+  };
 
   const summary = useMemo(() => {
     const base = computeDashboardSummary(products, sales, saleItems, purchases, expenses, settings, {
@@ -551,7 +572,21 @@ export function DashboardPage({ onNavigate }: DashboardPageProps) {
           </div>
         </div>
 
-        <div className="grid grid-cols-3 sm:flex sm:flex-wrap items-center gap-2 shrink-0">
+        <div className="grid grid-cols-2 sm:flex sm:flex-wrap items-center gap-2 shrink-0">
+          <button
+            type="button"
+            onClick={handleManualRefresh}
+            disabled={Boolean(lifetimeKPIsLoading)}
+            title="Refresh dashboard totals"
+            className="inline-flex items-center justify-center gap-1.5 px-3 py-2 min-h-[40px] sm:min-h-[36px] text-xs font-semibold text-[var(--cm-text-primary)] bg-[var(--cm-bg-surface)] border border-[var(--cm-border)] hover:bg-[var(--cm-bg-hover)] disabled:opacity-60 rounded-xl transition-colors whitespace-nowrap cursor-pointer"
+          >
+            <RefreshCw
+              className={`w-3.5 h-3.5 shrink-0 text-[var(--cm-accent-text)] ${
+                lifetimeKPIsLoading ? 'animate-spin' : ''
+              }`}
+            />
+            <span>Refresh</span>
+          </button>
           <button
             type="button"
             onClick={() => onNavigate('sales')}

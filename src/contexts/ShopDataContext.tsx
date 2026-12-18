@@ -196,6 +196,7 @@ interface ShopDataContextValue {
   lifetimeKPIs: ShopLifetimeKPIs | null;
   lifetimeKPIsLoading: boolean;
   refreshLifetimeKPIs: () => Promise<void>;
+  refreshLifetimeKPIsIfStale?: () => Promise<void>;
   ensureDateRangeLoaded: (
     fromDate: string,
     toDate: string,
@@ -726,6 +727,10 @@ function isStaffCatalogSameForIntelligence(
     liveStockAdjustments: StockAdjustment[];
   } | null>(null);
   const kpiRefreshTimerRef = useRef<number | null>(null);
+  const lifetimeKpisDirtyRef = useRef(false);
+  const lastKpiRefreshAtRef = useRef<number>(0);
+  const kpiMutationVersionRef = useRef<number>(0);
+  const kpiRefreshInFlightRef = useRef<Promise<void> | null>(null);
   const ownerCacheSaveTimerRef = useRef<number | null>(null);
   const ownerCacheIdleRef = useRef<number | null>(null);
   const cachedOwnerCatalogRef = useRef<{
@@ -834,6 +839,10 @@ function isStaffCatalogSameForIntelligence(
     invalidateStockAdjustmentsCache();
     settledShopBootstrapRef.current = '';
     prevLiveLedgerRef.current = null;
+    lifetimeKpisDirtyRef.current = false;
+    lastKpiRefreshAtRef.current = 0;
+    kpiMutationVersionRef.current += 1;
+    kpiRefreshInFlightRef.current = null;
     if (kpiRefreshTimerRef.current !== null) {
       window.clearTimeout(kpiRefreshTimerRef.current);
       kpiRefreshTimerRef.current = null;
@@ -1678,6 +1687,13 @@ function isStaffCatalogSameForIntelligence(
 
   const refreshLifetimeKPIs = useCallback(async () => {
     if (!ENABLE_GROUP2_WINDOWING || sessionRole !== 'owner' || !shopId) return;
+    if (kpiRefreshInFlightRef.current) {
+      return kpiRefreshInFlightRef.current;
+    }
+    if (kpiRefreshTimerRef.current !== null) {
+      window.clearTimeout(kpiRefreshTimerRef.current);
+      kpiRefreshTimerRef.current = null;
+    }
     const targetShopId = shopId;
     const requestGen = activeOwnerScopeRef.current.generation;
     const isCurrentScope = () =>
@@ -1685,31 +1701,67 @@ function isStaffCatalogSameForIntelligence(
       activeOwnerScopeRef.current.sessionRole === 'owner' &&
       activeOwnerScopeRef.current.generation === requestGen;
 
+    const startVersion = kpiMutationVersionRef.current;
+    lastKpiRefreshAtRef.current = Date.now();
     setLifetimeKPIsLoading(true);
-    try {
-      const adjState = stockAdjustmentsSnapshotRef.current;
-      const hasCompleteAdjustments =
-        liveStockAdjustmentsSettledRef.current &&
-        (!adjState.hasMore || allStockAdjustmentsLoadedShopRef.current === targetShopId);
-      const kpis = await fetchShopLifetimeKPIs(
-        targetShopId,
-        undefined,
-        hasCompleteAdjustments ? { stockAdjustments: adjState.items } : undefined
-      );
-      if (!isCurrentScope()) return;
-      setLifetimeKPIs(kpis);
-    } catch (err) {
-      if (!isCurrentScope()) return;
-      if (isFirestorePermissionOrAuthError(err)) {
-        resetShopInitializationCache(user?.uid, targetShopId);
+    let task: Promise<void> | null = null;
+    task = (async () => {
+      try {
+        const adjState = stockAdjustmentsSnapshotRef.current;
+        const hasCompleteAdjustments =
+          liveStockAdjustmentsSettledRef.current &&
+          (!adjState.hasMore || allStockAdjustmentsLoadedShopRef.current === targetShopId);
+        const kpis = await fetchShopLifetimeKPIs(
+          targetShopId,
+          undefined,
+          hasCompleteAdjustments ? { stockAdjustments: adjState.items } : undefined
+        );
+        if (!isCurrentScope()) return;
+        setLifetimeKPIs(kpis);
+        if (kpiMutationVersionRef.current === startVersion) {
+          lifetimeKpisDirtyRef.current = false;
+        }
+      } catch (err) {
+        if (!isCurrentScope()) return;
+        if (isFirestorePermissionOrAuthError(err)) {
+          resetShopInitializationCache(user?.uid, targetShopId);
+        }
+        console.warn('Failed to refresh lifetime KPIs:', err);
+      } finally {
+        if (kpiRefreshInFlightRef.current === task) {
+          kpiRefreshInFlightRef.current = null;
+        }
+        if (isCurrentScope()) {
+          setLifetimeKPIsLoading(false);
+        }
       }
-      console.warn('Failed to refresh lifetime KPIs:', err);
-    } finally {
-      if (isCurrentScope()) {
-        setLifetimeKPIsLoading(false);
-      }
-    }
+    })();
+    kpiRefreshInFlightRef.current = task;
+    return task;
   }, [sessionRole, shopId, user?.uid]);
+
+  const refreshLifetimeKPIsIfStale = useCallback(async () => {
+    if (!ENABLE_GROUP2_WINDOWING || sessionRole !== 'owner' || !shopId) return;
+    if (!lifetimeKpisDirtyRef.current) return;
+    if (kpiRefreshInFlightRef.current) {
+      return kpiRefreshInFlightRef.current;
+    }
+    const KPI_STALE_COOLDOWN_MS = 15_000;
+    const elapsed = Date.now() - lastKpiRefreshAtRef.current;
+    if (lastKpiRefreshAtRef.current > 0 && elapsed < KPI_STALE_COOLDOWN_MS) {
+      if (kpiRefreshTimerRef.current === null) {
+        const waitMs = Math.max(300, KPI_STALE_COOLDOWN_MS - elapsed);
+        kpiRefreshTimerRef.current = window.setTimeout(() => {
+          kpiRefreshTimerRef.current = null;
+          if (lifetimeKpisDirtyRef.current) {
+            void refreshLifetimeKPIs();
+          }
+        }, waitMs);
+      }
+      return;
+    }
+    await refreshLifetimeKPIs();
+  }, [sessionRole, shopId, refreshLifetimeKPIs]);
 
   const ensureAllStockAdjustmentsLoaded = useCallback(async (): Promise<void> => {
     if (sessionRole !== 'owner' || !shopId || !stockAdjustmentsHasMore) return;
@@ -2803,6 +2855,7 @@ function isStaffCatalogSameForIntelligence(
           ...prevReturns.map((r) => r.returnDate),
           ...nextReturns.map((r) => r.returnDate),
         ]);
+        kpiMutationVersionRef.current += 1;
         void refreshLifetimeKPIs();
       } catch (err) {
         console.warn('Failed to sync historical sale record:', err);
@@ -2852,6 +2905,7 @@ function isStaffCatalogSameForIntelligence(
           prevPo?.purchaseDate,
           freshPoDate,
         ]);
+        kpiMutationVersionRef.current += 1;
         void refreshLifetimeKPIs();
       } catch (err) {
         console.warn('Failed to sync historical purchase record:', err);
@@ -2890,6 +2944,7 @@ function isStaffCatalogSameForIntelligence(
           }
         }
         invalidateScopedRanges(shopId, 'expenses', [prevExp?.expenseDate, freshExpDate]);
+        kpiMutationVersionRef.current += 1;
         void refreshLifetimeKPIs();
       } catch (err) {
         console.warn('Failed to sync historical expense record:', err);
@@ -3219,13 +3274,8 @@ function isStaffCatalogSameForIntelligence(
       (c) => c !== 'stockMovements' && c !== 'supplierCredits' && c !== 'customerCredits'
     );
     if (kpiAffected) {
-      if (kpiRefreshTimerRef.current !== null) {
-        window.clearTimeout(kpiRefreshTimerRef.current);
-      }
-      kpiRefreshTimerRef.current = window.setTimeout(() => {
-        kpiRefreshTimerRef.current = null;
-        void refreshLifetimeKPIs();
-      }, 800);
+      kpiMutationVersionRef.current += 1;
+      lifetimeKpisDirtyRef.current = true;
     }
   }, [
     sessionRole,
@@ -3244,7 +3294,6 @@ function isStaffCatalogSameForIntelligence(
     liveOwnerWithdrawals,
     liveSupplierCredits,
     liveStockAdjustments,
-    refreshLifetimeKPIs,
     invalidateScopedRanges,
   ]);
 
@@ -3900,6 +3949,7 @@ function isStaffCatalogSameForIntelligence(
       lifetimeKPIs,
       lifetimeKPIsLoading,
       refreshLifetimeKPIs,
+      refreshLifetimeKPIsIfStale,
       ensureDateRangeLoaded,
       ensureAllStockAdjustmentsLoaded,
       rangeLoading: rangeLoadingCount > 0,
@@ -3995,6 +4045,7 @@ function isStaffCatalogSameForIntelligence(
       lifetimeKPIs,
       lifetimeKPIsLoading,
       refreshLifetimeKPIs,
+      refreshLifetimeKPIsIfStale,
       ensureDateRangeLoaded,
       ensureAllStockAdjustmentsLoaded,
       rangeLoadingCount,

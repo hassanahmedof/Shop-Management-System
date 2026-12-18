@@ -24,11 +24,17 @@ import type {
   WebsiteOrderStatus,
 } from '../types/shop';
 import {
+  formatPKR,
   getKarachiDateIso,
   normalizeCustomerWhatsapp,
   roundMoneyUp,
 } from '../utils/formatters';
-import { getEffectiveBaseUnit, roundStockQty, toStorefrontPackagingUnits } from '../utils/packaging';
+import {
+  getEffectiveBaseUnit,
+  getSaleUnitRuleMeta,
+  roundStockQty,
+  toStorefrontPackagingUnits,
+} from '../utils/packaging';
 import { recordPerfMetric, startPerfTimer } from '../utils/perfMonitor';
 import { WEBSITE_STOREFRONT_ID, WEBSITE_STOREFRONT_LABEL } from '../utils/sellerAttribution';
 import { enqueueSheetsBackgroundTask } from './backgroundTaskQueue';
@@ -693,6 +699,71 @@ export async function confirmWebsiteOrder(
         productMap.set(pid, { id: pSnap.id, ...(pSnap.data() as Omit<Product, 'id'>) });
       }
 
+      const snapItemsById = new Map<string, WebsiteOrderItem>();
+      for (let i = 0; i < subItemIds.length; i += 1) {
+        const snap = itemSnaps[i];
+        if (snap?.exists()) {
+          snapItemsById.set(subItemIds[i], {
+            id: snap.id,
+            ...(snap.data() as Omit<WebsiteOrderItem, 'id'>),
+          });
+        }
+      }
+
+      for (const lineItem of liveItems) {
+        const txItem = lineItem.id ? (snapItemsById.get(lineItem.id) ?? lineItem) : lineItem;
+        if (
+          txItem !== lineItem &&
+          (Math.abs(roundMoneyUp(Number(txItem.unitPrice) || 0) - roundMoneyUp(Number(lineItem.unitPrice) || 0)) > 0.01 ||
+            Math.abs(roundStockQty(Number(txItem.quantity) || 0) - roundStockQty(Number(lineItem.quantity) || 0)) > 0.0001 ||
+            Math.abs(roundStockQty(Number(txItem.conversionFactor) || 1) - roundStockQty(Number(lineItem.conversionFactor) || 1)) > 0.0001 ||
+            (txItem.unitName || '').trim().toLowerCase() !== (lineItem.unitName || '').trim().toLowerCase())
+        ) {
+          throw new Error(`Website order ${order.orderNumber} items changed concurrently. Please refresh.`);
+        }
+
+        const product = productMap.get(txItem.productId);
+        if (!product) {
+          throw new Error('Selected product no longer exists.');
+        }
+        const baseUnit = getEffectiveBaseUnit(product);
+        const unitLabel = clip(txItem.unitName || baseUnit, 40) || baseUnit;
+        const unitMeta = getSaleUnitRuleMeta(product, unitLabel, 'retail');
+        if (!unitMeta.matched) {
+          throw new Error(
+            `Unit "${unitLabel}" is not enabled for sale on "${product.name}".`
+          );
+        }
+
+        const rawUnitPrice = Number(txItem.unitPrice);
+        if (!Number.isFinite(rawUnitPrice) || rawUnitPrice < 0) {
+          throw new Error(
+            `Invalid price for "${product.name}" (${unitMeta.unitName}) on order ${liveOrder.orderNumber}. Confirmation blocked.`
+          );
+        }
+        const submittedUnitPrice = roundMoneyUp(rawUnitPrice);
+        const expectedUnitPrice = Math.max(0, roundMoneyUp(unitMeta.retailPrice));
+        if (Math.abs(submittedUnitPrice - expectedUnitPrice) > 0.01) {
+          throw new Error(
+            `Price mismatch for "${product.name}" (${unitMeta.unitName}): order price is ${formatPKR(submittedUnitPrice)}, but current catalog price is ${formatPKR(expectedUnitPrice)}. Confirmation blocked.`
+          );
+        }
+
+        if (txItem.conversionFactor !== undefined && txItem.conversionFactor !== null) {
+          const submittedFactor = roundStockQty(Number(txItem.conversionFactor));
+          const expectedFactor = roundStockQty(unitMeta.conversionQty);
+          if (
+            !Number.isFinite(submittedFactor) ||
+            submittedFactor <= 0 ||
+            Math.abs(submittedFactor - expectedFactor) > 0.0001
+          ) {
+            throw new Error(
+              `Unit conversion mismatch for "${product.name}" (${unitMeta.unitName}): order factor is ${txItem.conversionFactor}, but current catalog factor is ${expectedFactor}. Confirmation blocked.`
+            );
+          }
+        }
+      }
+
       const batchesByProduct = new Map<string, InventoryBatch[]>();
       for (const bSnap of batchSnaps) {
         if (!bSnap.exists()) continue;
@@ -794,6 +865,10 @@ export async function confirmWebsiteOrder(
         err.message.includes('already') ||
         err.message.includes('no longer exists') ||
         err.message.includes('changed concurrently') ||
+        err.message.includes('Price mismatch') ||
+        err.message.includes('Unit conversion mismatch') ||
+        err.message.includes('Invalid price') ||
+        err.message.includes('not enabled for sale') ||
         err.message.includes('500-write atomic transaction limit'))
     ) {
       throw err;

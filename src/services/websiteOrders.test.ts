@@ -904,4 +904,111 @@ describe('Website Orders & Public Storefront Projection (Subcollection Line Item
     expect(subItems[0].data.lineTotal).toBe(152);
     expect(matchesSubcollectionItemRule(subItems[0].data, UID, res.orderId)).toBe(true);
   });
+
+  it('blocks confirmWebsiteOrder when base or packaging unitPrice differs from live catalog price', async () => {
+    const prod = makeProduct({ currentStock: 10, purchasePrice: 1250 }); // Pack=1500, Carton=5800
+    const batch1 = makeBatch({ id: 'batch_1', remainingBaseQty: 10, initialBaseQty: 10 });
+    state.docs.set(`shops/${UID}/products/prod_1`, prod as unknown as Record<string, unknown>);
+    state.docs.set(`shops/${UID}/inventoryBatches/batch_1`, batch1 as unknown as Record<string, unknown>);
+
+    // Tampered Carton price (1 instead of 5800)
+    const tamperedPkgOrder = makeWebsiteOrder({
+      id: 'wo_tampered_pkg',
+      items: [
+        {
+          id: 'item_tampered_1',
+          ownerUid: UID,
+          shopId: UID,
+          orderId: 'wo_tampered_pkg',
+          productId: 'prod_1',
+          productName: 'Pampers Active Baby Medium',
+          unitName: 'Carton',
+          conversionFactor: 4,
+          quantity: 1,
+          baseQuantity: 4,
+          unitPrice: 1,
+          lineTotal: 1,
+        },
+      ],
+      itemCount: 1,
+      totalQuantity: 4,
+      subtotal: 1,
+      totalAmount: 151,
+    });
+    seedSubcollectionOrder(tamperedPkgOrder);
+
+    await expect(
+      confirmWebsiteOrder(UID, tamperedPkgOrder, { activeBatchIds: ['batch_1'] })
+    ).rejects.toThrow(/Pampers Active Baby Medium.*Carton.*PKR 1.*PKR 5,800/i);
+
+    expect(state.docs.get(`shops/${UID}/websiteOrders/wo_tampered_pkg`)?.status).toBe(
+      'Pending Confirmation'
+    );
+    expect(state.docs.get(`shops/${UID}/products/prod_1`)?.currentStock).toBe(10);
+    expect(listDocsInCollection('sales')).toHaveLength(0);
+
+    // Tampered base unit price (e.g. product price updated from 1500 to 1650 or forged at 100)
+    const tamperedBaseOrder = makeWebsiteOrder({
+      id: 'wo_tampered_base',
+      items: [
+        {
+          id: 'item_tampered_2',
+          ownerUid: UID,
+          shopId: UID,
+          orderId: 'wo_tampered_base',
+          productId: 'prod_1',
+          productName: 'Pampers Active Baby Medium',
+          unitName: 'Pack',
+          conversionFactor: 1,
+          quantity: 2,
+          baseQuantity: 2,
+          unitPrice: 100,
+          lineTotal: 200,
+        },
+      ],
+      itemCount: 1,
+      totalQuantity: 2,
+      subtotal: 200,
+      totalAmount: 350,
+    });
+    seedSubcollectionOrder(tamperedBaseOrder);
+
+    await expect(
+      confirmWebsiteOrder(UID, tamperedBaseOrder, { activeBatchIds: ['batch_1'] })
+    ).rejects.toThrow(/Pampers Active Baby Medium.*Pack.*PKR 100.*PKR 1,500/i);
+
+    expect(listDocsInCollection('sales')).toHaveLength(0);
+
+    // Tampered conversionFactor (claims Pack price 1500 with factor 4 instead of 1)
+    const tamperedFactorOrder = makeWebsiteOrder({
+      id: 'wo_tampered_factor',
+      items: [
+        {
+          id: 'item_tampered_3',
+          ownerUid: UID,
+          shopId: UID,
+          orderId: 'wo_tampered_factor',
+          productId: 'prod_1',
+          productName: 'Pampers Active Baby Medium',
+          unitName: 'Pack',
+          conversionFactor: 4,
+          quantity: 1,
+          baseQuantity: 4,
+          unitPrice: 1500,
+          lineTotal: 1500,
+        },
+      ],
+      itemCount: 1,
+      totalQuantity: 4,
+      subtotal: 1500,
+      totalAmount: 1650,
+    });
+    seedSubcollectionOrder(tamperedFactorOrder);
+
+    await expect(
+      confirmWebsiteOrder(UID, tamperedFactorOrder, { activeBatchIds: ['batch_1'] })
+    ).rejects.toThrow(/Unit conversion mismatch.*Pampers Active Baby Medium.*Pack/i);
+
+    expect(listDocsInCollection('sales')).toHaveLength(0);
+  });
 });

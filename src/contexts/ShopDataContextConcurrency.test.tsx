@@ -753,4 +753,84 @@ describe('ShopDataContext shop-switch concurrency & supplierCredits completeness
       expect.objectContaining({ stockAdjustments: [settleAdj] })
     );
   });
+
+  it('marks lifetimeKPIs dirty on live POS sales without auto-firing 27 aggregations, and refreshes only via refreshLifetimeKPIsIfStale or manual refresh', async () => {
+    const ledgerMod = await import('../services/ledgerQueryService');
+    const kpiSpy = vi.mocked(ledgerMod.fetchShopLifetimeKPIs);
+    kpiSpy.mockClear();
+
+    render(
+      <ShopDataProvider>
+        <Harness />
+      </ShopDataProvider>
+    );
+
+    await waitFor(() => {
+      expect(state.snapshotSubs.some((s) => s.path === 'shops/shop_A/sales')).toBe(true);
+    });
+
+    await act(async () => {
+      for (const sub of state.snapshotSubs) {
+        if (sub.path.endsWith('/settings/general')) {
+          sub.onNext({
+            empty: false,
+            exists: () => true,
+            metadata: { fromCache: false },
+            docs: [],
+            data: () => ({ ownerUid: 'shop_A', shopName: 'CareMart' }),
+          });
+        } else {
+          sub.onNext({ empty: true, metadata: { fromCache: false }, docs: [] });
+        }
+      }
+    });
+
+    // Owner bootstrap calls fetchShopLifetimeKPIs once
+    expect(kpiSpy).toHaveBeenCalledTimes(1);
+    kpiSpy.mockClear();
+
+    // Calling refreshLifetimeKPIsIfStale when nothing changed must be a no-op (0 queries)
+    await act(async () => {
+      await latestShopData!.refreshLifetimeKPIsIfStale?.();
+    });
+    expect(kpiSpy).toHaveBeenCalledTimes(0);
+
+    // Emit live POS sale mutation
+    const salesSub = [...state.snapshotSubs]
+      .reverse()
+      .find((s) => s.path === 'shops/shop_A/sales' && s.constraints.some((c) => c.field === 'saleDate'))!;
+    await act(async () => {
+      salesSub.onNext({
+        empty: false,
+        metadata: { fromCache: false },
+        docs: [
+          {
+            id: 'sale_pos_1',
+            data: () => ({
+              id: 'sale_pos_1',
+              ownerUid: 'shop_A',
+              saleNumber: 'SL-200',
+              saleDate: '2099-01-01',
+              totalAmount: 750,
+            }),
+          },
+        ],
+      });
+    });
+
+    // Wait past the old 800ms timer window -> still ZERO background KPI aggregations!
+    await new Promise((r) => setTimeout(r, 950));
+    expect(kpiSpy).toHaveBeenCalledTimes(0);
+
+    // Explicit refresh clears dirty state (and calling refreshLifetimeKPIsIfStale after is a no-op)
+    await act(async () => {
+      await latestShopData!.refreshLifetimeKPIs();
+    });
+    expect(kpiSpy).toHaveBeenCalledTimes(1);
+
+    await act(async () => {
+      await latestShopData!.refreshLifetimeKPIsIfStale?.();
+    });
+    expect(kpiSpy).toHaveBeenCalledTimes(1);
+  });
 });

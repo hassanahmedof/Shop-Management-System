@@ -239,8 +239,20 @@ interface ShopDataContextValue {
   syncHistoricalExpenseRecord: (expenseId: string, deleted?: boolean) => Promise<void>;
   auditLogsHasMore?: boolean;
   auditLogsLastDoc?: QueryDocumentSnapshot | null;
+  auditLogsLoading?: boolean;
+  auditLogsLoaded?: boolean;
+  auditLogsError?: string | null;
+  ensureAuditLogsLoaded?: (force?: boolean) => Promise<AuditLog[]>;
   backupsHasMore?: boolean;
   backupsLastDoc?: QueryDocumentSnapshot | null;
+  backupsLoading?: boolean;
+  backupsLoaded?: boolean;
+  backupsError?: string | null;
+  ensureBackupsLoaded?: (force?: boolean) => Promise<BackupRecord[]>;
+  expenseCategoriesLoading?: boolean;
+  expenseCategoriesLoaded?: boolean;
+  expenseCategoriesError?: string | null;
+  ensureExpenseCategoriesLoaded?: (force?: boolean) => Promise<ExpenseCategory[]>;
   stockAdjustmentsHasMore?: boolean;
   stockAdjustmentsLastDoc?: QueryDocumentSnapshot | null;
   staffSalesHasMore?: boolean;
@@ -323,8 +335,17 @@ export function ShopDataProvider({ children }: { children: ReactNode }) {
   >({});
   const [auditLogsHasMore, setAuditLogsHasMore] = useState(false);
   const [auditLogsLastDoc, setAuditLogsLastDoc] = useState<QueryDocumentSnapshot | null>(null);
+  const [auditLogsLoading, setAuditLogsLoading] = useState(false);
+  const [auditLogsLoaded, setAuditLogsLoaded] = useState(false);
+  const [auditLogsError, setAuditLogsError] = useState<string | null>(null);
   const [backupsHasMore, setBackupsHasMore] = useState(false);
   const [backupsLastDoc, setBackupsLastDoc] = useState<QueryDocumentSnapshot | null>(null);
+  const [backupsLoading, setBackupsLoading] = useState(false);
+  const [backupsLoaded, setBackupsLoaded] = useState(false);
+  const [backupsError, setBackupsError] = useState<string | null>(null);
+  const [expenseCategoriesLoading, setExpenseCategoriesLoading] = useState(false);
+  const [expenseCategoriesLoaded, setExpenseCategoriesLoaded] = useState(false);
+  const [expenseCategoriesError, setExpenseCategoriesError] = useState<string | null>(null);
   const [stockAdjustmentsHasMore, setStockAdjustmentsHasMore] = useState(false);
   const [stockAdjustmentsLastDoc, setStockAdjustmentsLastDoc] =
     useState<QueryDocumentSnapshot | null>(null);
@@ -644,6 +665,39 @@ function isStaffCatalogSameForIntelligence(
     generation: number;
     promise: Promise<void>;
   } | null>(null);
+  const expenseCategoriesLoadedScopeRef = useRef<string>('');
+  const expenseCategoriesRequestSeqRef = useRef<number>(0);
+  const expenseCategoriesInFlightRef = useRef<{
+    shopId: string;
+    generation: number;
+    force: boolean;
+    seq: number;
+    promise: Promise<ExpenseCategory[]>;
+  } | null>(null);
+  const expenseCategoriesRef = useRef<ExpenseCategory[]>(expenseCategories);
+  expenseCategoriesRef.current = expenseCategories;
+  const auditLogsLoadedScopeRef = useRef<string>('');
+  const auditLogsRequestSeqRef = useRef<number>(0);
+  const auditLogsInFlightRef = useRef<{
+    shopId: string;
+    generation: number;
+    force: boolean;
+    seq: number;
+    promise: Promise<AuditLog[]>;
+  } | null>(null);
+  const auditLogsRef = useRef<AuditLog[]>(auditLogs);
+  auditLogsRef.current = auditLogs;
+  const backupsLoadedScopeRef = useRef<string>('');
+  const backupsRequestSeqRef = useRef<number>(0);
+  const backupsInFlightRef = useRef<{
+    shopId: string;
+    generation: number;
+    force: boolean;
+    seq: number;
+    promise: Promise<BackupRecord[]>;
+  } | null>(null);
+  const backupsRef = useRef<BackupRecord[]>(backups);
+  backupsRef.current = backups;
   const activeOwnerScopeRef = useRef<{
     shopId: string;
     sessionRole: string | null;
@@ -751,6 +805,31 @@ function isStaffCatalogSameForIntelligence(
     allStockAdjustmentsLoadedShopRef.current = '';
     liveStockAdjustmentsSettledRef.current = false;
     allStockAdjustmentsInFlightRef.current = null;
+    setExpenseCategories([]);
+    setExpenseCategoriesLoading(false);
+    setExpenseCategoriesLoaded(false);
+    setExpenseCategoriesError(null);
+    expenseCategoriesLoadedScopeRef.current = '';
+    expenseCategoriesInFlightRef.current = null;
+    expenseCategoriesRequestSeqRef.current += 1;
+    setAuditLogs([]);
+    setAuditLogsHasMore(false);
+    setAuditLogsLastDoc(null);
+    setAuditLogsLoading(false);
+    setAuditLogsLoaded(false);
+    setAuditLogsError(null);
+    auditLogsLoadedScopeRef.current = '';
+    auditLogsInFlightRef.current = null;
+    auditLogsRequestSeqRef.current += 1;
+    setBackups([]);
+    setBackupsHasMore(false);
+    setBackupsLastDoc(null);
+    setBackupsLoading(false);
+    setBackupsLoaded(false);
+    setBackupsError(null);
+    backupsLoadedScopeRef.current = '';
+    backupsInFlightRef.current = null;
+    backupsRequestSeqRef.current += 1;
     activeOwnerScopeRef.current.generation += 1;
     invalidateStockAdjustmentsCache();
     settledShopBootstrapRef.current = '';
@@ -1066,7 +1145,7 @@ function isStaffCatalogSameForIntelligence(
     }
 
     let settledCount = 0;
-    const totalListeners = ENABLE_GROUP2_WINDOWING ? 30 : 28;
+    const totalListeners = ENABLE_GROUP2_WINDOWING ? 27 : 25;
     const markSettled = () => {
       settledCount += 1;
       if (settledCount >= totalListeners) {
@@ -1304,7 +1383,6 @@ function isStaffCatalogSameForIntelligence(
             }
           : {}),
       }),
-      listenList<ExpenseCategory>('expenseCategories', setExpenseCategories),
       listenList<Expense>('expenses', setLiveExpenses, {
         ...(ENABLE_GROUP2_WINDOWING
           ? {
@@ -1339,23 +1417,6 @@ function isStaffCatalogSameForIntelligence(
       listenList<InventoryBatch>('inventoryBatches', setInventoryBatches, {
         transitionOnUpdates: true,
         extraConstraints: [where('status', '==', 'active')],
-      }),
-      listenList<AuditLog>('auditLogs', setAuditLogs, {
-        transitionOnUpdates: true,
-        extraConstraints: [orderBy('createdAt', 'desc'), limit(AUDIT_LOGS_LIVE_LIMIT)],
-        pageLimit: AUDIT_LOGS_LIVE_LIMIT,
-        onPageMeta: (hasMore, lastDoc) => {
-          setAuditLogsHasMore(hasMore);
-          setAuditLogsLastDoc(lastDoc);
-        },
-      }),
-      listenList<BackupRecord>('backups', setBackups, {
-        extraConstraints: [orderBy('createdAt', 'desc'), limit(BACKUPS_LIVE_LIMIT)],
-        pageLimit: BACKUPS_LIVE_LIMIT,
-        onPageMeta: (hasMore, lastDoc) => {
-          setBackupsHasMore(hasMore);
-          setBackupsLastDoc(lastDoc);
-        },
       }),
       listenList<StaffMember>('staff', setStaffMembers),
       listenList<AdminMember>('adminMembers', setAdminMembers),
@@ -1707,6 +1768,320 @@ function isStaffCatalogSameForIntelligence(
     allStockAdjustmentsInFlightRef.current = flightEntry;
     await task;
   }, [sessionRole, shopId, stockAdjustmentsHasMore, user?.uid]);
+
+  const ensureExpenseCategoriesLoaded = useCallback(
+    async (force = false): Promise<ExpenseCategory[]> => {
+      if (!user || sessionRole !== 'owner' || !shopId || initializingShop || !shopReady) {
+        return [];
+      }
+      const targetShopId = shopId;
+      const requestGen = activeOwnerScopeRef.current.generation;
+      const isCurrentScope = () =>
+        activeOwnerScopeRef.current.shopId === targetShopId &&
+        activeOwnerScopeRef.current.sessionRole === 'owner' &&
+        activeOwnerScopeRef.current.generation === requestGen;
+
+      if (!force && expenseCategoriesLoadedScopeRef.current === targetShopId) {
+        return expenseCategoriesRef.current;
+      }
+
+      const activeFlight = expenseCategoriesInFlightRef.current;
+      if (
+        activeFlight &&
+        activeFlight.shopId === targetShopId &&
+        activeFlight.generation === requestGen &&
+        (!force || activeFlight.force)
+      ) {
+        return activeFlight.promise;
+      }
+
+      const path = `shops/${targetShopId}/expenseCategories`;
+      const mySeq = ++expenseCategoriesRequestSeqRef.current;
+      setExpenseCategoriesLoading(true);
+      setExpenseCategoriesError(null);
+
+      const flightEntry: {
+        shopId: string;
+        generation: number;
+        force: boolean;
+        seq: number;
+        promise: Promise<ExpenseCategory[]>;
+      } = {
+        shopId: targetShopId,
+        generation: requestGen,
+        force,
+        seq: mySeq,
+        promise: Promise.resolve([]),
+      };
+
+      const task = (async (): Promise<ExpenseCategory[]> => {
+        try {
+          const q = query(
+            collection(db, 'shops', targetShopId, 'expenseCategories'),
+            where('ownerUid', '==', targetShopId)
+          );
+          const snap = await getDocs(q);
+          if (!isCurrentScope() || expenseCategoriesRequestSeqRef.current !== mySeq) {
+            return expenseCategoriesRef.current;
+          }
+          const list = snap.docs.map(
+            (d) => ({ ...(d.data() as Omit<ExpenseCategory, 'id'>), id: d.id }) as ExpenseCategory
+          );
+          setExpenseCategories(list);
+          setExpenseCategoriesLoaded(true);
+          setExpenseCategoriesError(null);
+          expenseCategoriesLoadedScopeRef.current = targetShopId;
+          return list;
+        } catch (err) {
+          if (!isCurrentScope() || expenseCategoriesRequestSeqRef.current !== mySeq) {
+            return expenseCategoriesRef.current;
+          }
+          if (isNetworkOrOfflineError(err)) {
+            console.warn('Lazy expenseCategories load skipped while offline/unavailable:', err);
+            setExpenseCategoriesError(
+              'Connection issue while loading expense categories. Please retry.'
+            );
+            return expenseCategoriesRef.current;
+          }
+          if (isFirestorePermissionOrAuthError(err)) {
+            resetShopInitializationCache(user?.uid, targetShopId);
+          }
+          try {
+            handleFirestoreError(err, OperationType.LIST, path);
+          } catch (safeErr) {
+            setExpenseCategoriesError(
+              safeErr instanceof Error ? safeErr.message : 'Unable to load expense categories.'
+            );
+          }
+          return expenseCategoriesRef.current;
+        } finally {
+          if (expenseCategoriesInFlightRef.current === flightEntry) {
+            expenseCategoriesInFlightRef.current = null;
+          }
+          if (isCurrentScope() && expenseCategoriesRequestSeqRef.current === mySeq) {
+            setExpenseCategoriesLoading(false);
+          }
+        }
+      })();
+
+      flightEntry.promise = task;
+      expenseCategoriesInFlightRef.current = flightEntry;
+      return task;
+    },
+    [user, sessionRole, shopId, initializingShop, shopReady]
+  );
+
+  const ensureAuditLogsLoaded = useCallback(
+    async (force = false): Promise<AuditLog[]> => {
+      if (!user || sessionRole !== 'owner' || !shopId || initializingShop || !shopReady) {
+        return [];
+      }
+      const targetShopId = shopId;
+      const requestGen = activeOwnerScopeRef.current.generation;
+      const isCurrentScope = () =>
+        activeOwnerScopeRef.current.shopId === targetShopId &&
+        activeOwnerScopeRef.current.sessionRole === 'owner' &&
+        activeOwnerScopeRef.current.generation === requestGen;
+
+      if (!force && auditLogsLoadedScopeRef.current === targetShopId) {
+        return auditLogsRef.current;
+      }
+
+      const activeFlight = auditLogsInFlightRef.current;
+      if (
+        activeFlight &&
+        activeFlight.shopId === targetShopId &&
+        activeFlight.generation === requestGen &&
+        (!force || activeFlight.force)
+      ) {
+        return activeFlight.promise;
+      }
+
+      const path = `shops/${targetShopId}/auditLogs`;
+      const mySeq = ++auditLogsRequestSeqRef.current;
+      setAuditLogsLoading(true);
+      setAuditLogsError(null);
+
+      const flightEntry: {
+        shopId: string;
+        generation: number;
+        force: boolean;
+        seq: number;
+        promise: Promise<AuditLog[]>;
+      } = {
+        shopId: targetShopId,
+        generation: requestGen,
+        force,
+        seq: mySeq,
+        promise: Promise.resolve([]),
+      };
+
+      const task = (async (): Promise<AuditLog[]> => {
+        try {
+          const q = query(
+            collection(db, 'shops', targetShopId, 'auditLogs'),
+            where('ownerUid', '==', targetShopId),
+            orderBy('createdAt', 'desc'),
+            limit(AUDIT_LOGS_LIVE_LIMIT)
+          );
+          const snap = await getDocs(q);
+          if (!isCurrentScope() || auditLogsRequestSeqRef.current !== mySeq) {
+            return auditLogsRef.current;
+          }
+          const list = snap.docs.map(
+            (d) => ({ ...(d.data() as Omit<AuditLog, 'id'>), id: d.id }) as AuditLog
+          );
+          const hasMore = snap.docs.length >= AUDIT_LOGS_LIVE_LIMIT;
+          const lastDoc = snap.docs.length > 0 ? snap.docs[snap.docs.length - 1] : null;
+          setAuditLogs(list);
+          setAuditLogsHasMore(hasMore);
+          setAuditLogsLastDoc(lastDoc);
+          setAuditLogsLoaded(true);
+          setAuditLogsError(null);
+          auditLogsLoadedScopeRef.current = targetShopId;
+          return list;
+        } catch (err) {
+          if (!isCurrentScope() || auditLogsRequestSeqRef.current !== mySeq) {
+            return auditLogsRef.current;
+          }
+          if (isNetworkOrOfflineError(err)) {
+            console.warn('Lazy auditLogs load skipped while offline/unavailable:', err);
+            setAuditLogsError('Connection issue while loading activity logs. Please retry.');
+            return auditLogsRef.current;
+          }
+          if (isFirestorePermissionOrAuthError(err)) {
+            resetShopInitializationCache(user?.uid, targetShopId);
+          }
+          try {
+            handleFirestoreError(err, OperationType.LIST, path);
+          } catch (safeErr) {
+            setAuditLogsError(
+              safeErr instanceof Error ? safeErr.message : 'Unable to load activity logs.'
+            );
+          }
+          return auditLogsRef.current;
+        } finally {
+          if (auditLogsInFlightRef.current === flightEntry) {
+            auditLogsInFlightRef.current = null;
+          }
+          if (isCurrentScope() && auditLogsRequestSeqRef.current === mySeq) {
+            setAuditLogsLoading(false);
+          }
+        }
+      })();
+
+      flightEntry.promise = task;
+      auditLogsInFlightRef.current = flightEntry;
+      return task;
+    },
+    [user, sessionRole, shopId, initializingShop, shopReady]
+  );
+
+  const ensureBackupsLoaded = useCallback(
+    async (force = false): Promise<BackupRecord[]> => {
+      if (!user || sessionRole !== 'owner' || !shopId || initializingShop || !shopReady) {
+        return [];
+      }
+      const targetShopId = shopId;
+      const requestGen = activeOwnerScopeRef.current.generation;
+      const isCurrentScope = () =>
+        activeOwnerScopeRef.current.shopId === targetShopId &&
+        activeOwnerScopeRef.current.sessionRole === 'owner' &&
+        activeOwnerScopeRef.current.generation === requestGen;
+
+      if (!force && backupsLoadedScopeRef.current === targetShopId) {
+        return backupsRef.current;
+      }
+
+      const activeFlight = backupsInFlightRef.current;
+      if (
+        activeFlight &&
+        activeFlight.shopId === targetShopId &&
+        activeFlight.generation === requestGen &&
+        (!force || activeFlight.force)
+      ) {
+        return activeFlight.promise;
+      }
+
+      const path = `shops/${targetShopId}/backups`;
+      const mySeq = ++backupsRequestSeqRef.current;
+      setBackupsLoading(true);
+      setBackupsError(null);
+
+      const flightEntry: {
+        shopId: string;
+        generation: number;
+        force: boolean;
+        seq: number;
+        promise: Promise<BackupRecord[]>;
+      } = {
+        shopId: targetShopId,
+        generation: requestGen,
+        force,
+        seq: mySeq,
+        promise: Promise.resolve([]),
+      };
+
+      const task = (async (): Promise<BackupRecord[]> => {
+        try {
+          const q = query(
+            collection(db, 'shops', targetShopId, 'backups'),
+            where('ownerUid', '==', targetShopId),
+            orderBy('createdAt', 'desc'),
+            limit(BACKUPS_LIVE_LIMIT)
+          );
+          const snap = await getDocs(q);
+          if (!isCurrentScope() || backupsRequestSeqRef.current !== mySeq) {
+            return backupsRef.current;
+          }
+          const list = snap.docs.map(
+            (d) => ({ ...(d.data() as Omit<BackupRecord, 'id'>), id: d.id }) as BackupRecord
+          );
+          const hasMore = snap.docs.length >= BACKUPS_LIVE_LIMIT;
+          const lastDoc = snap.docs.length > 0 ? snap.docs[snap.docs.length - 1] : null;
+          setBackups(list);
+          setBackupsHasMore(hasMore);
+          setBackupsLastDoc(lastDoc);
+          setBackupsLoaded(true);
+          setBackupsError(null);
+          backupsLoadedScopeRef.current = targetShopId;
+          return list;
+        } catch (err) {
+          if (!isCurrentScope() || backupsRequestSeqRef.current !== mySeq) {
+            return backupsRef.current;
+          }
+          if (isNetworkOrOfflineError(err)) {
+            console.warn('Lazy backups load skipped while offline/unavailable:', err);
+            setBackupsError('Connection issue while loading backup snapshots. Please retry.');
+            return backupsRef.current;
+          }
+          if (isFirestorePermissionOrAuthError(err)) {
+            resetShopInitializationCache(user?.uid, targetShopId);
+          }
+          try {
+            handleFirestoreError(err, OperationType.LIST, path);
+          } catch (safeErr) {
+            setBackupsError(
+              safeErr instanceof Error ? safeErr.message : 'Unable to load backup snapshots.'
+            );
+          }
+          return backupsRef.current;
+        } finally {
+          if (backupsInFlightRef.current === flightEntry) {
+            backupsInFlightRef.current = null;
+          }
+          if (isCurrentScope() && backupsRequestSeqRef.current === mySeq) {
+            setBackupsLoading(false);
+          }
+        }
+      })();
+
+      flightEntry.promise = task;
+      backupsInFlightRef.current = flightEntry;
+      return task;
+    },
+    [user, sessionRole, shopId, initializingShop, shopReady]
+  );
 
   const ensureDateRangeLoaded = useCallback(
     async (
@@ -3095,9 +3470,19 @@ function isStaffCatalogSameForIntelligence(
       'automatic',
       totalRecords,
       `Automatic daily snapshot (${todayIso})`
-    ).catch((err) => {
-      console.error('Automatic backup snapshot failed:', err);
-    });
+    )
+      .then(() => {
+        if (
+          activeOwnerScopeRef.current.shopId === shopId &&
+          backupsLoadedScopeRef.current === shopId
+        ) {
+          backupsLoadedScopeRef.current = '';
+          setBackupsLoaded(false);
+        }
+      })
+      .catch((err) => {
+        console.error('Automatic backup snapshot failed:', err);
+      });
   }, [
     sessionRole,
     shopId,
@@ -3554,8 +3939,20 @@ function isStaffCatalogSameForIntelligence(
       syncHistoricalExpenseRecord,
       auditLogsHasMore,
       auditLogsLastDoc,
+      auditLogsLoading,
+      auditLogsLoaded,
+      auditLogsError,
+      ensureAuditLogsLoaded,
       backupsHasMore,
       backupsLastDoc,
+      backupsLoading,
+      backupsLoaded,
+      backupsError,
+      ensureBackupsLoaded,
+      expenseCategoriesLoading,
+      expenseCategoriesLoaded,
+      expenseCategoriesError,
+      ensureExpenseCategoriesLoaded,
       stockAdjustmentsHasMore,
       stockAdjustmentsLastDoc,
       staffSalesHasMore,
@@ -3637,8 +4034,20 @@ function isStaffCatalogSameForIntelligence(
       syncHistoricalExpenseRecord,
       auditLogsHasMore,
       auditLogsLastDoc,
+      auditLogsLoading,
+      auditLogsLoaded,
+      auditLogsError,
+      ensureAuditLogsLoaded,
       backupsHasMore,
       backupsLastDoc,
+      backupsLoading,
+      backupsLoaded,
+      backupsError,
+      ensureBackupsLoaded,
+      expenseCategoriesLoading,
+      expenseCategoriesLoaded,
+      expenseCategoriesError,
+      ensureExpenseCategoriesLoaded,
       stockAdjustmentsHasMore,
       stockAdjustmentsLastDoc,
       staffSalesHasMore,

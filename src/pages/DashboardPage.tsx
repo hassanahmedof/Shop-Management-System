@@ -5,6 +5,7 @@ import {
   ArrowUpRight,
   Boxes,
   FileSpreadsheet,
+  Loader2,
   Package,
   Plus,
   Receipt,
@@ -84,6 +85,10 @@ export function DashboardPage({ onNavigate }: DashboardPageProps) {
     salesReturns = [],
     customerCredits = [],
     auditLogs,
+    auditLogsLoading,
+    auditLogsLoaded,
+    auditLogsError,
+    ensureAuditLogsLoaded,
     settings,
     loading,
     hotWindowCutoffIso,
@@ -110,7 +115,13 @@ export function DashboardPage({ onNavigate }: DashboardPageProps) {
   const [expandedReorderId, setExpandedReorderId] = useState<string | null>(null);
   const [expandedAlertKey, setExpandedAlertKey] = useState<string | null>(null);
   const [expandedLogId, setExpandedLogId] = useState<string | null>(null);
+  const [activityLogsOpen, setActivityLogsOpen] = useState(false);
   const [expandedSaleId, setExpandedSaleId] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!activityLogsOpen) return;
+    void ensureAuditLogsLoaded?.();
+  }, [activityLogsOpen, ensureAuditLogsLoaded]);
 
   const safeThreshold = Math.max(1, Math.floor(Number(reorderThresholdInput) || 10));
 
@@ -1871,9 +1882,16 @@ export function DashboardPage({ onNavigate }: DashboardPageProps) {
         title="Activity Logs"
         subtitle="Recent sales edits, inventory adjustments, and staff logins"
         icon={<Activity className="w-4 h-4 text-[var(--cm-accent-text)]" />}
-        summary={`${Math.min(auditLogs.length, 8)} recent`}
+        summary={
+          auditLogsLoaded || auditLogs.length > 0
+            ? `${Math.min(auditLogs.length, 8)} recent`
+            : auditLogsLoading
+            ? 'Loading...'
+            : 'Expand to view'
+        }
         collapsible
-        defaultOpen={false}
+        open={activityLogsOpen}
+        onToggle={() => setActivityLogsOpen((v) => !v)}
         actions={
           <button
             type="button"
@@ -1884,7 +1902,23 @@ export function DashboardPage({ onNavigate }: DashboardPageProps) {
           </button>
         }
       >
-        {auditLogs.length === 0 ? (
+        {auditLogsLoading && auditLogs.length === 0 ? (
+          <div className="p-5 flex items-center justify-center gap-2 text-xs sm:text-sm text-[var(--cm-text-muted)]">
+            <Loader2 className="w-4 h-4 animate-spin text-[var(--cm-accent)]" />
+            <span>Loading recent activity...</span>
+          </div>
+        ) : auditLogsError && auditLogs.length === 0 ? (
+          <div className="p-4 flex items-center justify-between gap-2 text-xs sm:text-sm text-[var(--cm-danger)]">
+            <span>{auditLogsError}</span>
+            <button
+              type="button"
+              onClick={() => void ensureAuditLogsLoaded?.(true)}
+              className="px-2.5 py-1 text-xs font-semibold text-[var(--cm-accent-text)] border border-[var(--cm-border)] rounded hover:bg-[var(--cm-bg-hover)] cursor-pointer shrink-0"
+            >
+              Retry
+            </button>
+          </div>
+        ) : auditLogs.length === 0 ? (
           <div className="p-4 text-xs sm:text-sm text-[var(--cm-text-muted)]">
             No user activity recorded yet. Edits to sales, stock adjustments, and staff logins will
             appear here.

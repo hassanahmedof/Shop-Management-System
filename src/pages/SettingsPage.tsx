@@ -11,6 +11,7 @@ import {
   FileSpreadsheet,
   KeyRound,
   Link2,
+  Loader2,
   Lock,
   Moon,
   Plus,
@@ -129,11 +130,24 @@ export function SettingsPage() {
     stockMovements,
     stockAdjustments,
     auditLogs,
+    auditLogsLoading,
+    auditLogsLoaded,
+    auditLogsError,
+    ensureAuditLogsLoaded,
     backups,
     backupsHasMore,
     backupsLastDoc,
+    backupsLoading,
+    backupsLoaded,
+    backupsError,
+    ensureBackupsLoaded,
+    expenseCategoriesLoading,
+    expenseCategoriesError,
+    ensureExpenseCategoriesLoaded,
   } = useShopData();
 
+  const [backupsSectionOpen, setBackupsSectionOpen] = useState(false);
+  const [auditLogsSectionOpen, setAuditLogsSectionOpen] = useState(false);
   const [olderBackups, setOlderBackups] = useState<BackupRecord[]>([]);
   const [olderBackupsCursor, setOlderBackupsCursor] = useState<QueryDocumentSnapshot | null>(null);
   const [olderBackupsHasMore, setOlderBackupsHasMore] = useState<boolean | null>(null);
@@ -141,11 +155,23 @@ export function SettingsPage() {
   const [backupsTotalCount, setBackupsTotalCount] = useState<number | null>(null);
 
   useEffect(() => {
+    void ensureExpenseCategoriesLoaded?.();
+  }, [ensureExpenseCategoriesLoaded]);
+
+  useEffect(() => {
     setOlderBackups([]);
     setOlderBackupsCursor(null);
     setOlderBackupsHasMore(null);
     setBackupsTotalCount(null);
-    if (!activeShopId) return;
+  }, [activeShopId]);
+
+  useEffect(() => {
+    if (!backupsSectionOpen) return;
+    void ensureBackupsLoaded?.();
+  }, [backupsSectionOpen, ensureBackupsLoaded]);
+
+  useEffect(() => {
+    if (!backupsSectionOpen || !activeShopId || backupsTotalCount !== null) return;
     let active = true;
     void fetchBackupsCount(activeShopId).then((cnt) => {
       if (active && cnt !== null) setBackupsTotalCount(cnt);
@@ -153,13 +179,29 @@ export function SettingsPage() {
     return () => {
       active = false;
     };
-  }, [activeShopId]);
+  }, [backupsSectionOpen, activeShopId, backupsTotalCount]);
+
+  useEffect(() => {
+    if (!auditLogsSectionOpen) return;
+    void ensureAuditLogsLoaded?.();
+  }, [auditLogsSectionOpen, ensureAuditLogsLoaded]);
 
   const displayedBackups = useMemo(
     () => mergeByIdKeepingPrimary(backups, olderBackups),
     [backups, olderBackups]
   );
   const canLoadMoreBackups = olderBackupsHasMore ?? Boolean(backupsHasMore);
+
+  const handleRefreshBackups = async () => {
+    if (!activeShopId) return;
+    setOlderBackups([]);
+    setOlderBackupsCursor(null);
+    setOlderBackupsHasMore(null);
+    void fetchBackupsCount(activeShopId).then((cnt) => {
+      if (cnt !== null) setBackupsTotalCount(cnt);
+    });
+    await ensureBackupsLoaded?.(true);
+  };
 
   const handleLoadOlderBackups = async () => {
     if (!activeShopId || loadingOlderBackups || !canLoadMoreBackups) return;
@@ -385,6 +427,8 @@ export function SettingsPage() {
     setExportingBackup(true);
     setBackupProgressText('Preparing...');
     try {
+      const ensuredExpenseCategories =
+        (await ensureExpenseCategoriesLoaded?.()) ?? expenseCategories;
       const { payload, recordCount, totalDocuments } = await buildPaginatedManualBackupPayload(
         activeShopId,
         {
@@ -398,7 +442,7 @@ export function SettingsPage() {
           customerCredits,
           salesReturns,
           products,
-          expenseCategories,
+          expenseCategories: ensuredExpenseCategories,
           inventoryBatches,
           purchaseReturns,
           supplierCredits,
@@ -431,6 +475,12 @@ export function SettingsPage() {
 
       await recordBackupSnapshot(activeShopId, 'manual', recordCount, 'Manual JSON backup downloaded');
       setBackupsTotalCount((prev) => (prev !== null ? prev + 1 : null));
+      if (backupsSectionOpen || backupsLoaded) {
+        setOlderBackups([]);
+        setOlderBackupsCursor(null);
+        setOlderBackupsHasMore(null);
+        void ensureBackupsLoaded?.(true);
+      }
       showToast({
         title: 'Backup Exported',
         message: `Downloaded complete JSON snapshot (${formatNumber(totalDocuments)} total records, ${formatNumber(recordCount)} core records).`,
@@ -562,6 +612,7 @@ export function SettingsPage() {
         clearExpenseCategoryBreakdownCache(activeShopId);
         invalidateRangeCache(activeShopId);
         invalidateStockAdjustmentsCache(activeShopId);
+        void ensureExpenseCategoriesLoaded?.(true);
       }
 
       if (result.success && result.verified) {
@@ -2228,6 +2279,7 @@ export function SettingsPage() {
                 const val = newExpCategory.trim();
                 try {
                   await createExpenseCategory(activeShopId, val);
+                  await ensureExpenseCategoriesLoaded?.(true);
                   setNewExpCategory('');
                   showToast({ title: 'Expense Category Added', message: `"${val}" saved.`, tone: 'success', durationMs: 3000 });
                 } catch (err) {
@@ -2248,7 +2300,23 @@ export function SettingsPage() {
             </button>
           </div>
           <div className="divide-y divide-[var(--cm-border)] max-h-48 overflow-y-auto">
-            {expenseCategories.map((ec) => (
+            {expenseCategoriesLoading && expenseCategories.length === 0 ? (
+              <div className="py-3 flex items-center gap-2 text-xs text-[var(--cm-text-muted)]">
+                <Loader2 className="w-3.5 h-3.5 animate-spin text-[var(--cm-accent)]" />
+                <span>Loading expense categories...</span>
+              </div>
+            ) : expenseCategoriesError && expenseCategories.length === 0 ? (
+              <div className="py-2 flex items-center justify-between gap-2 text-xs text-[var(--cm-danger)]">
+                <span>{expenseCategoriesError}</span>
+                <button
+                  type="button"
+                  onClick={() => void ensureExpenseCategoriesLoaded?.(true)}
+                  className="px-2 py-1 font-semibold text-[var(--cm-accent-text)] border border-[var(--cm-border)] rounded hover:bg-[var(--cm-bg-hover)] cursor-pointer shrink-0"
+                >
+                  Retry
+                </button>
+              </div>
+            ) : expenseCategories.map((ec) => (
               <div key={ec.id} className="py-1.5 flex items-center justify-between text-xs sm:text-sm">
                 <span className="text-[var(--cm-text-primary)] truncate">{ec.name}</span>
                 {!ec.isDefault ? (
@@ -2262,6 +2330,7 @@ export function SettingsPage() {
                       setDeletingExpCategoryId(ec.id);
                       try {
                         await deleteExpenseCategory(activeShopId, ec.id);
+                        await ensureExpenseCategoriesLoaded?.(true);
                         showToast({ title: 'Expense Category Deleted', message: `"${ec.name}" removed.`, tone: 'info', durationMs: 3000 });
                       } catch (err) {
                         showToast({
@@ -2400,9 +2469,16 @@ export function SettingsPage() {
         <CompactSection
           title="Data Backups"
           subtitle={`Last: ${settings?.lastBackupAt ? formatDateDDMMYYYY(settings.lastBackupAt) : 'Not recorded'}`}
-          summary={`${formatNumber(backupsTotalCount ?? displayedBackups.length)} snapshots`}
+          summary={
+            backupsTotalCount !== null || backupsLoaded || displayedBackups.length > 0
+              ? `${formatNumber(backupsTotalCount ?? displayedBackups.length)} snapshots`
+              : backupsLoading
+              ? 'Loading...'
+              : 'Expand to view'
+          }
           collapsible
-          defaultOpen={false}
+          open={backupsSectionOpen}
+          onToggle={() => setBackupsSectionOpen((v) => !v)}
           actions={
             <div className="inline-flex items-center gap-1.5">
               {isOwnerAccess ? (
@@ -2433,8 +2509,38 @@ export function SettingsPage() {
           }
           bodyClassName="p-3.5 sm:p-4"
         >
+          <div className="flex items-center justify-between gap-2 pb-2 mb-1 border-b border-[var(--cm-border)]">
+            <span className="text-[11px] text-[var(--cm-text-muted)]">
+              Recent backup snapshots
+            </span>
+            <button
+              type="button"
+              disabled={Boolean(backupsLoading)}
+              onClick={() => void handleRefreshBackups()}
+              className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-semibold text-[var(--cm-text-secondary)] bg-[var(--cm-bg-subtle)] border border-[var(--cm-border)] hover:bg-[var(--cm-bg-hover)] disabled:opacity-50 rounded-md cursor-pointer"
+            >
+              <RefreshCw className={`w-3 h-3 ${backupsLoading ? 'animate-spin' : ''}`} />
+              Refresh
+            </button>
+          </div>
           <div className="divide-y divide-[var(--cm-border)] max-h-52 overflow-y-auto">
-            {displayedBackups.length === 0 ? (
+            {backupsLoading && displayedBackups.length === 0 ? (
+              <div className="py-4 flex items-center justify-center gap-2 text-xs text-[var(--cm-text-muted)]">
+                <Loader2 className="w-4 h-4 animate-spin text-[var(--cm-accent)]" />
+                <span>Loading backup snapshots...</span>
+              </div>
+            ) : backupsError && displayedBackups.length === 0 ? (
+              <div className="py-3 flex items-center justify-between gap-2 text-xs text-[var(--cm-danger)]">
+                <span>{backupsError}</span>
+                <button
+                  type="button"
+                  onClick={() => void handleRefreshBackups()}
+                  className="px-2.5 py-1 font-semibold text-[var(--cm-accent-text)] border border-[var(--cm-border)] rounded hover:bg-[var(--cm-bg-hover)] cursor-pointer shrink-0"
+                >
+                  Retry
+                </button>
+              </div>
+            ) : displayedBackups.length === 0 ? (
               <div className="py-3 text-xs text-[var(--cm-text-muted)]">No backup snapshots recorded yet.</div>
             ) : (
               displayedBackups.map((b) => (
@@ -2471,13 +2577,50 @@ export function SettingsPage() {
         <CompactSection
           title="Audit Logs"
           subtitle="Recent transaction & catalog changes"
-          summary={`${Math.min(auditLogs.length, 30)} recent`}
+          summary={
+            auditLogsLoaded || auditLogs.length > 0
+              ? `${Math.min(auditLogs.length, 30)} recent`
+              : auditLogsLoading
+              ? 'Loading...'
+              : 'Expand to view'
+          }
           collapsible
-          defaultOpen={false}
+          open={auditLogsSectionOpen}
+          onToggle={() => setAuditLogsSectionOpen((v) => !v)}
           bodyClassName="p-3.5 sm:p-4"
         >
+          <div className="flex items-center justify-between gap-2 pb-2 mb-1 border-b border-[var(--cm-border)]">
+            <span className="text-[11px] text-[var(--cm-text-muted)]">
+              Recent activity trail
+            </span>
+            <button
+              type="button"
+              disabled={Boolean(auditLogsLoading)}
+              onClick={() => void ensureAuditLogsLoaded?.(true)}
+              className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-semibold text-[var(--cm-text-secondary)] bg-[var(--cm-bg-subtle)] border border-[var(--cm-border)] hover:bg-[var(--cm-bg-hover)] disabled:opacity-50 rounded-md cursor-pointer"
+            >
+              <RefreshCw className={`w-3 h-3 ${auditLogsLoading ? 'animate-spin' : ''}`} />
+              Refresh
+            </button>
+          </div>
           <div className="divide-y divide-[var(--cm-border)] max-h-52 overflow-y-auto">
-            {auditLogs.length === 0 ? (
+            {auditLogsLoading && auditLogs.length === 0 ? (
+              <div className="py-4 flex items-center justify-center gap-2 text-xs text-[var(--cm-text-muted)]">
+                <Loader2 className="w-4 h-4 animate-spin text-[var(--cm-accent)]" />
+                <span>Loading audit logs...</span>
+              </div>
+            ) : auditLogsError && auditLogs.length === 0 ? (
+              <div className="py-3 flex items-center justify-between gap-2 text-xs text-[var(--cm-danger)]">
+                <span>{auditLogsError}</span>
+                <button
+                  type="button"
+                  onClick={() => void ensureAuditLogsLoaded?.(true)}
+                  className="px-2.5 py-1 font-semibold text-[var(--cm-accent-text)] border border-[var(--cm-border)] rounded hover:bg-[var(--cm-bg-hover)] cursor-pointer shrink-0"
+                >
+                  Retry
+                </button>
+              </div>
+            ) : auditLogs.length === 0 ? (
               <div className="py-3 text-xs text-[var(--cm-text-muted)]">No audit entries yet.</div>
             ) : (
               auditLogs.slice(0, 30).map((log) => (

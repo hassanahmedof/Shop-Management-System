@@ -161,6 +161,9 @@ export function ExpensesPage() {
   const {
     expenses,
     expenseCategories,
+    expenseCategoriesLoading,
+    expenseCategoriesError,
+    ensureExpenseCategoriesLoaded,
     hotWindowCutoffIso,
     lifetimeKPIs,
     ensureDateRangeLoaded,
@@ -169,6 +172,10 @@ export function ExpensesPage() {
     loadingOlderExpenses,
     syncHistoricalExpenseRecord,
   } = useShopData();
+
+  useEffect(() => {
+    void ensureExpenseCategoriesLoaded?.();
+  }, [ensureExpenseCategoriesLoaded]);
   const { showToast } = useToast();
   const todayIso = getKarachiDateIso();
   const [serverCategoryBreakdown, setServerCategoryBreakdown] = useState<
@@ -444,6 +451,7 @@ export function ExpensesPage() {
     setAddingCustomCat(true);
     try {
       const id = await createExpenseCategory(activeShopId, customCatName.trim());
+      await ensureExpenseCategoriesLoaded?.(true);
       setCategoryId(id);
       setCustomCatName('');
       setShowCustomCat(false);
@@ -638,13 +646,27 @@ export function ExpensesPage() {
             <div>
               <div className="flex items-center justify-between mb-1">
                 <label className="text-[11px] font-medium text-[var(--cm-text-secondary)]">Category *</label>
-                <button
-                  type="button"
-                  onClick={() => setShowCustomCat((v) => !v)}
-                  className="text-[11px] font-semibold text-[var(--cm-accent-text)] hover:underline cursor-pointer"
-                >
-                  + Custom
-                </button>
+                <div className="flex items-center gap-2">
+                  {expenseCategoriesLoading && expenseCategories.length === 0 && (
+                    <span className="text-[11px] text-[var(--cm-text-muted)]">Loading...</span>
+                  )}
+                  {expenseCategoriesError && expenseCategories.length === 0 && (
+                    <button
+                      type="button"
+                      onClick={() => void ensureExpenseCategoriesLoaded?.(true)}
+                      className="text-[11px] font-semibold text-[var(--cm-danger)] hover:underline cursor-pointer"
+                    >
+                      Retry load
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => setShowCustomCat((v) => !v)}
+                    className="text-[11px] font-semibold text-[var(--cm-accent-text)] hover:underline cursor-pointer"
+                  >
+                    + Custom
+                  </button>
+                </div>
               </div>
               <SearchableSelect
                 size="sm"
@@ -654,9 +676,9 @@ export function ExpensesPage() {
                 options={expenseCategoryOptions}
                 value={categoryId || expenseCategories[0]?.id || ''}
                 onChange={setCategoryId}
-                placeholder="Search category..."
+                placeholder={expenseCategoriesLoading && expenseCategories.length === 0 ? 'Loading categories...' : 'Search category...'}
                 searchPlaceholder="Type category name..."
-                noResultsMessage="No expense categories found"
+                noResultsMessage={expenseCategoriesLoading ? 'Loading categories...' : 'No expense categories found'}
               />
             </div>
 

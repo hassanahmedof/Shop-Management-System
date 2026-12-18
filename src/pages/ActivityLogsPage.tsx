@@ -1,5 +1,5 @@
 import type { QueryDocumentSnapshot } from 'firebase/firestore';
-import { Activity, RotateCcw, Search } from 'lucide-react';
+import { Activity, Loader2, RefreshCw, RotateCcw, Search } from 'lucide-react';
 import { useEffect, useMemo, useState } from 'react';
 import { CompactExpandableRow } from '../components/CompactSection';
 import { useAuth } from '../contexts/AuthContext';
@@ -44,7 +44,15 @@ function createdAtMs(val: AuditLog['createdAt'] | undefined): number {
 export function ActivityLogsPage() {
   const { user, shopId } = useAuth();
   const activeShopId = shopId || user?.uid || '';
-  const { auditLogs, auditLogsHasMore, auditLogsLastDoc, loading } = useShopData();
+  const {
+    auditLogs,
+    auditLogsHasMore,
+    auditLogsLastDoc,
+    auditLogsLoading,
+    auditLogsError,
+    ensureAuditLogsLoaded,
+    loading,
+  } = useShopData();
   const [categoryFilter, setCategoryFilter] = useState<ActivityCategory>('all');
   const [searchQuery, setSearchQuery] = useState('');
   const [dateFilter, setDateFilter] = useState('');
@@ -59,6 +67,10 @@ export function ActivityLogsPage() {
   const [serverTotalCount, setServerTotalCount] = useState<number | null>(null);
   const [dateQueriedLogs, setDateQueriedLogs] = useState<AuditLog[]>([]);
   const [loadingDateLogs, setLoadingDateLogs] = useState(false);
+
+  useEffect(() => {
+    void ensureAuditLogsLoaded?.();
+  }, [ensureAuditLogsLoaded]);
 
   useEffect(() => {
     setOlderLogs([]);
@@ -135,6 +147,18 @@ export function ActivityLogsPage() {
     } finally {
       setLoadingOlder(false);
     }
+  };
+
+  const handleRefreshLogs = async () => {
+    if (!activeShopId) return;
+    setOlderLogs([]);
+    setOlderCursor(null);
+    setOlderHasMore(null);
+    setLoadError(null);
+    void fetchAuditLogsCount(activeShopId).then((cnt) => {
+      if (cnt !== null) setServerTotalCount(cnt);
+    });
+    await ensureAuditLogsLoaded?.(true);
   };
 
   const enrichedLogs = useMemo(
@@ -247,9 +271,20 @@ export function ActivityLogsPage() {
                 </p>
               </div>
             </div>
-            <div className="text-xs text-[var(--cm-text-muted)] font-mono-num tabular-nums whitespace-nowrap">
-              Showing {formatNumber(visibleLogs.length)} of{' '}
-              {formatNumber(hasFilters ? filteredLogs.length : counts.total)} events
+            <div className="flex items-center gap-2">
+              <div className="text-xs text-[var(--cm-text-muted)] font-mono-num tabular-nums whitespace-nowrap">
+                Showing {formatNumber(visibleLogs.length)} of{' '}
+                {formatNumber(hasFilters ? filteredLogs.length : counts.total)} events
+              </div>
+              <button
+                type="button"
+                disabled={Boolean(auditLogsLoading)}
+                onClick={() => void handleRefreshLogs()}
+                className="inline-flex items-center gap-1 px-2 py-1 text-xs font-medium text-[var(--cm-text-secondary)] bg-[var(--cm-bg-surface)] border border-[var(--cm-border)] hover:bg-[var(--cm-bg-hover)] disabled:opacity-50 rounded-lg cursor-pointer whitespace-nowrap"
+              >
+                <RefreshCw className={`w-3.5 h-3.5 ${auditLogsLoading ? 'animate-spin' : ''}`} />
+                Refresh
+              </button>
             </div>
           </div>
 
@@ -320,6 +355,22 @@ export function ActivityLogsPage() {
         {loadingDateLogs ? (
           <div className="p-6 text-center text-xs sm:text-sm text-[var(--cm-text-muted)]">
             Loading events for {formatDateDDMMYYYY(dateFilter)}...
+          </div>
+        ) : auditLogsLoading && combinedLogs.length === 0 ? (
+          <div className="p-8 flex items-center justify-center gap-2 text-xs sm:text-sm text-[var(--cm-text-muted)]">
+            <Loader2 className="w-4 h-4 animate-spin text-[var(--cm-accent)]" />
+            <span>Loading activity logs...</span>
+          </div>
+        ) : auditLogsError && combinedLogs.length === 0 ? (
+          <div className="p-6 text-center space-y-2">
+            <p className="text-xs sm:text-sm text-[var(--cm-danger)]">{auditLogsError}</p>
+            <button
+              type="button"
+              onClick={() => void handleRefreshLogs()}
+              className="px-3 py-1.5 text-xs font-semibold text-[var(--cm-accent-text)] border border-[var(--cm-border)] hover:bg-[var(--cm-bg-hover)] rounded-lg cursor-pointer"
+            >
+              Retry
+            </button>
           </div>
         ) : filteredLogs.length === 0 ? (
           <div className="p-6 text-center space-y-2">

@@ -1,0 +1,332 @@
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import type { ReactNode } from 'react';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { AuditLog, BackupRecord, ExpenseCategory } from '../types/shop';
+
+const uiState = vi.hoisted(() => ({
+  auditLogs: [] as AuditLog[],
+  auditLogsLoading: false,
+  auditLogsLoaded: false,
+  auditLogsError: null as string | null,
+  backups: [] as BackupRecord[],
+  backupsLoading: false,
+  backupsLoaded: false,
+  backupsError: null as string | null,
+  expenseCategories: [] as ExpenseCategory[],
+  expenseCategoriesLoading: false,
+  expenseCategoriesLoaded: false,
+  expenseCategoriesError: null as string | null,
+  ensureAuditLogsLoaded: vi.fn(async (_force?: boolean) => uiState.auditLogs),
+  ensureBackupsLoaded: vi.fn(async (_force?: boolean) => uiState.backups),
+  ensureExpenseCategoriesLoaded: vi.fn(async (_force?: boolean) => uiState.expenseCategories),
+  fetchBackupsCount: vi.fn(async () => 2),
+  buildPaginatedManualBackupPayload: vi.fn(async (_shopId: string, input: { expenseCategories: ExpenseCategory[] }) => ({
+    payload: { expenseCategories: input.expenseCategories },
+    recordCount: 1,
+    totalDocuments: input.expenseCategories.length,
+    verification: {},
+  })),
+  createExpenseCategory: vi.fn(async () => 'cat_custom_1'),
+}));
+
+vi.mock('../lib/firebase', () => ({
+  auth: { currentUser: { uid: 'owner_1', email: 'owner@caremart.pk', displayName: 'Owner' } },
+  db: {},
+  OperationType: {
+    CREATE: 'create',
+    UPDATE: 'update',
+    DELETE: 'delete',
+    LIST: 'list',
+    GET: 'get',
+    WRITE: 'write',
+  },
+  handleFirestoreError: (err: unknown) => {
+    throw err instanceof Error ? err : new Error(String(err));
+  },
+}));
+
+vi.mock('recharts', () => ({
+  ResponsiveContainer: ({ children }: { children?: ReactNode }) => <div>{children}</div>,
+  AreaChart: ({ children }: { children?: ReactNode }) => <div>{children}</div>,
+  BarChart: ({ children }: { children?: ReactNode }) => <div>{children}</div>,
+  ComposedChart: ({ children }: { children?: ReactNode }) => <div>{children}</div>,
+  Area: () => null,
+  Bar: () => null,
+  Line: () => null,
+  Cell: () => null,
+  Legend: () => null,
+  XAxis: () => null,
+  YAxis: () => null,
+  CartesianGrid: () => null,
+  Tooltip: () => null,
+}));
+
+const stableTestUser = { uid: 'owner_1', email: 'owner@caremart.pk', displayName: 'Owner' };
+
+vi.mock('../contexts/AuthContext', () => ({
+  useAuth: () => ({
+    user: stableTestUser,
+    shopId: 'owner_1',
+    sessionRole: 'owner',
+  }),
+}));
+
+vi.mock('../contexts/ThemeContext', () => ({
+  useTheme: () => ({ isDark: false, toggleTheme: vi.fn() }),
+}));
+
+vi.mock('../contexts/ToastContext', () => ({
+  useToast: () => ({ showToast: vi.fn(), dismissToast: vi.fn() }),
+}));
+
+vi.mock('../contexts/GoogleSheetsSyncContext', () => ({
+  useGoogleSheetsSync: () => null,
+}));
+
+vi.mock('../contexts/ShopDataContext', () => ({
+  useShopData: () => ({
+    settings: {
+      id: 'general',
+      ownerUid: 'owner_1',
+      shopName: 'CareMart',
+      ownerName: 'Owner',
+      phone: '0300-0000000',
+      address: 'Lahore',
+      currency: 'PKR',
+      timezone: 'Asia/Karachi',
+      dateFormat: 'DD-MM-YYYY',
+      language: 'English',
+      expiryAlertDays: 30,
+      autoBackupEnabled: true,
+      lastBackupAt: '2026-12-01',
+    },
+    categories: [],
+    brands: [],
+    productTemplates: [],
+    suppliers: [],
+    customers: [],
+    customerPayments: [],
+    customerCredits: [],
+    salesReturns: [],
+    products: [],
+    inventoryBatches: [],
+    sales: [],
+    saleItems: [],
+    purchases: [],
+    purchaseItems: [],
+    purchaseReturns: [],
+    supplierCredits: [],
+    ownerWithdrawals: [],
+    expenses: [],
+    stockMovements: [],
+    stockAdjustments: [],
+    staffMembers: [],
+    adminMembers: [],
+    websiteOrders: [],
+    loading: false,
+    hotWindowCutoffIso: '2026-12-10',
+    lifetimeKPIs: null,
+    rangeLoading: false,
+    ensureDateRangeLoaded: vi.fn(async () => undefined),
+    ensureAllStockAdjustmentsLoaded: vi.fn(async () => undefined),
+    loadOlderExpenses: vi.fn(async () => undefined),
+    hasOlderExpenses: false,
+    loadingOlderExpenses: false,
+    syncHistoricalExpenseRecord: vi.fn(async () => undefined),
+    auditLogs: uiState.auditLogs,
+    auditLogsHasMore: false,
+    auditLogsLastDoc: null,
+    auditLogsLoading: uiState.auditLogsLoading,
+    auditLogsLoaded: uiState.auditLogsLoaded,
+    auditLogsError: uiState.auditLogsError,
+    ensureAuditLogsLoaded: uiState.ensureAuditLogsLoaded,
+    backups: uiState.backups,
+    backupsHasMore: false,
+    backupsLastDoc: null,
+    backupsLoading: uiState.backupsLoading,
+    backupsLoaded: uiState.backupsLoaded,
+    backupsError: uiState.backupsError,
+    ensureBackupsLoaded: uiState.ensureBackupsLoaded,
+    expenseCategories: uiState.expenseCategories,
+    expenseCategoriesLoading: uiState.expenseCategoriesLoading,
+    expenseCategoriesLoaded: uiState.expenseCategoriesLoaded,
+    expenseCategoriesError: uiState.expenseCategoriesError,
+    ensureExpenseCategoriesLoaded: uiState.ensureExpenseCategoriesLoaded,
+  }),
+}));
+
+vi.mock('../services/discordNotificationService', () => ({
+  fetchDiscordCapabilities: vi.fn(async () => ({ configured: false })),
+  getDiscordQueueStats: vi.fn(() => ({ pending: 0, completed: 0, failed: 0 })),
+  removeDiscordWebhookVault: vi.fn(),
+  retryFailedDiscordNotifications: vi.fn(),
+  saveDiscordWebhookVault: vi.fn(),
+  sendDiscordTestAlert: vi.fn(),
+  subscribeDiscordQueue: vi.fn(() => () => {}),
+}));
+
+vi.mock('../services/historyPaginationService', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../services/historyPaginationService')>();
+  return {
+    ...actual,
+    fetchAuditLogsCount: vi.fn(async () => 0),
+    fetchBackupsCount: () => uiState.fetchBackupsCount(),
+    fetchBackupsPage: vi.fn(async () => ({ items: [], lastDoc: null, hasMore: false })),
+  };
+});
+
+vi.mock('../services/shopInitService', () => ({
+  recordBackupSnapshot: vi.fn(async () => undefined),
+  updateShopSettings: vi.fn(async () => undefined),
+}));
+
+vi.mock('../services/expensesService', () => ({
+  createExpense: vi.fn(async () => 'exp_1'),
+  createExpenseCategory: () => uiState.createExpenseCategory(),
+  deleteExpenseCategory: vi.fn(async () => undefined),
+  deleteExpense: vi.fn(async () => undefined),
+  updateExpense: vi.fn(async () => undefined),
+}));
+
+vi.mock('../utils/sheetsWorkbookExport', () => ({
+  buildPaginatedManualBackupPayload: (
+    shopId: string,
+    input: { expenseCategories: ExpenseCategory[] }
+  ) => uiState.buildPaginatedManualBackupPayload(shopId, input),
+}));
+
+import { ActivityLogsPage } from './ActivityLogsPage';
+import { DashboardPage } from './DashboardPage';
+import { ExpensesPage } from './ExpensesPage';
+import { SettingsPage } from './SettingsPage';
+
+describe('Lazy section loading triggers across Settings, ActivityLogs, Dashboard, and Expenses', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    Object.defineProperty(window, 'matchMedia', {
+      writable: true,
+      value: vi.fn().mockImplementation((query: string) => ({
+        matches: false,
+        media: query,
+        onchange: null,
+        addListener: vi.fn(),
+        removeListener: vi.fn(),
+        addEventListener: vi.fn(),
+        removeEventListener: vi.fn(),
+        dispatchEvent: vi.fn(),
+      })),
+    });
+    window.HTMLElement.prototype.scrollIntoView = vi.fn();
+    if (!URL.createObjectURL) {
+      Object.defineProperty(URL, 'createObjectURL', { writable: true, value: vi.fn(() => 'blob:mock') });
+    } else {
+      vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:mock');
+    }
+    if (!URL.revokeObjectURL) {
+      Object.defineProperty(URL, 'revokeObjectURL', { writable: true, value: vi.fn() });
+    } else {
+      vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => {});
+    }
+
+    uiState.auditLogs = [];
+    uiState.auditLogsLoading = false;
+    uiState.auditLogsLoaded = false;
+    uiState.auditLogsError = null;
+    uiState.backups = [];
+    uiState.backupsLoading = false;
+    uiState.backupsLoaded = false;
+    uiState.backupsError = null;
+    uiState.expenseCategories = [
+      { id: 'ec_rent', ownerUid: 'owner_1', name: 'Rent', isDefault: true },
+    ];
+    uiState.expenseCategoriesLoading = false;
+    uiState.expenseCategoriesLoaded = true;
+    uiState.expenseCategoriesError = null;
+  });
+
+  afterEach(() => {
+    cleanup();
+  });
+
+  it('SettingsPage loads expenseCategories on open, defers backups & auditLogs until their sections expand, and passes loaded expenseCategories to Export JSON', async () => {
+    render(<SettingsPage />);
+
+    await waitFor(() => {
+      expect(uiState.ensureExpenseCategoriesLoaded).toHaveBeenCalledTimes(1);
+    });
+    expect(uiState.ensureBackupsLoaded).not.toHaveBeenCalled();
+    expect(uiState.fetchBackupsCount).not.toHaveBeenCalled();
+    expect(uiState.ensureAuditLogsLoaded).not.toHaveBeenCalled();
+
+    // Expand Data Backups -> triggers backups + count fetch
+    fireEvent.click(screen.getByRole('button', { name: /Data Backups/i }));
+    await waitFor(() => {
+      expect(uiState.ensureBackupsLoaded).toHaveBeenCalledTimes(1);
+      expect(uiState.fetchBackupsCount).toHaveBeenCalledTimes(1);
+    });
+    expect(uiState.ensureAuditLogsLoaded).not.toHaveBeenCalled();
+
+    // Expand Audit Logs -> triggers auditLogs fetch
+    fireEvent.click(screen.getByRole('button', { name: /Audit Logs/i }));
+    await waitFor(() => {
+      expect(uiState.ensureAuditLogsLoaded).toHaveBeenCalledTimes(1);
+    });
+
+    // Export JSON awaits ensureExpenseCategoriesLoaded and forwards loaded expenseCategories
+    const exportBtn = screen.getByRole('button', { name: /Export JSON/i });
+    await act(async () => {
+      fireEvent.click(exportBtn);
+    });
+    await waitFor(() => {
+      expect(uiState.buildPaginatedManualBackupPayload).toHaveBeenCalledTimes(1);
+    });
+    const passedInput = uiState.buildPaginatedManualBackupPayload.mock.calls[0][1];
+    expect(passedInput.expenseCategories).toEqual(uiState.expenseCategories);
+  });
+
+  it('DashboardPage does NOT fetch auditLogs while Activity Logs is collapsed, and fetches when expanded', async () => {
+    render(<DashboardPage onNavigate={vi.fn()} />);
+
+    expect(uiState.ensureAuditLogsLoaded).not.toHaveBeenCalled();
+    expect(uiState.ensureBackupsLoaded).not.toHaveBeenCalled();
+    expect(uiState.ensureExpenseCategoriesLoaded).not.toHaveBeenCalled();
+
+    fireEvent.click(screen.getByRole('button', { name: /Activity Logs/i }));
+
+    await waitFor(() => {
+      expect(uiState.ensureAuditLogsLoaded).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  it('ActivityLogsPage fetches auditLogs on open and shows loading spinner cleanly while fetching', async () => {
+    uiState.auditLogsLoading = true;
+    render(<ActivityLogsPage />);
+
+    await waitFor(() => {
+      expect(uiState.ensureAuditLogsLoaded).toHaveBeenCalledTimes(1);
+    });
+    expect(screen.getByText(/Loading activity logs.../i)).toBeTruthy();
+  });
+
+  it('ExpensesPage loads expenseCategories on open and force-refreshes after creating a custom category', async () => {
+    render(<ExpensesPage />);
+
+    await waitFor(() => {
+      expect(uiState.ensureExpenseCategoriesLoaded).toHaveBeenCalledTimes(1);
+    });
+
+    fireEvent.click(screen.getByRole('button', { name: /Add Business Expense/i }));
+    fireEvent.click(screen.getByRole('button', { name: /\+ Custom/i }));
+    fireEvent.change(screen.getByPlaceholderText(/New custom category name/i), {
+      target: { value: 'Courier Charges' },
+    });
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: /Add Category/i }));
+    });
+
+    await waitFor(() => {
+      expect(uiState.createExpenseCategory).toHaveBeenCalledTimes(1);
+      expect(uiState.ensureExpenseCategoriesLoaded).toHaveBeenCalledWith(true);
+    });
+  });
+});

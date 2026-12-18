@@ -1,6 +1,5 @@
 import { ChevronDown, ChevronRight } from 'lucide-react';
-import type { ReactNode } from 'react';
-import { useState } from 'react';
+import { memo, type ReactNode, useState } from 'react';
 
 interface CompactSectionProps {
   title: string;
@@ -115,7 +114,7 @@ interface CompactExpandableRowProps {
   rowToneClass?: string;
 }
 
-export function CompactExpandableRow({
+export const CompactExpandableRow = memo(function CompactExpandableRow({
   title,
   subtitle,
   rightPrimary,
@@ -127,7 +126,9 @@ export function CompactExpandableRow({
   rowToneClass = '',
 }: CompactExpandableRowProps) {
   return (
-    <div className={`touch-pan-y ${dimmed ? 'opacity-65' : ''} ${rowToneClass}`}>
+    <div
+      className={`touch-pan-y ${!isExpanded ? 'cm-row-auto-visibility' : ''} ${dimmed ? 'opacity-65' : ''} ${rowToneClass}`}
+    >
       <button
         type="button"
         onClick={onToggle}
@@ -171,4 +172,4 @@ export function CompactExpandableRow({
       )}
     </div>
   );
-}
+});

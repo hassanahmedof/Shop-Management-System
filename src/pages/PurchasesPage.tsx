@@ -1,5 +1,5 @@
 import { Ban, CheckCircle2, ChevronDown, ChevronRight, Edit3, Filter, Plus, RotateCcw, Search, Ticket, Trash2, Wallet, X } from 'lucide-react';
-import { useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from 'react';
+import { memo, useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from 'react';
 import { CompactExpandableRow, CompactSection } from '../components/CompactSection';
 import { SearchableSelect, type SearchableSelectOption } from '../components/SearchableSelect';
 import { SupplierEditModal } from '../components/SupplierEditModal';
@@ -57,6 +57,718 @@ interface PurchaseRowDraft {
   initialSalePricePerUnit: number;
   expiryDate: string;
 }
+
+const EMPTY_PRODUCTS: Product[] = [];
+const EMPTY_SUPPLIERS: Supplier[] = [];
+const EMPTY_PURCHASE_ITEMS: PurchaseItem[] = [];
+const EMPTY_PURCHASE_UNITS: ReturnType<typeof getAllowedPurchaseUnits> = [];
+
+interface PurchaseDraftRowProps {
+  row: PurchaseRowDraft;
+  selectedProd?: Product;
+  allowedUnits: ReturnType<typeof getAllowedPurchaseUnits>;
+  isExpanded: boolean;
+  frequentProductIds: string[];
+  productOptions: SearchableSelectOption[];
+  onToggleExpand: (rowKey: string) => void;
+  onRemove: (rowKey: string) => void;
+  onSelectProduct: (rowKey: string, productId: string) => void;
+  onChangeUnit: (rowKey: string, unitName: string) => void;
+  onChangeField: (
+    rowKey: string,
+    field: 'quantity' | 'purchasePricePerUnit' | 'salePricePerUnit' | 'expiryDate',
+    value: string
+  ) => void;
+  onBlurMoney: (
+    rowKey: string,
+    field: 'purchasePricePerUnit' | 'salePricePerUnit',
+    rawValue: string
+  ) => void;
+  onRefreshProducts: () => Promise<void>;
+}
+
+const PurchaseDraftRow = memo(function PurchaseDraftRow({
+  row,
+  selectedProd,
+  allowedUnits,
+  isExpanded,
+  frequentProductIds,
+  productOptions,
+  onToggleExpand,
+  onRemove,
+  onSelectProduct,
+  onChangeUnit,
+  onChangeField,
+  onBlurMoney,
+  onRefreshProducts,
+}: PurchaseDraftRowProps) {
+  const baseUnit = getEffectiveBaseUnit(selectedProd);
+  const displayUnit = row.unitName || baseUnit;
+  const qty = Number(row.quantity) || 0;
+  const rawCostStr = row.purchasePricePerUnit.trim();
+  const parsedCost = rawCostStr === '' ? NaN : Number(rawCostStr);
+  const cost = Number.isFinite(parsedCost) ? roundMoneyUp(parsedCost) : 0;
+  const costInvalid =
+    Boolean(selectedProd) && (!Number.isFinite(parsedCost) || parsedCost <= 0);
+  const rawSellStr = row.salePricePerUnit.trim();
+  const parsedSell = rawSellStr === '' ? NaN : Number(rawSellStr);
+  const sellInvalid =
+    Boolean(selectedProd) && (!Number.isFinite(parsedSell) || parsedSell < 0);
+  const roundedSell = !sellInvalid ? roundMoneyUp(parsedSell) : 0;
+  const sellBelowCost =
+    Boolean(selectedProd) &&
+    !costInvalid &&
+    !sellInvalid &&
+    roundedSell < cost;
+  const sellChanged =
+    Boolean(selectedProd) &&
+    !sellInvalid &&
+    roundedSell !== roundMoneyUp(row.initialSalePricePerUnit);
+  const rowInlineError = costInvalid
+    ? 'Purchase cost is required and must be greater than 0.'
+    : sellInvalid
+      ? 'Sell price is required.'
+      : sellBelowCost
+        ? `Sell price (${formatPKR(roundedSell)}) cannot be less than purchase cost (${formatPKR(cost)}).`
+        : null;
+  const lineTotal = roundMoneyUp(qty * Math.max(0, cost));
+  const baseDelta = roundStockQty(qty * (row.conversionFactor || 1));
+  const allowFractional = isFractionalUnit(displayUnit);
+
+  return (
+    <div
+      className={`group last:rounded-b-[11px] touch-pan-y ${
+        !isExpanded ? 'cm-row-auto-visibility' : ''
+      }`}
+    >
+      <div className="flex items-center gap-2 px-3 py-2 min-h-[48px] hover:bg-[var(--cm-bg-hover)] touch-pan-y">
+        <button
+          type="button"
+          onClick={() => onToggleExpand(row.key)}
+          aria-expanded={isExpanded}
+          className="flex-1 min-w-0 flex items-center justify-between gap-2 text-left cursor-pointer"
+        >
+          <div className="flex items-center gap-2 min-w-0">
+            <span className="text-[var(--cm-text-muted)] shrink-0">
+              {isExpanded ? (
+                <ChevronDown className="w-4 h-4 text-[var(--cm-accent-text)]" />
+              ) : (
+                <ChevronRight className="w-4 h-4" />
+              )}
+            </span>
+            <div className="min-w-0">
+              <div className="text-xs sm:text-sm font-medium text-[var(--cm-text-primary)] truncate flex items-center gap-1.5">
+                <span className="truncate">
+                  {selectedProd ? selectedProd.name : 'Select product...'}
+                </span>
+                {rowInlineError && (
+                  <span className="text-[10px] font-semibold text-[var(--cm-danger)] shrink-0">
+                    Check pricing
+                  </span>
+                )}
+              </div>
+              <div className="text-[11px] text-[var(--cm-text-muted)] font-mono-num tabular-nums truncate">
+                {formatNumber(qty)} {displayUnit} ×{' '}
+                {cost > 0 ? formatPKR(cost) : 'Cost required'}
+                {selectedProd && !sellInvalid
+                  ? ` · Sell ${formatPKR(roundedSell)}`
+                  : ''}
+                {selectedProd && row.conversionFactor > 1
+                  ? ` (= +${formatNumber(baseDelta)} ${pluralizeUnit(baseUnit, baseDelta)})`
+                  : ''}
+                {row.expiryDate ? ` · Exp ${formatDateDDMMYYYY(row.expiryDate)}` : ''}
+              </div>
+            </div>
+          </div>
+          <div className="text-xs sm:text-sm font-bold font-mono-num tabular-nums text-[var(--cm-text-primary)] whitespace-nowrap shrink-0">
+            {formatPKR(lineTotal)}
+          </div>
+        </button>
+        <button
+          type="button"
+          onClick={() => onRemove(row.key)}
+          aria-label="Remove product row"
+          className="p-2 text-[var(--cm-text-muted)] hover:text-[var(--cm-danger)] rounded-lg cursor-pointer shrink-0"
+        >
+          <Trash2 className="w-4 h-4" />
+        </button>
+      </div>
+
+      {isExpanded && (
+        <div className="px-3 py-2.5 cm-subtle border-t border-[var(--cm-border)] group-last:rounded-b-[11px] grid grid-cols-1 sm:grid-cols-12 gap-2.5 items-end touch-pan-y">
+          <div className="sm:col-span-3">
+            <label className="block text-[11px] font-medium text-[var(--cm-text-secondary)] mb-1">
+              Product
+            </label>
+            <SearchableSelect
+              size="sm"
+              ariaLabel="Select purchased product"
+              suggestionScope="product"
+              suggestedValues={frequentProductIds}
+              options={productOptions}
+              value={row.productId}
+              onChange={(val) => onSelectProduct(row.key, val)}
+              placeholder="Search product..."
+              searchPlaceholder="Type product name or brand..."
+              noResultsMessage="No products found"
+              onRefreshOptions={onRefreshProducts}
+            />
+          </div>
+
+          <div className="grid grid-cols-2 sm:grid-cols-5 gap-2 sm:col-span-9">
+            <div>
+              <label className="block text-[11px] font-medium text-[var(--cm-text-secondary)] mb-1">
+                Purchase Unit
+              </label>
+              <select
+                value={displayUnit}
+                disabled={!selectedProd || allowedUnits.length <= 1}
+                onChange={(e) => onChangeUnit(row.key, e.target.value)}
+                className="cm-input w-full min-h-[38px] px-2 py-1.5 text-xs border rounded-lg disabled:opacity-70"
+              >
+                {allowedUnits.length === 0 ? (
+                  <option value="">Unit</option>
+                ) : (
+                  allowedUnits.map((u) => (
+                    <option key={u.unitName} value={u.unitName}>
+                      {u.unitName}
+                      {u.conversionQty > 1
+                        ? ` (${formatNumber(u.conversionQty)} ${pluralizeUnit(baseUnit, u.conversionQty)})`
+                        : ''}
+                    </option>
+                  ))
+                )}
+              </select>
+            </div>
+
+            <div>
+              <label
+                htmlFor={`purchase-qty-${row.key}`}
+                className="block text-[11px] font-medium text-[var(--cm-text-secondary)] mb-1"
+              >
+                Qty ({displayUnit})
+              </label>
+              <input
+                id={`purchase-qty-${row.key}`}
+                type="number"
+                min={allowFractional ? '0.001' : '1'}
+                step={allowFractional ? '0.001' : '1'}
+                value={row.quantity}
+                onChange={(e) => onChangeField(row.key, 'quantity', e.target.value)}
+                className="cm-input w-full min-h-[38px] px-2.5 py-1.5 text-sm border rounded-lg font-mono-num"
+              />
+            </div>
+
+            <div>
+              <label
+                htmlFor={`purchase-cost-${row.key}`}
+                className="block text-[11px] font-medium text-[var(--cm-text-secondary)] mb-1"
+              >
+                Cost / {displayUnit} (PKR) *
+              </label>
+              <input
+                id={`purchase-cost-${row.key}`}
+                type="number"
+                required
+                min="0.01"
+                step="0.01"
+                placeholder="Required"
+                aria-invalid={costInvalid}
+                value={row.purchasePricePerUnit}
+                onChange={(e) => onChangeField(row.key, 'purchasePricePerUnit', e.target.value)}
+                onBlur={(e) => onBlurMoney(row.key, 'purchasePricePerUnit', e.target.value)}
+                className={`cm-input w-full min-h-[38px] px-2.5 py-1.5 text-sm border rounded-lg font-mono-num ${
+                  costInvalid
+                    ? 'border-[var(--cm-danger)] focus:ring-[var(--cm-danger)]'
+                    : ''
+                }`}
+              />
+            </div>
+
+            <div>
+              <label
+                htmlFor={`purchase-sell-${row.key}`}
+                className="block text-[11px] font-medium text-[var(--cm-text-secondary)] mb-1"
+              >
+                Sell / {displayUnit} (PKR) *
+              </label>
+              <input
+                id={`purchase-sell-${row.key}`}
+                type="number"
+                required
+                min="0.01"
+                step="0.01"
+                placeholder="Sell price"
+                aria-invalid={sellInvalid || sellBelowCost}
+                value={row.salePricePerUnit}
+                onChange={(e) => onChangeField(row.key, 'salePricePerUnit', e.target.value)}
+                onBlur={(e) => onBlurMoney(row.key, 'salePricePerUnit', e.target.value)}
+                className={`cm-input w-full min-h-[38px] px-2.5 py-1.5 text-sm border rounded-lg font-mono-num ${
+                  sellInvalid || sellBelowCost
+                    ? 'border-[var(--cm-danger)] focus:ring-[var(--cm-danger)]'
+                    : ''
+                }`}
+              />
+            </div>
+
+            <div>
+              <label
+                htmlFor={`purchase-expiry-${row.key}`}
+                className="block text-[11px] font-medium text-[var(--cm-text-secondary)] mb-1"
+              >
+                Batch Expiry
+              </label>
+              <input
+                id={`purchase-expiry-${row.key}`}
+                type="date"
+                value={row.expiryDate}
+                onChange={(e) => onChangeField(row.key, 'expiryDate', e.target.value)}
+                className="cm-input w-full min-h-[38px] px-2 py-1.5 text-xs border rounded-lg font-mono-num"
+              />
+            </div>
+          </div>
+
+          {rowInlineError && (
+            <div
+              role="alert"
+              className="sm:col-span-12 px-2.5 py-1.5 rounded-lg bg-[var(--cm-danger-soft)] border border-[var(--cm-danger-border)] text-[11px] font-medium text-[var(--cm-danger)]"
+            >
+              {rowInlineError}
+            </div>
+          )}
+
+          {selectedProd && qty > 0 && (
+            <div className="sm:col-span-12 flex flex-wrap items-center justify-between gap-2 pt-1.5 border-t border-[var(--cm-border)] text-[11px] font-mono-num tabular-nums text-[var(--cm-text-secondary)]">
+              <span>
+                Stock increase:{' '}
+                <strong className="text-[var(--cm-success)]">
+                  +{formatNumber(baseDelta)} {pluralizeUnit(baseUnit, baseDelta)}
+                </strong>
+                {baseDelta > 0 && (
+                  <span className="ml-2 text-[var(--cm-text-muted)]">
+                    · Unit cost: {formatPKR(roundMoney(lineTotal / baseDelta))} / {baseUnit}
+                  </span>
+                )}
+                {sellChanged && !sellBelowCost && (
+                  <span className="ml-2 text-[var(--cm-accent-text)] font-semibold">
+                    · Updates sell price to {formatPKR(roundedSell)} / {displayUnit}
+                  </span>
+                )}
+              </span>
+              <span>
+                Line Total: <strong className="text-[var(--cm-text-primary)]">{formatPKR(lineTotal)}</strong>
+              </span>
+            </div>
+          )}
+        </div>
+      )}
+    </div>
+  );
+});
+
+interface SupplierRowProps {
+  supplier: Supplier;
+  firstUnpaidPo?: Purchase;
+  supCredit: number;
+  onEditSupplier: (supplier: Supplier) => void;
+  onOpenSettle: (po: Purchase) => void;
+  onFilterBySupplier: (supplierId: string) => void;
+}
+
+interface SupplierMobileRowProps extends SupplierRowProps {
+  isExpanded: boolean;
+  onToggleExpand: (supplierId: string) => void;
+}
+
+const SupplierMobileRow = memo(function SupplierMobileRow({
+  supplier,
+  firstUnpaidPo,
+  supCredit,
+  isExpanded,
+  onToggleExpand,
+  onEditSupplier,
+  onOpenSettle,
+  onFilterBySupplier,
+}: SupplierMobileRowProps) {
+  const hasDue = (supplier.outstandingBalance || 0) > 0;
+
+  return (
+    <CompactExpandableRow
+      title={supplier.name}
+      subtitle={[supplier.phone, supplier.email, supplier.address].filter(Boolean).join(' · ') || 'No contact on file'}
+      rightPrimary={
+        <span className={hasDue ? 'text-[var(--cm-warning)]' : 'text-[var(--cm-success)]'}>
+          {formatPKR(supplier.outstandingBalance)}
+        </span>
+      }
+      rightSecondary={
+        supCredit > 0 ? `Credit: ${formatPKR(supCredit)}` : hasDue ? 'Payment Due' : 'Settled'
+      }
+      isExpanded={isExpanded}
+      onToggle={() => onToggleExpand(supplier.id)}
+      expandedContent={
+        <div className="space-y-2">
+          <div className="grid grid-cols-2 gap-2 text-xs">
+            <div>
+              <span className="text-[var(--cm-text-muted)]">Purchased:</span>{' '}
+              <span className="font-mono-num font-semibold text-[var(--cm-text-primary)]">
+                {formatPKR(supplier.totalPurchased)}
+              </span>
+            </div>
+            <div>
+              <span className="text-[var(--cm-text-muted)]">Paid:</span>{' '}
+              <span className="font-mono-num font-semibold text-[var(--cm-success)]">
+                {formatPKR(supplier.totalPaid)}
+              </span>
+            </div>
+            {supCredit > 0 && (
+              <div className="col-span-2">
+                <span className="text-[var(--cm-text-muted)]">Available Credit:</span>{' '}
+                <span className="font-mono-num font-semibold text-[var(--cm-info)]">
+                  {formatPKR(supCredit)}
+                </span>
+              </div>
+            )}
+          </div>
+          <div className="flex items-center justify-end gap-2">
+            <button
+              type="button"
+              onClick={() => onEditSupplier(supplier)}
+              className="min-h-[36px] inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium text-[var(--cm-text-secondary)] cm-surface border rounded-lg cursor-pointer"
+            >
+              <Edit3 className="w-3.5 h-3.5" /> Edit
+            </button>
+            {firstUnpaidPo ? (
+              <button
+                type="button"
+                onClick={() => onOpenSettle(firstUnpaidPo)}
+                className="min-h-[36px] inline-flex items-center gap-1.5 px-3 py-1 text-xs font-semibold text-[var(--cm-accent-text)] cm-surface border border-[var(--cm-accent-border)] rounded-lg cursor-pointer"
+              >
+                <CheckCircle2 className="w-3.5 h-3.5" /> Pay Due
+              </button>
+            ) : (
+              <button
+                type="button"
+                onClick={() => onFilterBySupplier(supplier.id)}
+                className="min-h-[36px] px-3 py-1 text-xs font-medium text-[var(--cm-text-secondary)] cm-surface border rounded-lg cursor-pointer"
+              >
+                Filter POs
+              </button>
+            )}
+          </div>
+        </div>
+      }
+    />
+  );
+});
+
+const SupplierDesktopRow = memo(function SupplierDesktopRow({
+  supplier,
+  firstUnpaidPo,
+  supCredit,
+  onEditSupplier,
+  onOpenSettle,
+  onFilterBySupplier,
+}: SupplierRowProps) {
+  const hasDue = (supplier.outstandingBalance || 0) > 0;
+
+  return (
+    <tr className="cm-row-auto-visibility hover:bg-[var(--cm-bg-hover)]">
+      <td className="py-2 px-3 font-medium text-[var(--cm-text-primary)]">{supplier.name}</td>
+      <td className="py-2 px-3 font-mono-num tabular-nums text-xs text-[var(--cm-text-muted)]">
+        {supplier.phone || '—'}
+      </td>
+      <td className="py-2 px-3 text-right font-mono-num tabular-nums text-[var(--cm-text-primary)]">
+        {formatPKR(supplier.totalPurchased)}
+      </td>
+      <td className="py-2 px-3 text-right font-mono-num tabular-nums text-[var(--cm-success)]">
+        {formatPKR(supplier.totalPaid)}
+      </td>
+      <td
+        className={`py-2 px-3 text-right font-mono-num tabular-nums font-semibold ${
+          hasDue ? 'text-[var(--cm-warning)]' : 'text-[var(--cm-text-muted)]'
+        }`}
+      >
+        {formatPKR(supplier.outstandingBalance)}
+      </td>
+      <td
+        className={`py-2 px-3 text-right font-mono-num tabular-nums font-semibold ${
+          supCredit > 0 ? 'text-[var(--cm-info)]' : 'text-[var(--cm-text-muted)]'
+        }`}
+      >
+        {supCredit > 0 ? formatPKR(supCredit) : '—'}
+      </td>
+      <td
+        className={`py-2 px-3 text-xs font-semibold whitespace-nowrap ${
+          hasDue ? 'text-[var(--cm-warning)]' : 'text-[var(--cm-success)]'
+        }`}
+      >
+        {hasDue ? 'Payment Due' : 'Settled'}
+      </td>
+      <td className="py-2 px-3 text-right whitespace-nowrap">
+        <div className="inline-flex items-center justify-end gap-2">
+          <button
+            type="button"
+            aria-label={`Edit ${supplier.name}`}
+            title="Edit supplier"
+            onClick={() => onEditSupplier(supplier)}
+            className="p-1 text-[var(--cm-text-muted)] hover:text-[var(--cm-accent-text)] rounded cursor-pointer"
+          >
+            <Edit3 className="w-3.5 h-3.5" />
+          </button>
+          {firstUnpaidPo ? (
+            <button
+              type="button"
+              onClick={() => onOpenSettle(firstUnpaidPo)}
+              className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium text-[var(--cm-accent-text)] border border-[var(--cm-border)] hover:bg-[var(--cm-accent-soft)] rounded cursor-pointer"
+            >
+              <CheckCircle2 className="w-3.5 h-3.5" /> Pay Due
+            </button>
+          ) : (
+            <button
+              type="button"
+              onClick={() => onFilterBySupplier(supplier.id)}
+              className="text-xs font-medium text-[var(--cm-text-muted)] hover:text-[var(--cm-text-primary)] cursor-pointer"
+            >
+              View POs
+            </button>
+          )}
+        </div>
+      </td>
+    </tr>
+  );
+});
+
+interface PurchaseHistoryRowProps {
+  purchase: Purchase;
+  items: PurchaseItem[];
+  supplierName: string;
+  isCancelling: boolean;
+  onOpenReturn: (po: Purchase) => void;
+  onOpenSettle: (po: Purchase) => void;
+  onCancelPurchase: (po: Purchase) => void;
+}
+
+interface PurchaseHistoryMobileRowProps extends PurchaseHistoryRowProps {
+  isExpanded: boolean;
+  onToggleExpand: (purchase: Purchase) => void;
+}
+
+const PurchaseHistoryMobileRow = memo(function PurchaseHistoryMobileRow({
+  purchase,
+  items,
+  supplierName,
+  isExpanded,
+  isCancelling,
+  onToggleExpand,
+  onOpenReturn,
+  onOpenSettle,
+  onCancelPurchase,
+}: PurchaseHistoryMobileRowProps) {
+  const isCancelled = purchase.status === 'cancelled';
+
+  return (
+    <CompactExpandableRow
+      dimmed={isCancelled}
+      title={
+        <span className="flex items-center gap-1.5 truncate">
+          <span className="font-mono-num">{purchase.purchaseNumber}</span>
+          <span className="text-[var(--cm-text-muted)]">·</span>
+          <span className="truncate font-normal text-[var(--cm-text-secondary)]">
+            {supplierName}
+          </span>
+        </span>
+      }
+      subtitle={`${formatDateDDMMYYYY(purchase.purchaseDate)} · ${items.length} items`}
+      rightPrimary={formatPKR(purchase.totalAmount)}
+      rightSecondary={
+        isCancelled ? (
+          <span className="text-[var(--cm-danger)]">Cancelled</span>
+        ) : purchase.balanceDue > 0 ? (
+          <span className="text-[var(--cm-warning)] font-semibold">
+            Due: {formatPKR(purchase.balanceDue)}
+          </span>
+        ) : (
+          <span className="text-[var(--cm-success)]">Paid</span>
+        )
+      }
+      isExpanded={isExpanded}
+      onToggle={() => onToggleExpand(purchase)}
+      expandedContent={
+        <div className="space-y-2">
+          <div className="space-y-1 cm-surface border rounded-lg p-2">
+            {items.map((item) => {
+              const qtyDisp = item.unitName
+                ? `${formatNumber(item.unitQuantity ?? item.quantity)} ${item.unitName}`
+                : `×${formatNumber(item.quantity)}`;
+              return (
+                <div key={item.id} className="flex items-center justify-between gap-2 text-xs">
+                  <span className="truncate text-[var(--cm-text-primary)]">
+                    {item.productName}{' '}
+                    <span className="text-[var(--cm-text-muted)] font-mono-num">
+                      ({qtyDisp})
+                    </span>
+                    {item.expiryDate && (
+                      <span className="ml-1 text-[10px] text-[var(--cm-warning)] font-mono-num">
+                        Exp {formatDateDDMMYYYY(item.expiryDate)}
+                      </span>
+                    )}
+                  </span>
+                  <span className="font-mono-num font-semibold text-[var(--cm-text-primary)] shrink-0">
+                    {formatPKR(item.lineTotal)}
+                  </span>
+                </div>
+              );
+            })}
+          </div>
+          <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-[var(--cm-text-secondary)]">
+            <span>
+              Paid: <strong className="font-mono-num text-[var(--cm-success)]">{formatPKR(purchase.amountPaid)}</strong>
+            </span>
+            {(purchase.creditApplied || 0) > 0 && (
+              <span>
+                Credit: <strong className="font-mono-num text-[var(--cm-info)]">{formatPKR(purchase.creditApplied || 0)}</strong>
+              </span>
+            )}
+            {(purchase.returnedAmount || 0) > 0 && (
+              <span>
+                Returned: <strong className="font-mono-num text-[var(--cm-danger)]">{formatPKR(purchase.returnedAmount || 0)}</strong>
+              </span>
+            )}
+            <span>
+              Due: <strong className="font-mono-num text-[var(--cm-warning)]">{formatPKR(purchase.balanceDue)}</strong>
+            </span>
+          </div>
+          {!isCancelled && (
+            <div className="flex flex-wrap items-center justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => onOpenReturn(purchase)}
+                className="min-h-[36px] inline-flex items-center gap-1 px-3 py-1 text-xs font-semibold text-[var(--cm-text-primary)] cm-surface border border-[var(--cm-border)] hover:bg-[var(--cm-bg-hover)] rounded-lg cursor-pointer"
+              >
+                <RotateCcw className="w-3.5 h-3.5" /> Return
+              </button>
+              {purchase.balanceDue > 0 && (
+                <button
+                  type="button"
+                  onClick={() => onOpenSettle(purchase)}
+                  className="min-h-[36px] inline-flex items-center gap-1 px-3 py-1 text-xs font-semibold text-[var(--cm-accent-text)] cm-surface border border-[var(--cm-accent-border)] rounded-lg cursor-pointer"
+                >
+                  <CheckCircle2 className="w-3.5 h-3.5" /> Pay Due
+                </button>
+              )}
+              <button
+                type="button"
+                disabled={isCancelling}
+                onClick={() => onCancelPurchase(purchase)}
+                className="min-h-[36px] inline-flex items-center gap-1 px-3 py-1 text-xs font-medium text-[var(--cm-danger)] bg-[var(--cm-danger-soft)] border border-[var(--cm-danger-border)] rounded-lg cursor-pointer disabled:opacity-50"
+              >
+                <Ban className="w-3.5 h-3.5" /> {isCancelling ? 'Cancelling...' : 'Cancel PO'}
+              </button>
+            </div>
+          )}
+        </div>
+      }
+    />
+  );
+});
+
+const PurchaseHistoryDesktopRow = memo(function PurchaseHistoryDesktopRow({
+  purchase,
+  items,
+  supplierName,
+  isCancelling,
+  onOpenReturn,
+  onOpenSettle,
+  onCancelPurchase,
+}: PurchaseHistoryRowProps) {
+  const summary = items
+    .map((i) =>
+      i.unitName
+        ? `${i.productName} (${formatNumber(i.unitQuantity ?? i.quantity)} ${i.unitName})`
+        : `${i.productName} ×${formatNumber(i.quantity)}`
+    )
+    .join(', ');
+  const isCancelled = purchase.status === 'cancelled';
+
+  return (
+    <tr className={`cm-row-auto-visibility hover:bg-[var(--cm-bg-hover)] ${isCancelled ? 'opacity-60' : ''}`}>
+      <td className="py-2 px-3 font-mono-num whitespace-nowrap text-xs text-[var(--cm-text-secondary)]">
+        {formatDateDDMMYYYY(purchase.purchaseDate)}
+      </td>
+      <td className="py-2 px-3 font-mono-num text-xs font-medium text-[var(--cm-text-primary)]">
+        <div>{purchase.purchaseNumber}</div>
+        {(purchase.returnedAmount || 0) > 0 && (
+          <div className="text-[10px] text-[var(--cm-danger)]">
+            Returned {formatPKR(purchase.returnedAmount || 0)}
+          </div>
+        )}
+      </td>
+      <td className="py-2 px-3 text-[var(--cm-text-primary)]">{supplierName}</td>
+      <td className="py-2 px-3 text-[var(--cm-text-secondary)] max-w-xs truncate" title={summary}>
+        {summary}
+      </td>
+      <td className="py-2 px-3 text-right font-mono-num font-semibold text-[var(--cm-text-primary)]">
+        {formatPKR(purchase.totalAmount)}
+      </td>
+      <td className="py-2 px-3 text-right font-mono-num text-[var(--cm-success)]">
+        <div>{formatPKR(purchase.amountPaid)}</div>
+        {(purchase.creditApplied || 0) > 0 && (
+          <div className="text-[10px] text-[var(--cm-info)]">
+            +{formatPKR(purchase.creditApplied || 0)} cr.
+          </div>
+        )}
+      </td>
+      <td
+        className={`py-2 px-3 text-right font-mono-num font-semibold ${
+          purchase.balanceDue > 0 ? 'text-[var(--cm-warning)]' : 'text-[var(--cm-text-muted)]'
+        }`}
+      >
+        {formatPKR(purchase.balanceDue)}
+      </td>
+      <td className="py-2 px-3 text-xs font-semibold">
+        <span className={isCancelled ? 'text-[var(--cm-danger)]' : 'text-[var(--cm-success)]'}>
+          {isCancelled ? 'Cancelled' : 'Completed'}
+        </span>
+      </td>
+      <td className="py-2 px-3 text-right whitespace-nowrap">
+        {!isCancelled && (
+          <div className="inline-flex items-center gap-1">
+            <button
+              type="button"
+              onClick={() => onOpenReturn(purchase)}
+              className="inline-flex items-center gap-1 px-2 py-1 text-xs font-medium text-[var(--cm-text-secondary)] border border-[var(--cm-border)] hover:bg-[var(--cm-bg-hover)] rounded cursor-pointer"
+              title="Return unsold products from this PO"
+            >
+              <RotateCcw className="w-3.5 h-3.5" /> Return
+            </button>
+            {purchase.balanceDue > 0 && (
+              <button
+                type="button"
+                onClick={() => onOpenSettle(purchase)}
+                className="inline-flex items-center gap-1 px-2 py-1 text-xs font-medium text-[var(--cm-accent-text)] border border-[var(--cm-border)] hover:bg-[var(--cm-accent-soft)] rounded cursor-pointer"
+              >
+                <CheckCircle2 className="w-3.5 h-3.5" /> Pay Due
+              </button>
+            )}
+            <button
+              type="button"
+              disabled={isCancelling}
+              onClick={() => onCancelPurchase(purchase)}
+              className="inline-flex items-center gap-1 p-1.5 text-[var(--cm-text-muted)] hover:text-[var(--cm-danger)] rounded cursor-pointer disabled:opacity-50"
+              title={isCancelling ? 'Cancelling purchase...' : 'Cancel purchase'}
+            >
+              <Ban className="w-4 h-4" />
+              {isCancelling && (
+                <span className="text-xs font-medium text-[var(--cm-danger)]">Cancelling...</span>
+              )}
+            </button>
+          </div>
+        )}
+      </td>
+    </tr>
+  );
+});
 
 export function PurchasesPage() {
   const { user, shopId } = useAuth();
@@ -122,6 +834,10 @@ export function PurchasesPage() {
   const [showMobileFilters, setShowMobileFilters] = useState(false);
   const [expandedSupplierId, setExpandedSupplierId] = useState<string | null>(null);
   const [expandedPurchaseId, setExpandedPurchaseId] = useState<string | null>(null);
+  const expandedPurchaseIdRef = useRef<string | null>(null);
+  useEffect(() => {
+    expandedPurchaseIdRef.current = expandedPurchaseId;
+  }, [expandedPurchaseId]);
   const [supplierRenderLimit, setSupplierRenderLimit] = useState(50);
   const [purchaseRenderLimit, setPurchaseRenderLimit] = useState(50);
 
@@ -159,13 +875,21 @@ export function PurchasesPage() {
   const [dbFallbackProducts, setDbFallbackProducts] = useState<Product[] | null>(null);
   const [dbFallbackSuppliers, setDbFallbackSuppliers] = useState<Supplier[] | null>(null);
 
-  const activeProductsList = products.length > 0 ? products : dbFallbackProducts || [];
-  const activeSuppliersList = suppliers.length > 0 ? suppliers : dbFallbackSuppliers || [];
+  const activeProductsList = products.length > 0 ? products : dbFallbackProducts || EMPTY_PRODUCTS;
+  const activeSuppliersList = suppliers.length > 0 ? suppliers : dbFallbackSuppliers || EMPTY_SUPPLIERS;
 
   const productMap = useMemo(
     () => new Map(activeProductsList.map((p) => [p.id, p])),
     [activeProductsList]
   );
+
+  const allowedPurchaseUnitsByProductId = useMemo(() => {
+    const map = new Map<string, ReturnType<typeof getAllowedPurchaseUnits>>();
+    for (const p of activeProductsList) {
+      map.set(p.id, getAllowedPurchaseUnits(p));
+    }
+    return map;
+  }, [activeProductsList]);
 
   const productOptions = useMemo<SearchableSelectOption[]>(
     () =>
@@ -229,17 +953,17 @@ export function PurchasesPage() {
     [purchases]
   );
 
-  const handleRefreshProducts = async () => {
+  const handleRefreshProducts = useCallback(async () => {
     if (!activeShopId) return;
     const fetched = await queryOwnerCollectionSlice<Omit<Product, 'id'>>(activeShopId, 'products', 1000);
     setDbFallbackProducts(fetched);
-  };
+  }, [activeShopId]);
 
-  const handleRefreshSuppliers = async () => {
+  const handleRefreshSuppliers = useCallback(async () => {
     if (!activeShopId) return;
     const fetched = await queryOwnerCollectionSlice<Omit<Supplier, 'id'>>(activeShopId, 'suppliers', 1000);
     setDbFallbackSuppliers(fetched);
-  };
+  }, [activeShopId]);
 
   const purchaseItemsByPo = useMemo(() => {
     const map = new Map<string, PurchaseItem[]>();
@@ -308,6 +1032,17 @@ export function PurchasesPage() {
     return map;
   }, [supplierCredits]);
 
+  const openCreditsTotalBySupplier = useMemo(() => {
+    const totals = new Map<string, number>();
+    for (const [supId, list] of openCreditsBySupplier.entries()) {
+      totals.set(
+        supId,
+        list.reduce((acc, c) => acc + Math.max(0, Math.round(c.remainingAmount || 0)), 0)
+      );
+    }
+    return totals;
+  }, [openCreditsBySupplier]);
+
   const totalPurchaseAmount = useMemo(() => {
     let total = 0;
     for (const r of rows) {
@@ -342,53 +1077,122 @@ export function PurchasesPage() {
     roundMoneyUp(totalPurchaseAmount - selectedCreditTotal - parsedPaid)
   );
 
-  const updateRowProduct = (key: string, productId: string) => {
-    const prod = productMap.get(productId);
-    const defUnit = prod ? getDefaultPurchaseUnit(prod) : null;
-    const defCost = defUnit ? roundMoneyUp(defUnit.purchasePrice) : 0;
-    const defSell = defUnit ? roundMoneyUp(defUnit.salePrice) : 0;
-    const safeExpiry =
-      prod?.expiryDate && /^\d{4}-\d{2}-\d{2}$/.test(prod.expiryDate) ? prod.expiryDate : '';
-    setRows((prev) =>
-      prev.map((r) =>
-        r.key === key
-          ? {
-              ...r,
-              productId,
-              unitName: defUnit ? defUnit.unitName : '',
-              conversionFactor: defUnit ? defUnit.conversionQty : 1,
-              purchasePricePerUnit: defCost > 0 ? String(defCost) : '',
-              salePricePerUnit: defUnit ? String(defSell) : '',
-              initialSalePricePerUnit: defSell,
-              expiryDate: safeExpiry,
-            }
-          : r
-      )
-    );
-  };
+  const updateRowProduct = useCallback(
+    (key: string, productId: string) => {
+      const prod = productMap.get(productId);
+      const defUnit = prod ? getDefaultPurchaseUnit(prod) : null;
+      const defCost = defUnit ? roundMoneyUp(defUnit.purchasePrice) : 0;
+      const defSell = defUnit ? roundMoneyUp(defUnit.salePrice) : 0;
+      const safeExpiry =
+        prod?.expiryDate && /^\d{4}-\d{2}-\d{2}$/.test(prod.expiryDate) ? prod.expiryDate : '';
+      setRows((prev) =>
+        prev.map((r) =>
+          r.key === key
+            ? {
+                ...r,
+                productId,
+                unitName: defUnit ? defUnit.unitName : '',
+                conversionFactor: defUnit ? defUnit.conversionQty : 1,
+                purchasePricePerUnit: defCost > 0 ? String(defCost) : '',
+                salePricePerUnit: defUnit ? String(defSell) : '',
+                initialSalePricePerUnit: defSell,
+                expiryDate: safeExpiry,
+              }
+            : r
+        )
+      );
+    },
+    [productMap]
+  );
 
-  const updateRowUnit = (key: string, newUnitName: string) => {
-    setRows((prev) =>
-      prev.map((r) => {
-        if (r.key !== key) return r;
-        const prod = productMap.get(r.productId);
-        if (!prod) return r;
-        const allowed = getAllowedPurchaseUnits(prod);
-        const picked = allowed.find((u) => u.unitName === newUnitName);
-        if (!picked) return r;
-        const pickedCost = roundMoneyUp(picked.purchasePrice);
-        const pickedSell = roundMoneyUp(picked.salePrice);
-        return {
-          ...r,
-          unitName: picked.unitName,
-          conversionFactor: picked.conversionQty,
-          purchasePricePerUnit: pickedCost > 0 ? String(pickedCost) : '',
-          salePricePerUnit: String(pickedSell),
-          initialSalePricePerUnit: pickedSell,
-        };
-      })
-    );
-  };
+  const updateRowUnit = useCallback(
+    (key: string, newUnitName: string) => {
+      setRows((prev) =>
+        prev.map((r) => {
+          if (r.key !== key) return r;
+          const prod = productMap.get(r.productId);
+          if (!prod) return r;
+          const allowed = getAllowedPurchaseUnits(prod);
+          const picked = allowed.find((u) => u.unitName === newUnitName);
+          if (!picked) return r;
+          const pickedCost = roundMoneyUp(picked.purchasePrice);
+          const pickedSell = roundMoneyUp(picked.salePrice);
+          return {
+            ...r,
+            unitName: picked.unitName,
+            conversionFactor: picked.conversionQty,
+            purchasePricePerUnit: pickedCost > 0 ? String(pickedCost) : '',
+            salePricePerUnit: String(pickedSell),
+            initialSalePricePerUnit: pickedSell,
+          };
+        })
+      );
+    },
+    [productMap]
+  );
+
+  const handleToggleDraftRowExpand = useCallback((rowKey: string) => {
+    setExpandedRowKey((cur) => (cur === rowKey ? null : rowKey));
+  }, []);
+
+  const handleRemoveDraftRow = useCallback((rowKey: string) => {
+    setRows((prev) => prev.filter((r) => r.key !== rowKey));
+    setExpandedRowKey((cur) => (cur === rowKey ? null : cur));
+  }, []);
+
+  const handleChangeDraftField = useCallback(
+    (
+      rowKey: string,
+      field: 'quantity' | 'purchasePricePerUnit' | 'salePricePerUnit' | 'expiryDate',
+      value: string
+    ) => {
+      setRows((prev) =>
+        prev.map((r) => (r.key === rowKey ? { ...r, [field]: value } : r))
+      );
+    },
+    []
+  );
+
+  const handleBlurDraftMoney = useCallback(
+    (
+      rowKey: string,
+      field: 'purchasePricePerUnit' | 'salePricePerUnit',
+      rawValue: string
+    ) => {
+      const raw = rawValue.trim();
+      if (!raw) return;
+      const num = Number(raw);
+      const isValid = field === 'purchasePricePerUnit' ? num > 0 : num >= 0;
+      if (Number.isFinite(num) && isValid) {
+        setRows((prev) =>
+          prev.map((r) =>
+            r.key === rowKey ? { ...r, [field]: String(roundMoneyUp(num)) } : r
+          )
+        );
+      }
+    },
+    []
+  );
+
+  const handleToggleSupplierExpand = useCallback((supId: string) => {
+    setExpandedSupplierId((cur) => (cur === supId ? null : supId));
+  }, []);
+
+  const handleFilterBySupplier = useCallback((supId: string) => {
+    setFilterSupplierId(supId);
+  }, []);
+
+  const handleTogglePurchaseHistoryExpand = useCallback(
+    (purchase: Purchase) => {
+      const willExpand = expandedPurchaseIdRef.current !== purchase.id;
+      expandedPurchaseIdRef.current = willExpand ? purchase.id : null;
+      setExpandedPurchaseId(willExpand ? purchase.id : null);
+      if (willExpand) {
+        void ensurePurchaseItemsLoaded(purchase);
+      }
+    },
+    [ensurePurchaseItemsLoaded]
+  );
 
   const handleQuickAddPurchaseProduct = (productId: string) => {
     const prod = productMap.get(productId);
@@ -624,13 +1428,13 @@ export function PurchasesPage() {
     return Math.min(roundMoneyUp(settlingPurchase.balanceDue), raw);
   }, [settlingPurchase, settleOpenCredits, settleCreditIds]);
 
-  const openSettleModal = (po: Purchase) => {
+  const openSettleModal = useCallback((po: Purchase) => {
     setSettlingPurchase(po);
     setSettleCreditIds([]);
     setSettleAmount(String(roundMoneyUp(po.balanceDue)));
     setSettleMethod('Cash');
     setSettleErr(null);
-  };
+  }, []);
 
   const handleSettle = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -699,34 +1503,37 @@ export function PurchasesPage() {
     return { totalAmount, lineTotals, lineBaseQtys };
   }, [returningPoSummaries, returnLineInputs]);
 
-  const openReturnModal = async (po: Purchase) => {
-    setReturningPurchase(po);
-    setReturnDate(todayIso);
-    setReturnNotes('');
-    setReturnErr(null);
-    setReturnPayableSplit('0');
-    setReturnCashSplit('0');
-    setReturnCreditSplit('0');
-    setReturnPaymentMethod('Cash');
-    setReturnSettlementMode(po.balanceDue > 0 ? 'payable_reduction' : 'supplier_credit');
-    await ensurePurchaseItemsLoaded(po);
-    const items = purchaseItemsByPo.get(po.id) || [];
-    const initial: Record<
-      string,
-      { qty: string; unitName: string; conversionFactor: number; reason: string }
-    > = {};
-    for (const item of items) {
-      const prod = productMap.get(item.productId);
-      const baseUnit = getEffectiveBaseUnit(prod);
-      initial[item.id] = {
-        qty: '',
-        unitName: baseUnit,
-        conversionFactor: 1,
-        reason: 'Low demand',
-      };
-    }
-    setReturnLineInputs(initial);
-  };
+  const openReturnModal = useCallback(
+    async (po: Purchase) => {
+      setReturningPurchase(po);
+      setReturnDate(todayIso);
+      setReturnNotes('');
+      setReturnErr(null);
+      setReturnPayableSplit('0');
+      setReturnCashSplit('0');
+      setReturnCreditSplit('0');
+      setReturnPaymentMethod('Cash');
+      setReturnSettlementMode(po.balanceDue > 0 ? 'payable_reduction' : 'supplier_credit');
+      await ensurePurchaseItemsLoaded(po);
+      const items = purchaseItemsByPo.get(po.id) || [];
+      const initial: Record<
+        string,
+        { qty: string; unitName: string; conversionFactor: number; reason: string }
+      > = {};
+      for (const item of items) {
+        const prod = productMap.get(item.productId);
+        const baseUnit = getEffectiveBaseUnit(prod);
+        initial[item.id] = {
+          qty: '',
+          unitName: baseUnit,
+          conversionFactor: 1,
+          reason: 'Low demand',
+        };
+      }
+      setReturnLineInputs(initial);
+    },
+    [todayIso, ensurePurchaseItemsLoaded, purchaseItemsByPo, productMap]
+  );
 
   useEffect(() => {
     if (!returningPurchase) return;
@@ -872,37 +1679,47 @@ export function PurchasesPage() {
     }
   };
 
-  const handleCancelPurchase = async (purchase: Purchase) => {
-    if (!activeShopId || cancellingPurchaseIdRef.current) return;
-    setError(null);
-    cancellingPurchaseIdRef.current = purchase.id;
-    setCancellingPurchaseId(purchase.id);
-    try {
-      await cancelPurchase(activeShopId, purchase, 'Cancelled from purchase history', {
-        preloadedItems: purchaseItemsByPo.get(purchase.id),
-        knownPurchaseBatches: inventoryBatches.filter((b) => b.purchaseId === purchase.id),
-      });
-      if (purchase.purchaseDate < hotWindowCutoffIso) {
-        await syncHistoricalPurchaseRecord(purchase.id);
+  const handleCancelPurchase = useCallback(
+    async (purchase: Purchase) => {
+      if (!activeShopId || cancellingPurchaseIdRef.current) return;
+      setError(null);
+      cancellingPurchaseIdRef.current = purchase.id;
+      setCancellingPurchaseId(purchase.id);
+      try {
+        await cancelPurchase(activeShopId, purchase, 'Cancelled from purchase history', {
+          preloadedItems: purchaseItemsByPo.get(purchase.id),
+          knownPurchaseBatches: inventoryBatches.filter((b) => b.purchaseId === purchase.id),
+        });
+        if (purchase.purchaseDate < hotWindowCutoffIso) {
+          await syncHistoricalPurchaseRecord(purchase.id);
+        }
+        showToast({
+          title: 'Purchase cancelled',
+          message: `${purchase.purchaseNumber} cancelled and stock reversed.`,
+          tone: 'success',
+        });
+      } catch (err) {
+        const msg = getSafeUserErrorMessage(err, 'Failed to cancel purchase.');
+        setError(msg);
+        showToast({
+          title: 'Cannot cancel purchase',
+          message: msg,
+          tone: 'error',
+        });
+      } finally {
+        cancellingPurchaseIdRef.current = null;
+        setCancellingPurchaseId(null);
       }
-      showToast({
-        title: 'Purchase cancelled',
-        message: `${purchase.purchaseNumber} cancelled and stock reversed.`,
-        tone: 'success',
-      });
-    } catch (err) {
-      const msg = getSafeUserErrorMessage(err, 'Failed to cancel purchase.');
-      setError(msg);
-      showToast({
-        title: 'Cannot cancel purchase',
-        message: msg,
-        tone: 'error',
-      });
-    } finally {
-      cancellingPurchaseIdRef.current = null;
-      setCancellingPurchaseId(null);
-    }
-  };
+    },
+    [
+      activeShopId,
+      purchaseItemsByPo,
+      inventoryBatches,
+      hotWindowCutoffIso,
+      syncHistoricalPurchaseRecord,
+      showToast,
+    ]
+  );
 
   const purchaseSearchHaystackMap = useMemo(() => {
     const map = new Map<string, string>();
@@ -1400,316 +2217,27 @@ export function PurchasesPage() {
               <div className="divide-y divide-[var(--cm-border)]">
                 {rows.map((row) => {
                   const selectedProd = productMap.get(row.productId);
-                  const allowedUnits = selectedProd ? getAllowedPurchaseUnits(selectedProd) : [];
-                  const baseUnit = getEffectiveBaseUnit(selectedProd);
-                  const displayUnit = row.unitName || baseUnit;
-                  const qty = Number(row.quantity) || 0;
-                  const rawCostStr = row.purchasePricePerUnit.trim();
-                  const parsedCost = rawCostStr === '' ? NaN : Number(rawCostStr);
-                  const cost = Number.isFinite(parsedCost) ? roundMoneyUp(parsedCost) : 0;
-                  const costInvalid =
-                    Boolean(selectedProd) && (!Number.isFinite(parsedCost) || parsedCost <= 0);
-                  const rawSellStr = row.salePricePerUnit.trim();
-                  const parsedSell = rawSellStr === '' ? NaN : Number(rawSellStr);
-                  const sellInvalid =
-                    Boolean(selectedProd) && (!Number.isFinite(parsedSell) || parsedSell < 0);
-                  const roundedSell = !sellInvalid ? roundMoneyUp(parsedSell) : 0;
-                  const sellBelowCost =
-                    Boolean(selectedProd) &&
-                    !costInvalid &&
-                    !sellInvalid &&
-                    roundedSell < cost;
-                  const sellChanged =
-                    Boolean(selectedProd) &&
-                    !sellInvalid &&
-                    roundedSell !== roundMoneyUp(row.initialSalePricePerUnit);
-                  const rowInlineError = costInvalid
-                    ? 'Purchase cost is required and must be greater than 0.'
-                    : sellInvalid
-                      ? 'Sell price is required.'
-                      : sellBelowCost
-                        ? `Sell price (${formatPKR(roundedSell)}) cannot be less than purchase cost (${formatPKR(cost)}).`
-                        : null;
-                  const lineTotal = roundMoneyUp(qty * Math.max(0, cost));
-                  const baseDelta = roundStockQty(qty * (row.conversionFactor || 1));
+                  const allowedUnits = selectedProd
+                    ? allowedPurchaseUnitsByProductId.get(selectedProd.id) || EMPTY_PURCHASE_UNITS
+                    : EMPTY_PURCHASE_UNITS;
                   const isExpanded = expandedRowKey === row.key || !row.productId;
-                  const allowFractional = isFractionalUnit(displayUnit);
-
                   return (
-                    <div key={row.key} className="group last:rounded-b-[11px] touch-pan-y">
-                      <div className="flex items-center gap-2 px-3 py-2 min-h-[48px] hover:bg-[var(--cm-bg-hover)] touch-pan-y">
-                        <button
-                          type="button"
-                          onClick={() =>
-                            setExpandedRowKey((cur) => (cur === row.key ? null : row.key))
-                          }
-                          aria-expanded={isExpanded}
-                          className="flex-1 min-w-0 flex items-center justify-between gap-2 text-left cursor-pointer"
-                        >
-                          <div className="flex items-center gap-2 min-w-0">
-                            <span className="text-[var(--cm-text-muted)] shrink-0">
-                              {isExpanded ? (
-                                <ChevronDown className="w-4 h-4 text-[var(--cm-accent-text)]" />
-                              ) : (
-                                <ChevronRight className="w-4 h-4" />
-                              )}
-                            </span>
-                            <div className="min-w-0">
-                              <div className="text-xs sm:text-sm font-medium text-[var(--cm-text-primary)] truncate flex items-center gap-1.5">
-                                <span className="truncate">
-                                  {selectedProd ? selectedProd.name : 'Select product...'}
-                                </span>
-                                {rowInlineError && (
-                                  <span className="text-[10px] font-semibold text-[var(--cm-danger)] shrink-0">
-                                    Check pricing
-                                  </span>
-                                )}
-                              </div>
-                              <div className="text-[11px] text-[var(--cm-text-muted)] font-mono-num tabular-nums truncate">
-                                {formatNumber(qty)} {displayUnit} ×{' '}
-                                {cost > 0 ? formatPKR(cost) : 'Cost required'}
-                                {selectedProd && !sellInvalid
-                                  ? ` · Sell ${formatPKR(roundedSell)}`
-                                  : ''}
-                                {selectedProd && row.conversionFactor > 1
-                                  ? ` (= +${formatNumber(baseDelta)} ${pluralizeUnit(baseUnit, baseDelta)})`
-                                  : ''}
-                                {row.expiryDate ? ` · Exp ${formatDateDDMMYYYY(row.expiryDate)}` : ''}
-                              </div>
-                            </div>
-                          </div>
-                          <div className="text-xs sm:text-sm font-bold font-mono-num tabular-nums text-[var(--cm-text-primary)] whitespace-nowrap shrink-0">
-                            {formatPKR(lineTotal)}
-                          </div>
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setRows((prev) => prev.filter((r) => r.key !== row.key));
-                            setExpandedRowKey((cur) => (cur === row.key ? null : cur));
-                          }}
-                          aria-label="Remove product row"
-                          className="p-2 text-[var(--cm-text-muted)] hover:text-[var(--cm-danger)] rounded-lg cursor-pointer shrink-0"
-                        >
-                          <Trash2 className="w-4 h-4" />
-                        </button>
-                      </div>
-
-                      {isExpanded && (
-                        <div className="px-3 py-2.5 cm-subtle border-t border-[var(--cm-border)] group-last:rounded-b-[11px] grid grid-cols-1 sm:grid-cols-12 gap-2.5 items-end touch-pan-y">
-                          <div className="sm:col-span-3">
-                            <label className="block text-[11px] font-medium text-[var(--cm-text-secondary)] mb-1">
-                              Product
-                            </label>
-                            <SearchableSelect
-                              size="sm"
-                              ariaLabel="Select purchased product"
-                              suggestionScope="product"
-                              suggestedValues={frequentProductIds}
-                              options={productOptions}
-                              value={row.productId}
-                              onChange={(val) => updateRowProduct(row.key, val)}
-                              placeholder="Search product..."
-                              searchPlaceholder="Type product name or brand..."
-                              noResultsMessage="No products found"
-                              onRefreshOptions={handleRefreshProducts}
-                            />
-                          </div>
-
-                          <div className="grid grid-cols-2 sm:grid-cols-5 gap-2 sm:col-span-9">
-                            <div>
-                              <label className="block text-[11px] font-medium text-[var(--cm-text-secondary)] mb-1">
-                                Purchase Unit
-                              </label>
-                              <select
-                                value={displayUnit}
-                                disabled={!selectedProd || allowedUnits.length <= 1}
-                                onChange={(e) => updateRowUnit(row.key, e.target.value)}
-                                className="cm-input w-full min-h-[38px] px-2 py-1.5 text-xs border rounded-lg disabled:opacity-70"
-                              >
-                                {allowedUnits.length === 0 ? (
-                                  <option value="">Unit</option>
-                                ) : (
-                                  allowedUnits.map((u) => (
-                                    <option key={u.unitName} value={u.unitName}>
-                                      {u.unitName}
-                                      {u.conversionQty > 1
-                                        ? ` (${formatNumber(u.conversionQty)} ${pluralizeUnit(baseUnit, u.conversionQty)})`
-                                        : ''}
-                                    </option>
-                                  ))
-                                )}
-                              </select>
-                            </div>
-
-                            <div>
-                              <label
-                                htmlFor={`purchase-qty-${row.key}`}
-                                className="block text-[11px] font-medium text-[var(--cm-text-secondary)] mb-1"
-                              >
-                                Qty ({displayUnit})
-                              </label>
-                              <input
-                                id={`purchase-qty-${row.key}`}
-                                type="number"
-                                min={allowFractional ? '0.001' : '1'}
-                                step={allowFractional ? '0.001' : '1'}
-                                value={row.quantity}
-                                onChange={(e) =>
-                                  setRows((prev) =>
-                                    prev.map((r) => (r.key === row.key ? { ...r, quantity: e.target.value } : r))
-                                  )
-                                }
-                                className="cm-input w-full min-h-[38px] px-2.5 py-1.5 text-sm border rounded-lg font-mono-num"
-                              />
-                            </div>
-
-                            <div>
-                              <label
-                                htmlFor={`purchase-cost-${row.key}`}
-                                className="block text-[11px] font-medium text-[var(--cm-text-secondary)] mb-1"
-                              >
-                                Cost / {displayUnit} (PKR) *
-                              </label>
-                              <input
-                                id={`purchase-cost-${row.key}`}
-                                type="number"
-                                required
-                                min="0.01"
-                                step="0.01"
-                                placeholder="Required"
-                                aria-invalid={costInvalid}
-                                value={row.purchasePricePerUnit}
-                                onChange={(e) =>
-                                  setRows((prev) =>
-                                    prev.map((r) =>
-                                      r.key === row.key ? { ...r, purchasePricePerUnit: e.target.value } : r
-                                    )
-                                  )
-                                }
-                                onBlur={(e) => {
-                                  const raw = e.target.value.trim();
-                                  if (!raw) return;
-                                  const num = Number(raw);
-                                  if (Number.isFinite(num) && num > 0) {
-                                    setRows((prev) =>
-                                      prev.map((r) =>
-                                        r.key === row.key
-                                          ? { ...r, purchasePricePerUnit: String(roundMoneyUp(num)) }
-                                          : r
-                                      )
-                                    );
-                                  }
-                                }}
-                                className={`cm-input w-full min-h-[38px] px-2.5 py-1.5 text-sm border rounded-lg font-mono-num ${
-                                  costInvalid
-                                    ? 'border-[var(--cm-danger)] focus:ring-[var(--cm-danger)]'
-                                    : ''
-                                }`}
-                              />
-                            </div>
-
-                            <div>
-                              <label
-                                htmlFor={`purchase-sell-${row.key}`}
-                                className="block text-[11px] font-medium text-[var(--cm-text-secondary)] mb-1"
-                              >
-                                Sell / {displayUnit} (PKR) *
-                              </label>
-                              <input
-                                id={`purchase-sell-${row.key}`}
-                                type="number"
-                                required
-                                min="0.01"
-                                step="0.01"
-                                placeholder="Sell price"
-                                aria-invalid={sellInvalid || sellBelowCost}
-                                value={row.salePricePerUnit}
-                                onChange={(e) =>
-                                  setRows((prev) =>
-                                    prev.map((r) =>
-                                      r.key === row.key ? { ...r, salePricePerUnit: e.target.value } : r
-                                    )
-                                  )
-                                }
-                                onBlur={(e) => {
-                                  const raw = e.target.value.trim();
-                                  if (!raw) return;
-                                  const num = Number(raw);
-                                  if (Number.isFinite(num) && num >= 0) {
-                                    setRows((prev) =>
-                                      prev.map((r) =>
-                                        r.key === row.key
-                                          ? { ...r, salePricePerUnit: String(roundMoneyUp(num)) }
-                                          : r
-                                      )
-                                    );
-                                  }
-                                }}
-                                className={`cm-input w-full min-h-[38px] px-2.5 py-1.5 text-sm border rounded-lg font-mono-num ${
-                                  sellInvalid || sellBelowCost
-                                    ? 'border-[var(--cm-danger)] focus:ring-[var(--cm-danger)]'
-                                    : ''
-                                }`}
-                              />
-                            </div>
-
-                            <div>
-                              <label
-                                htmlFor={`purchase-expiry-${row.key}`}
-                                className="block text-[11px] font-medium text-[var(--cm-text-secondary)] mb-1"
-                              >
-                                Batch Expiry
-                              </label>
-                              <input
-                                id={`purchase-expiry-${row.key}`}
-                                type="date"
-                                value={row.expiryDate}
-                                onChange={(e) =>
-                                  setRows((prev) =>
-                                    prev.map((r) => (r.key === row.key ? { ...r, expiryDate: e.target.value } : r))
-                                  )
-                                }
-                                className="cm-input w-full min-h-[38px] px-2 py-1.5 text-xs border rounded-lg font-mono-num"
-                              />
-                            </div>
-                          </div>
-
-                          {rowInlineError && (
-                            <div
-                              role="alert"
-                              className="sm:col-span-12 px-2.5 py-1.5 rounded-lg bg-[var(--cm-danger-soft)] border border-[var(--cm-danger-border)] text-[11px] font-medium text-[var(--cm-danger)]"
-                            >
-                              {rowInlineError}
-                            </div>
-                          )}
-
-                          {selectedProd && qty > 0 && (
-                            <div className="sm:col-span-12 flex flex-wrap items-center justify-between gap-2 pt-1.5 border-t border-[var(--cm-border)] text-[11px] font-mono-num tabular-nums text-[var(--cm-text-secondary)]">
-                              <span>
-                                Stock increase:{' '}
-                                <strong className="text-[var(--cm-success)]">
-                                  +{formatNumber(baseDelta)} {pluralizeUnit(baseUnit, baseDelta)}
-                                </strong>
-                                {baseDelta > 0 && (
-                                  <span className="ml-2 text-[var(--cm-text-muted)]">
-                                    · Unit cost: {formatPKR(roundMoney(lineTotal / baseDelta))} / {baseUnit}
-                                  </span>
-                                )}
-                                {sellChanged && !sellBelowCost && (
-                                  <span className="ml-2 text-[var(--cm-accent-text)] font-semibold">
-                                    · Updates sell price to {formatPKR(roundedSell)} / {displayUnit}
-                                  </span>
-                                )}
-                              </span>
-                              <span>
-                                Line Total: <strong className="text-[var(--cm-text-primary)]">{formatPKR(lineTotal)}</strong>
-                              </span>
-                            </div>
-                          )}
-                        </div>
-                      )}
-                    </div>
+                    <PurchaseDraftRow
+                      key={row.key}
+                      row={row}
+                      selectedProd={selectedProd}
+                      allowedUnits={allowedUnits}
+                      isExpanded={isExpanded}
+                      frequentProductIds={frequentProductIds}
+                      productOptions={productOptions}
+                      onToggleExpand={handleToggleDraftRowExpand}
+                      onRemove={handleRemoveDraftRow}
+                      onSelectProduct={updateRowProduct}
+                      onChangeUnit={updateRowUnit}
+                      onChangeField={handleChangeDraftField}
+                      onBlurMoney={handleBlurDraftMoney}
+                      onRefreshProducts={handleRefreshProducts}
+                    />
                   );
                 })}
               </div>
@@ -1782,85 +2310,19 @@ export function PurchasesPage() {
         >
           {/* Mobile Expandable Supplier List */}
           <div className="md:hidden divide-y divide-[var(--cm-border)]">
-            {renderedSuppliers.map((s) => {
-              const firstUnpaidPo = supplierStats.openUnpaidBySupplier.get(s.id);
-              const hasDue = (s.outstandingBalance || 0) > 0;
-              const supCredit = (openCreditsBySupplier.get(s.id) || []).reduce(
-                (acc, c) => acc + Math.max(0, Math.round(c.remainingAmount || 0)),
-                0
-              );
-              return (
-                <CompactExpandableRow
-                  key={s.id}
-                  title={s.name}
-                  subtitle={[s.phone, s.email, s.address].filter(Boolean).join(' · ') || 'No contact on file'}
-                  rightPrimary={
-                    <span className={hasDue ? 'text-[var(--cm-warning)]' : 'text-[var(--cm-success)]'}>
-                      {formatPKR(s.outstandingBalance)}
-                    </span>
-                  }
-                  rightSecondary={
-                    supCredit > 0 ? `Credit: ${formatPKR(supCredit)}` : hasDue ? 'Payment Due' : 'Settled'
-                  }
-                  isExpanded={expandedSupplierId === s.id}
-                  onToggle={() =>
-                    setExpandedSupplierId((cur) => (cur === s.id ? null : s.id))
-                  }
-                  expandedContent={
-                    <div className="space-y-2">
-                      <div className="grid grid-cols-2 gap-2 text-xs">
-                        <div>
-                          <span className="text-[var(--cm-text-muted)]">Purchased:</span>{' '}
-                          <span className="font-mono-num font-semibold text-[var(--cm-text-primary)]">
-                            {formatPKR(s.totalPurchased)}
-                          </span>
-                        </div>
-                        <div>
-                          <span className="text-[var(--cm-text-muted)]">Paid:</span>{' '}
-                          <span className="font-mono-num font-semibold text-[var(--cm-success)]">
-                            {formatPKR(s.totalPaid)}
-                          </span>
-                        </div>
-                        {supCredit > 0 && (
-                          <div className="col-span-2">
-                            <span className="text-[var(--cm-text-muted)]">Available Credit:</span>{' '}
-                            <span className="font-mono-num font-semibold text-[var(--cm-info)]">
-                              {formatPKR(supCredit)}
-                            </span>
-                          </div>
-                        )}
-                      </div>
-                      <div className="flex items-center justify-end gap-2">
-                        <button
-                          type="button"
-                          onClick={() => setEditingSupplier(s)}
-                          className="min-h-[36px] inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium text-[var(--cm-text-secondary)] cm-surface border rounded-lg cursor-pointer"
-                        >
-                          <Edit3 className="w-3.5 h-3.5" /> Edit
-                        </button>
-                        {firstUnpaidPo ? (
-                          <button
-                            type="button"
-                            onClick={() => openSettleModal(firstUnpaidPo)}
-                            className="min-h-[36px] inline-flex items-center gap-1.5 px-3 py-1 text-xs font-semibold text-[var(--cm-accent-text)] cm-surface border border-[var(--cm-accent-border)] rounded-lg cursor-pointer"
-                          >
-                            <CheckCircle2 className="w-3.5 h-3.5" /> Pay Due
-                          </button>
-                        ) : (
-                          <button
-                            type="button"
-                            onClick={() => setFilterSupplierId(s.id)}
-                            className="min-h-[36px] px-3 py-1 text-xs font-medium text-[var(--cm-text-secondary)] cm-surface border rounded-lg cursor-pointer"
-                          >
-                            Filter POs
-                          </button>
-                        )}
-                      </div>
-                    </div>
-                  }
-                />
-              );
-            })}
+            {renderedSuppliers.map((s) => (
+              <SupplierMobileRow
+                key={s.id}
+                supplier={s}
+                firstUnpaidPo={supplierStats.openUnpaidBySupplier.get(s.id)}
+                supCredit={openCreditsTotalBySupplier.get(s.id) || 0}
+                isExpanded={expandedSupplierId === s.id}
+                onToggleExpand={handleToggleSupplierExpand}
+                onEditSupplier={setEditingSupplier}
+                onOpenSettle={openSettleModal}
+                onFilterBySupplier={handleFilterBySupplier}
+              />
+            ))}
           </div>
 
           {/* Desktop Dense Table */}
@@ -1879,79 +2341,17 @@ export function PurchasesPage() {
                 </tr>
               </thead>
               <tbody className="divide-y divide-[var(--cm-border)] text-xs sm:text-sm">
-                {renderedSuppliers.map((s) => {
-                  const firstUnpaidPo = supplierStats.openUnpaidBySupplier.get(s.id);
-                  const hasDue = (s.outstandingBalance || 0) > 0;
-                  const supCredit = (openCreditsBySupplier.get(s.id) || []).reduce(
-                    (acc, c) => acc + Math.max(0, Math.round(c.remainingAmount || 0)),
-                    0
-                  );
-                  return (
-                    <tr key={s.id} className="hover:bg-[var(--cm-bg-hover)]">
-                      <td className="py-2 px-3 font-medium text-[var(--cm-text-primary)]">{s.name}</td>
-                      <td className="py-2 px-3 font-mono-num tabular-nums text-xs text-[var(--cm-text-muted)]">
-                        {s.phone || '—'}
-                      </td>
-                      <td className="py-2 px-3 text-right font-mono-num tabular-nums text-[var(--cm-text-primary)]">
-                        {formatPKR(s.totalPurchased)}
-                      </td>
-                      <td className="py-2 px-3 text-right font-mono-num tabular-nums text-[var(--cm-success)]">
-                        {formatPKR(s.totalPaid)}
-                      </td>
-                      <td
-                        className={`py-2 px-3 text-right font-mono-num tabular-nums font-semibold ${
-                          hasDue ? 'text-[var(--cm-warning)]' : 'text-[var(--cm-text-muted)]'
-                        }`}
-                      >
-                        {formatPKR(s.outstandingBalance)}
-                      </td>
-                      <td
-                        className={`py-2 px-3 text-right font-mono-num tabular-nums font-semibold ${
-                          supCredit > 0 ? 'text-[var(--cm-info)]' : 'text-[var(--cm-text-muted)]'
-                        }`}
-                      >
-                        {supCredit > 0 ? formatPKR(supCredit) : '—'}
-                      </td>
-                      <td
-                        className={`py-2 px-3 text-xs font-semibold whitespace-nowrap ${
-                          hasDue ? 'text-[var(--cm-warning)]' : 'text-[var(--cm-success)]'
-                        }`}
-                      >
-                        {hasDue ? 'Payment Due' : 'Settled'}
-                      </td>
-                      <td className="py-2 px-3 text-right whitespace-nowrap">
-                        <div className="inline-flex items-center justify-end gap-2">
-                          <button
-                            type="button"
-                            aria-label={`Edit ${s.name}`}
-                            title="Edit supplier"
-                            onClick={() => setEditingSupplier(s)}
-                            className="p-1 text-[var(--cm-text-muted)] hover:text-[var(--cm-accent-text)] rounded cursor-pointer"
-                          >
-                            <Edit3 className="w-3.5 h-3.5" />
-                          </button>
-                          {firstUnpaidPo ? (
-                            <button
-                              type="button"
-                              onClick={() => openSettleModal(firstUnpaidPo)}
-                              className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium text-[var(--cm-accent-text)] border border-[var(--cm-border)] hover:bg-[var(--cm-accent-soft)] rounded cursor-pointer"
-                            >
-                              <CheckCircle2 className="w-3.5 h-3.5" /> Pay Due
-                            </button>
-                          ) : (
-                            <button
-                              type="button"
-                              onClick={() => setFilterSupplierId(s.id)}
-                              className="text-xs font-medium text-[var(--cm-text-muted)] hover:text-[var(--cm-text-primary)] cursor-pointer"
-                            >
-                              View POs
-                            </button>
-                          )}
-                        </div>
-                      </td>
-                    </tr>
-                  );
-                })}
+                {renderedSuppliers.map((s) => (
+                  <SupplierDesktopRow
+                    key={s.id}
+                    supplier={s}
+                    firstUnpaidPo={supplierStats.openUnpaidBySupplier.get(s.id)}
+                    supCredit={openCreditsTotalBySupplier.get(s.id) || 0}
+                    onEditSupplier={setEditingSupplier}
+                    onOpenSettle={openSettleModal}
+                    onFilterBySupplier={handleFilterBySupplier}
+                  />
+                ))}
               </tbody>
             </table>
           </div>
@@ -2054,121 +2454,20 @@ export function PurchasesPage() {
           <>
             {/* Mobile Compact Expandable List */}
             <div className="md:hidden divide-y divide-[var(--cm-border)]">
-              {renderedPurchases.map((p) => {
-                const items = purchaseItemsByPo.get(p.id) || [];
-                const isCancelled = p.status === 'cancelled';
-                return (
-                  <CompactExpandableRow
-                    key={p.id}
-                    dimmed={isCancelled}
-                    title={
-                      <span className="flex items-center gap-1.5 truncate">
-                        <span className="font-mono-num">{p.purchaseNumber}</span>
-                        <span className="text-[var(--cm-text-muted)]">·</span>
-                        <span className="truncate font-normal text-[var(--cm-text-secondary)]">
-                          {supplierMap.get(p.supplierId)?.name || p.supplierName}
-                        </span>
-                      </span>
-                    }
-                    subtitle={`${formatDateDDMMYYYY(p.purchaseDate)} · ${items.length} items`}
-                    rightPrimary={formatPKR(p.totalAmount)}
-                    rightSecondary={
-                      isCancelled ? (
-                        <span className="text-[var(--cm-danger)]">Cancelled</span>
-                      ) : p.balanceDue > 0 ? (
-                        <span className="text-[var(--cm-warning)] font-semibold">
-                          Due: {formatPKR(p.balanceDue)}
-                        </span>
-                      ) : (
-                        <span className="text-[var(--cm-success)]">Paid</span>
-                      )
-                    }
-                    isExpanded={expandedPurchaseId === p.id}
-                    onToggle={() => {
-                      const willExpand = expandedPurchaseId !== p.id;
-                      setExpandedPurchaseId(willExpand ? p.id : null);
-                      if (willExpand) {
-                        void ensurePurchaseItemsLoaded(p);
-                      }
-                    }}
-                    expandedContent={
-                      <div className="space-y-2">
-                        <div className="space-y-1 cm-surface border rounded-lg p-2">
-                          {items.map((item) => {
-                            const qtyDisp = item.unitName
-                              ? `${formatNumber(item.unitQuantity ?? item.quantity)} ${item.unitName}`
-                              : `×${formatNumber(item.quantity)}`;
-                            return (
-                              <div key={item.id} className="flex items-center justify-between gap-2 text-xs">
-                                <span className="truncate text-[var(--cm-text-primary)]">
-                                  {item.productName}{' '}
-                                  <span className="text-[var(--cm-text-muted)] font-mono-num">
-                                    ({qtyDisp})
-                                  </span>
-                                  {item.expiryDate && (
-                                    <span className="ml-1 text-[10px] text-[var(--cm-warning)] font-mono-num">
-                                      Exp {formatDateDDMMYYYY(item.expiryDate)}
-                                    </span>
-                                  )}
-                                </span>
-                                <span className="font-mono-num font-semibold text-[var(--cm-text-primary)] shrink-0">
-                                  {formatPKR(item.lineTotal)}
-                                </span>
-                              </div>
-                            );
-                          })}
-                        </div>
-                        <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-[var(--cm-text-secondary)]">
-                          <span>
-                            Paid: <strong className="font-mono-num text-[var(--cm-success)]">{formatPKR(p.amountPaid)}</strong>
-                          </span>
-                          {(p.creditApplied || 0) > 0 && (
-                            <span>
-                              Credit: <strong className="font-mono-num text-[var(--cm-info)]">{formatPKR(p.creditApplied || 0)}</strong>
-                            </span>
-                          )}
-                          {(p.returnedAmount || 0) > 0 && (
-                            <span>
-                              Returned: <strong className="font-mono-num text-[var(--cm-danger)]">{formatPKR(p.returnedAmount || 0)}</strong>
-                            </span>
-                          )}
-                          <span>
-                            Due: <strong className="font-mono-num text-[var(--cm-warning)]">{formatPKR(p.balanceDue)}</strong>
-                          </span>
-                        </div>
-                        {!isCancelled && (
-                          <div className="flex flex-wrap items-center justify-end gap-2">
-                            <button
-                              type="button"
-                              onClick={() => void openReturnModal(p)}
-                              className="min-h-[36px] inline-flex items-center gap-1 px-3 py-1 text-xs font-semibold text-[var(--cm-text-primary)] cm-surface border border-[var(--cm-border)] hover:bg-[var(--cm-bg-hover)] rounded-lg cursor-pointer"
-                            >
-                              <RotateCcw className="w-3.5 h-3.5" /> Return
-                            </button>
-                            {p.balanceDue > 0 && (
-                              <button
-                                type="button"
-                                onClick={() => openSettleModal(p)}
-                                className="min-h-[36px] inline-flex items-center gap-1 px-3 py-1 text-xs font-semibold text-[var(--cm-accent-text)] cm-surface border border-[var(--cm-accent-border)] rounded-lg cursor-pointer"
-                              >
-                                <CheckCircle2 className="w-3.5 h-3.5" /> Pay Due
-                              </button>
-                            )}
-                            <button
-                              type="button"
-                              disabled={cancellingPurchaseId === p.id}
-                              onClick={() => void handleCancelPurchase(p)}
-                              className="min-h-[36px] inline-flex items-center gap-1 px-3 py-1 text-xs font-medium text-[var(--cm-danger)] bg-[var(--cm-danger-soft)] border border-[var(--cm-danger-border)] rounded-lg cursor-pointer disabled:opacity-50"
-                            >
-                              <Ban className="w-3.5 h-3.5" /> {cancellingPurchaseId === p.id ? 'Cancelling...' : 'Cancel PO'}
-                            </button>
-                          </div>
-                        )}
-                      </div>
-                    }
-                  />
-                );
-              })}
+              {renderedPurchases.map((p) => (
+                <PurchaseHistoryMobileRow
+                  key={p.id}
+                  purchase={p}
+                  items={purchaseItemsByPo.get(p.id) || EMPTY_PURCHASE_ITEMS}
+                  supplierName={supplierMap.get(p.supplierId)?.name || p.supplierName}
+                  isExpanded={expandedPurchaseId === p.id}
+                  isCancelling={cancellingPurchaseId === p.id}
+                  onToggleExpand={handleTogglePurchaseHistoryExpand}
+                  onOpenReturn={openReturnModal}
+                  onOpenSettle={openSettleModal}
+                  onCancelPurchase={handleCancelPurchase}
+                />
+              ))}
             </div>
 
             {/* Desktop Dense Table */}
@@ -2188,97 +2487,18 @@ export function PurchasesPage() {
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-[var(--cm-border)] text-xs sm:text-sm">
-                  {renderedPurchases.map((p) => {
-                    const items = purchaseItemsByPo.get(p.id) || [];
-                    const summary = items
-                      .map((i) =>
-                        i.unitName
-                          ? `${i.productName} (${formatNumber(i.unitQuantity ?? i.quantity)} ${i.unitName})`
-                          : `${i.productName} ×${formatNumber(i.quantity)}`
-                      )
-                      .join(', ');
-                    const isCancelled = p.status === 'cancelled';
-
-                    return (
-                      <tr key={p.id} className={`hover:bg-[var(--cm-bg-hover)] ${isCancelled ? 'opacity-60' : ''}`}>
-                        <td className="py-2 px-3 font-mono-num whitespace-nowrap text-xs text-[var(--cm-text-secondary)]">
-                          {formatDateDDMMYYYY(p.purchaseDate)}
-                        </td>
-                        <td className="py-2 px-3 font-mono-num text-xs font-medium text-[var(--cm-text-primary)]">
-                          <div>{p.purchaseNumber}</div>
-                          {(p.returnedAmount || 0) > 0 && (
-                            <div className="text-[10px] text-[var(--cm-danger)]">
-                              Returned {formatPKR(p.returnedAmount || 0)}
-                            </div>
-                          )}
-                        </td>
-                        <td className="py-2 px-3 text-[var(--cm-text-primary)]">
-                          {supplierMap.get(p.supplierId)?.name || p.supplierName}
-                        </td>
-                        <td className="py-2 px-3 text-[var(--cm-text-secondary)] max-w-xs truncate" title={summary}>
-                          {summary}
-                        </td>
-                        <td className="py-2 px-3 text-right font-mono-num font-semibold text-[var(--cm-text-primary)]">
-                          {formatPKR(p.totalAmount)}
-                        </td>
-                        <td className="py-2 px-3 text-right font-mono-num text-[var(--cm-success)]">
-                          <div>{formatPKR(p.amountPaid)}</div>
-                          {(p.creditApplied || 0) > 0 && (
-                            <div className="text-[10px] text-[var(--cm-info)]">
-                              +{formatPKR(p.creditApplied || 0)} cr.
-                            </div>
-                          )}
-                        </td>
-                        <td
-                          className={`py-2 px-3 text-right font-mono-num font-semibold ${
-                            p.balanceDue > 0 ? 'text-[var(--cm-warning)]' : 'text-[var(--cm-text-muted)]'
-                          }`}
-                        >
-                          {formatPKR(p.balanceDue)}
-                        </td>
-                        <td className="py-2 px-3 text-xs font-semibold">
-                          <span className={isCancelled ? 'text-[var(--cm-danger)]' : 'text-[var(--cm-success)]'}>
-                            {isCancelled ? 'Cancelled' : 'Completed'}
-                          </span>
-                        </td>
-                        <td className="py-2 px-3 text-right whitespace-nowrap">
-                          {!isCancelled && (
-                            <div className="inline-flex items-center gap-1">
-                              <button
-                                type="button"
-                                onClick={() => void openReturnModal(p)}
-                                className="inline-flex items-center gap-1 px-2 py-1 text-xs font-medium text-[var(--cm-text-secondary)] border border-[var(--cm-border)] hover:bg-[var(--cm-bg-hover)] rounded cursor-pointer"
-                                title="Return unsold products from this PO"
-                              >
-                                <RotateCcw className="w-3.5 h-3.5" /> Return
-                              </button>
-                              {p.balanceDue > 0 && (
-                                <button
-                                  type="button"
-                                  onClick={() => openSettleModal(p)}
-                                  className="inline-flex items-center gap-1 px-2 py-1 text-xs font-medium text-[var(--cm-accent-text)] border border-[var(--cm-border)] hover:bg-[var(--cm-accent-soft)] rounded cursor-pointer"
-                                >
-                                  <CheckCircle2 className="w-3.5 h-3.5" /> Pay Due
-                                </button>
-                              )}
-                              <button
-                                type="button"
-                                disabled={cancellingPurchaseId === p.id}
-                                onClick={() => void handleCancelPurchase(p)}
-                                className="inline-flex items-center gap-1 p-1.5 text-[var(--cm-text-muted)] hover:text-[var(--cm-danger)] rounded cursor-pointer disabled:opacity-50"
-                                title={cancellingPurchaseId === p.id ? 'Cancelling purchase...' : 'Cancel purchase'}
-                              >
-                                <Ban className="w-4 h-4" />
-                                {cancellingPurchaseId === p.id && (
-                                  <span className="text-xs font-medium text-[var(--cm-danger)]">Cancelling...</span>
-                                )}
-                              </button>
-                            </div>
-                          )}
-                        </td>
-                      </tr>
-                    );
-                  })}
+                  {renderedPurchases.map((p) => (
+                    <PurchaseHistoryDesktopRow
+                      key={p.id}
+                      purchase={p}
+                      items={purchaseItemsByPo.get(p.id) || EMPTY_PURCHASE_ITEMS}
+                      supplierName={supplierMap.get(p.supplierId)?.name || p.supplierName}
+                      isCancelling={cancellingPurchaseId === p.id}
+                      onOpenReturn={openReturnModal}
+                      onOpenSettle={openSettleModal}
+                      onCancelPurchase={handleCancelPurchase}
+                    />
+                  ))}
                 </tbody>
               </table>
             </div>
@@ -2435,7 +2655,7 @@ export function PurchasesPage() {
                     </thead>
                     <tbody className="divide-y divide-[var(--cm-border)] text-xs sm:text-sm">
                       {renderedPurchaseReturns.map((ret) => (
-                        <tr key={ret.id} className="hover:bg-[var(--cm-bg-hover)]">
+                        <tr key={ret.id} className="cm-row-auto-visibility hover:bg-[var(--cm-bg-hover)]">
                           <td className="py-2 px-3 font-mono-num text-xs text-[var(--cm-text-secondary)] whitespace-nowrap">
                             {formatDateDDMMYYYY(ret.returnDate)}
                           </td>
@@ -2542,7 +2762,7 @@ export function PurchasesPage() {
                   </thead>
                   <tbody className="divide-y divide-[var(--cm-border)] text-xs sm:text-sm">
                     {renderedSupplierCredits.map((cr) => (
-                      <tr key={cr.id} className="hover:bg-[var(--cm-bg-hover)]">
+                      <tr key={cr.id} className="cm-row-auto-visibility hover:bg-[var(--cm-bg-hover)]">
                         <td className="py-2 px-3 font-mono-num text-xs text-[var(--cm-text-secondary)] whitespace-nowrap">
                           {formatDateDDMMYYYY(cr.creditDate)}
                         </td>

@@ -1,5 +1,5 @@
 import { Edit3, Plus, Search, Trash2, X } from 'lucide-react';
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { memo, useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Bar,
   BarChart,
@@ -46,6 +46,115 @@ import { getSafeUserErrorMessage } from '../utils/userErrorMessage';
 
 const expenseBreakdownInFlight = new Map<string, Promise<ExpenseCategoryBreakdownRow[]>>();
 
+interface ExpenseMobileRowProps {
+  exp: Expense;
+  isExpanded: boolean;
+  isDeleting: boolean;
+  onToggle: (id: string) => void;
+  onEdit: (exp: Expense) => void;
+  onDelete: (exp: Expense) => void;
+}
+
+const ExpenseMobileRow = memo(function ExpenseMobileRow({
+  exp,
+  isExpanded,
+  isDeleting,
+  onToggle,
+  onEdit,
+  onDelete,
+}: ExpenseMobileRowProps) {
+  return (
+    <CompactExpandableRow
+      title={exp.title}
+      subtitle={`${formatDateDDMMYYYY(exp.expenseDate)} · ${exp.categoryName} · ${exp.paymentMethod}`}
+      rightPrimary={formatPKR(exp.amount)}
+      isExpanded={isExpanded}
+      onToggle={() => onToggle(exp.id)}
+      expandedContent={
+        <div className="space-y-2">
+          {exp.notes && (
+            <p className="text-xs text-[var(--cm-text-secondary)]">Notes: {exp.notes}</p>
+          )}
+          <div className="flex items-center justify-end gap-2">
+            <button
+              type="button"
+              onClick={() => onEdit(exp)}
+              className="min-h-[36px] px-3 py-1.5 text-xs font-medium text-[var(--cm-text-secondary)] bg-[var(--cm-bg-surface)] border border-[var(--cm-border)] hover:bg-[var(--cm-bg-hover)] rounded-lg inline-flex items-center gap-1.5 cursor-pointer"
+            >
+              <Edit3 className="w-3.5 h-3.5" />
+              <span>Edit</span>
+            </button>
+            <button
+              type="button"
+              disabled={isDeleting}
+              onClick={() => onDelete(exp)}
+              className="min-h-[36px] px-3 py-1.5 text-xs font-medium text-[var(--cm-danger)] bg-[var(--cm-danger-soft)] border border-[var(--cm-danger-border)] rounded-lg inline-flex items-center gap-1.5 disabled:opacity-50 cursor-pointer"
+            >
+              <Trash2 className="w-3.5 h-3.5" />
+              <span>{isDeleting ? 'Deleting...' : 'Delete'}</span>
+            </button>
+          </div>
+        </div>
+      }
+    />
+  );
+});
+
+interface ExpenseDesktopRowProps {
+  exp: Expense;
+  isDeleting: boolean;
+  onEdit: (exp: Expense) => void;
+  onDelete: (exp: Expense) => void;
+}
+
+const ExpenseDesktopRow = memo(function ExpenseDesktopRow({
+  exp,
+  isDeleting,
+  onEdit,
+  onDelete,
+}: ExpenseDesktopRowProps) {
+  return (
+    <tr className="cm-row-auto-visibility hover:bg-[var(--cm-bg-hover)]">
+      <td className="py-2 px-3 font-mono-num whitespace-nowrap text-xs text-[var(--cm-text-secondary)]">
+        {formatDateDDMMYYYY(exp.expenseDate)}
+      </td>
+      <td className="py-2 px-3 font-medium text-[var(--cm-text-primary)]">{exp.title}</td>
+      <td className="py-2 px-3 text-xs text-[var(--cm-text-secondary)]">{exp.categoryName}</td>
+      <td className="py-2 px-3 text-xs text-[var(--cm-text-secondary)]">{exp.paymentMethod}</td>
+      <td className="py-2 px-3 text-right font-mono-num font-semibold text-[var(--cm-text-primary)]">
+        {formatPKR(exp.amount)}
+      </td>
+      <td className="py-2 px-3 text-xs text-[var(--cm-text-muted)]">{exp.notes || '—'}</td>
+      <td className="py-2 px-3 text-right whitespace-nowrap">
+        <div className="inline-flex items-center gap-1">
+          <button
+            type="button"
+            onClick={() => onEdit(exp)}
+            aria-label={`Edit ${exp.title}`}
+            title="Edit expense"
+            className="p-1.5 text-[var(--cm-text-muted)] hover:text-[var(--cm-accent-text)] rounded cursor-pointer"
+          >
+            <Edit3 className="w-4 h-4" />
+          </button>
+          <button
+            type="button"
+            disabled={isDeleting}
+            onClick={() => onDelete(exp)}
+            aria-label={`Delete ${exp.title}`}
+            title={isDeleting ? 'Deleting...' : 'Delete expense'}
+            className="inline-flex items-center gap-1 p-1.5 text-[var(--cm-text-muted)] hover:text-[var(--cm-danger)] rounded disabled:opacity-50 cursor-pointer"
+          >
+            <Trash2 className="w-4 h-4" />
+            {isDeleting && (
+              <span className="text-xs font-medium text-[var(--cm-danger)]">Deleting...</span>
+            )}
+          </button>
+        </div>
+      </td>
+    </tr>
+  );
+});
+
 export function ExpensesPage() {
   const { user, shopId } = useAuth();
   const activeShopId = shopId || user?.uid || '';
@@ -86,6 +195,7 @@ export function ExpensesPage() {
 
   // Filters & Mobile Expandable State
   const [search, setSearch] = useState('');
+  const deferredSearch = useDeferredValue(search);
   const [filterCatId, setFilterCatId] = useState('');
   const [expandedExpenseId, setExpandedExpenseId] = useState<string | null>(null);
   const [deletingExpenseId, setDeletingExpenseId] = useState<string | null>(null);
@@ -94,7 +204,7 @@ export function ExpensesPage() {
 
   useEffect(() => {
     setRenderLimit(50);
-  }, [search, filterCatId]);
+  }, [deferredSearch, filterCatId]);
 
   // Edit Modal
   const [editing, setEditing] = useState<Expense | null>(null);
@@ -349,7 +459,7 @@ export function ExpensesPage() {
     }
   };
 
-  const openEdit = (exp: Expense) => {
+  const openEdit = useCallback((exp: Expense) => {
     setEditing(exp);
     setEditTitle(exp.title);
     setEditCatId(exp.categoryId);
@@ -357,7 +467,7 @@ export function ExpensesPage() {
     setEditDate(exp.expenseDate);
     setEditPayment(exp.paymentMethod);
     setEditNotes(exp.notes);
-  };
+  }, []);
 
   const handleSaveEdit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -420,37 +530,44 @@ export function ExpensesPage() {
     }
   };
 
-  const handleDeleteExpense = async (exp: Expense) => {
-    if (!activeShopId || deletingExpenseIdRef.current) return;
-    deletingExpenseIdRef.current = exp.id;
-    setDeletingExpenseId(exp.id);
-    try {
-      await deleteExpense(activeShopId, exp);
-      clearExpenseCategoryBreakdownCache(activeShopId);
-      if (exp.expenseDate < hotWindowCutoffIso) {
-        await syncHistoricalExpenseRecord(exp.id, true);
+  const handleDeleteExpense = useCallback(
+    async (exp: Expense) => {
+      if (!activeShopId || deletingExpenseIdRef.current) return;
+      deletingExpenseIdRef.current = exp.id;
+      setDeletingExpenseId(exp.id);
+      try {
+        await deleteExpense(activeShopId, exp);
+        clearExpenseCategoryBreakdownCache(activeShopId);
+        if (exp.expenseDate < hotWindowCutoffIso) {
+          await syncHistoricalExpenseRecord(exp.id, true);
+        }
+        showToast({ title: 'Expense deleted', message: exp.title, tone: 'info' });
+      } catch (err) {
+        showToast({
+          title: 'Delete failed',
+          message: getSafeUserErrorMessage(err, 'Failed to delete expense.'),
+          tone: 'error',
+        });
+      } finally {
+        deletingExpenseIdRef.current = null;
+        setDeletingExpenseId(null);
       }
-      showToast({ title: 'Expense deleted', message: exp.title, tone: 'info' });
-    } catch (err) {
-      showToast({
-        title: 'Delete failed',
-        message: getSafeUserErrorMessage(err, 'Failed to delete expense.'),
-        tone: 'error',
-      });
-    } finally {
-      deletingExpenseIdRef.current = null;
-      setDeletingExpenseId(null);
-    }
-  };
+    },
+    [activeShopId, hotWindowCutoffIso, syncHistoricalExpenseRecord, showToast]
+  );
+
+  const handleToggleExpenseExpand = useCallback((id: string) => {
+    setExpandedExpenseId((cur) => (cur === id ? null : id));
+  }, []);
 
   const filteredExpenses = useMemo(() => {
-    const q = search.trim().toLowerCase();
+    const q = deferredSearch.trim().toLowerCase();
     return expenses.filter((e) => {
       if (filterCatId && e.categoryId !== filterCatId) return false;
       if (q && !`${e.title} ${e.categoryName} ${e.notes}`.toLowerCase().includes(q)) return false;
       return true;
     });
-  }, [expenses, search, filterCatId]);
+  }, [expenses, deferredSearch, filterCatId]);
 
   const visibleExpenses = useMemo(
     () => filteredExpenses.slice(0, renderLimit),
@@ -745,41 +862,14 @@ export function ExpensesPage() {
             {/* Mobile Compact Expandable List */}
             <div className="md:hidden divide-y divide-[var(--cm-border)]">
               {visibleExpenses.map((exp) => (
-                <CompactExpandableRow
+                <ExpenseMobileRow
                   key={exp.id}
-                  title={exp.title}
-                  subtitle={`${formatDateDDMMYYYY(exp.expenseDate)} · ${exp.categoryName} · ${exp.paymentMethod}`}
-                  rightPrimary={formatPKR(exp.amount)}
+                  exp={exp}
                   isExpanded={expandedExpenseId === exp.id}
-                  onToggle={() =>
-                    setExpandedExpenseId((cur) => (cur === exp.id ? null : exp.id))
-                  }
-                  expandedContent={
-                    <div className="space-y-2">
-                      {exp.notes && (
-                        <p className="text-xs text-[var(--cm-text-secondary)]">Notes: {exp.notes}</p>
-                      )}
-                      <div className="flex items-center justify-end gap-2">
-                        <button
-                          type="button"
-                          onClick={() => openEdit(exp)}
-                          className="min-h-[36px] px-3 py-1.5 text-xs font-medium text-[var(--cm-text-secondary)] bg-[var(--cm-bg-surface)] border border-[var(--cm-border)] hover:bg-[var(--cm-bg-hover)] rounded-lg inline-flex items-center gap-1.5 cursor-pointer"
-                        >
-                          <Edit3 className="w-3.5 h-3.5" />
-                          <span>Edit</span>
-                        </button>
-                        <button
-                          type="button"
-                          disabled={deletingExpenseId === exp.id}
-                          onClick={() => void handleDeleteExpense(exp)}
-                          className="min-h-[36px] px-3 py-1.5 text-xs font-medium text-[var(--cm-danger)] bg-[var(--cm-danger-soft)] border border-[var(--cm-danger-border)] rounded-lg inline-flex items-center gap-1.5 disabled:opacity-50 cursor-pointer"
-                        >
-                          <Trash2 className="w-3.5 h-3.5" />
-                          <span>{deletingExpenseId === exp.id ? 'Deleting...' : 'Delete'}</span>
-                        </button>
-                      </div>
-                    </div>
-                  }
+                  isDeleting={deletingExpenseId === exp.id}
+                  onToggle={handleToggleExpenseExpand}
+                  onEdit={openEdit}
+                  onDelete={handleDeleteExpense}
                 />
               ))}
             </div>
@@ -800,44 +890,13 @@ export function ExpensesPage() {
                 </thead>
                 <tbody className="divide-y divide-[var(--cm-border)] text-xs sm:text-sm">
                   {visibleExpenses.map((exp) => (
-                    <tr key={exp.id} className="hover:bg-[var(--cm-bg-hover)]">
-                      <td className="py-2 px-3 font-mono-num whitespace-nowrap text-xs text-[var(--cm-text-secondary)]">
-                        {formatDateDDMMYYYY(exp.expenseDate)}
-                      </td>
-                      <td className="py-2 px-3 font-medium text-[var(--cm-text-primary)]">{exp.title}</td>
-                      <td className="py-2 px-3 text-xs text-[var(--cm-text-secondary)]">{exp.categoryName}</td>
-                      <td className="py-2 px-3 text-xs text-[var(--cm-text-secondary)]">{exp.paymentMethod}</td>
-                      <td className="py-2 px-3 text-right font-mono-num font-semibold text-[var(--cm-text-primary)]">
-                        {formatPKR(exp.amount)}
-                      </td>
-                      <td className="py-2 px-3 text-xs text-[var(--cm-text-muted)]">{exp.notes || '—'}</td>
-                      <td className="py-2 px-3 text-right whitespace-nowrap">
-                        <div className="inline-flex items-center gap-1">
-                          <button
-                            type="button"
-                            onClick={() => openEdit(exp)}
-                            aria-label={`Edit ${exp.title}`}
-                            title="Edit expense"
-                            className="p-1.5 text-[var(--cm-text-muted)] hover:text-[var(--cm-accent-text)] rounded cursor-pointer"
-                          >
-                            <Edit3 className="w-4 h-4" />
-                          </button>
-                          <button
-                            type="button"
-                            disabled={deletingExpenseId === exp.id}
-                            onClick={() => void handleDeleteExpense(exp)}
-                            aria-label={`Delete ${exp.title}`}
-                            title={deletingExpenseId === exp.id ? 'Deleting...' : 'Delete expense'}
-                            className="inline-flex items-center gap-1 p-1.5 text-[var(--cm-text-muted)] hover:text-[var(--cm-danger)] rounded disabled:opacity-50 cursor-pointer"
-                          >
-                            <Trash2 className="w-4 h-4" />
-                            {deletingExpenseId === exp.id && (
-                              <span className="text-xs font-medium text-[var(--cm-danger)]">Deleting...</span>
-                            )}
-                          </button>
-                        </div>
-                      </td>
-                    </tr>
+                    <ExpenseDesktopRow
+                      key={exp.id}
+                      exp={exp}
+                      isDeleting={deletingExpenseId === exp.id}
+                      onEdit={openEdit}
+                      onDelete={handleDeleteExpense}
+                    />
                   ))}
                 </tbody>
               </table>

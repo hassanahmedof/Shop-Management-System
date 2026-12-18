@@ -7,7 +7,7 @@ import {
   Search,
   Trash2,
 } from 'lucide-react';
-import { Fragment, useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from 'react';
+import { Fragment, memo, useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from 'react';
 import { CompactExpandableRow } from '../components/CompactSection';
 import { type IndexedBrandsCatalog, ProductFormModal } from '../components/ProductFormModal';
 import { ProductRelatedSuggestions } from '../components/ProductRelatedSuggestions';
@@ -17,6 +17,7 @@ import { useShopData } from '../contexts/ShopDataContext';
 import { useToast } from '../contexts/ToastContext';
 import {
   reconcileSearchableProducts,
+  type SearchableProductItem,
   type SearchableProductsReconcileState,
 } from '../services/productSearchService';
 import { computeTopActivityValues } from '../services/recordSearchService';
@@ -46,6 +47,457 @@ import {
 interface ProductsPageProps {
   onOpenCatalogSettings?: () => void;
 }
+
+interface ProductRowProps {
+  product: Product;
+  todayIso: string;
+  alertDays: number;
+  isExpanded: boolean;
+  isDeleting: boolean;
+  activeShopId: string;
+  searchableCatalog: SearchableProductItem[];
+  onToggleExpand: (productId: string) => void;
+  onSelectProduct: (productId: string) => void;
+  onEdit: (product: Product) => void;
+  onDelete: (product: Product) => void;
+}
+
+const ProductMobileCard = memo(function ProductMobileCard({
+  product: p,
+  todayIso,
+  alertDays,
+  isExpanded,
+  isDeleting,
+  activeShopId,
+  searchableCatalog,
+  onToggleExpand,
+  onSelectProduct,
+  onEdit,
+  onDelete,
+}: ProductRowProps) {
+  const st = getProductStockStatus(p, todayIso, alertDays);
+  const bd = formatStockBreakdown(p.currentStock, p);
+  const stockClass = st.isOutOfStock
+    ? 'text-[var(--cm-danger)] font-semibold'
+    : st.isLowStock
+      ? 'text-[var(--cm-warning)] font-semibold'
+      : 'text-[var(--cm-success)]';
+
+  return (
+    <CompactExpandableRow
+      title={
+        <span className="inline-flex items-center gap-1.5 flex-wrap">
+          <span className={p.isActive === false ? 'text-[var(--cm-text-muted)]' : ''}>
+            {p.name}
+          </span>
+          {p.isActive === false && (
+            <span className="px-1.5 py-0.5 text-[10px] font-semibold rounded bg-[var(--cm-warning-soft)] text-[var(--cm-warning)] border border-[var(--cm-warning-border)]">
+              Inactive
+            </span>
+          )}
+          {p.bottleSize && (
+            <span className="px-1.5 py-0.5 text-[10px] rounded bg-[var(--cm-info-soft)] text-[var(--cm-info)] font-mono-num">
+              {p.bottleSize}
+            </span>
+          )}
+        </span>
+      }
+      subtitle={[
+        p.categoryName,
+        p.brandName,
+        p.originType === 'imported'
+          ? 'Imported'
+          : p.originType === 'local'
+            ? 'Local'
+            : '',
+      ]
+        .filter(Boolean)
+        .join(' · ')}
+      rightPrimary={`${formatPKR(roundMoneyUp(p.salePrice))}/${bd.baseUnit}`}
+      rightSecondary={<span className={stockClass}>{bd.summaryText}</span>}
+      isExpanded={isExpanded}
+      onToggle={() => onToggleExpand(p.id)}
+      expandedContent={
+        <div className="space-y-2">
+          <div className="grid grid-cols-2 gap-2 text-xs">
+            <div>
+              <span className="text-[var(--cm-text-muted)]">Base Cost:</span>{' '}
+              <span className="font-mono-num font-medium text-[var(--cm-text-primary)]">
+                {formatPKR(p.purchasePrice)}/{bd.baseUnit}
+              </span>
+            </div>
+            <div>
+              <span className="text-[var(--cm-text-muted)]">Margin:</span>{' '}
+              <span className="font-mono-num font-semibold text-[var(--cm-success)]">
+                {p.profitMarginPct}%
+              </span>
+            </div>
+            <div>
+              <span className="text-[var(--cm-text-muted)]">Supplier:</span>{' '}
+              <span className="text-[var(--cm-text-primary)]">{p.supplierName || '—'}</span>
+            </div>
+            <div>
+              <span className="text-[var(--cm-text-muted)]">Expiry:</span>{' '}
+              <span className="font-mono-num text-[var(--cm-text-primary)]">
+                {p.expiryDate ? formatDateDDMMYYYY(p.expiryDate) : '—'}
+              </span>
+            </div>
+            {p.storageLocation && (
+              <div>
+                <span className="text-[var(--cm-text-muted)]">Location:</span>{' '}
+                <span className="text-[var(--cm-text-primary)]">{p.storageLocation}</span>
+              </div>
+            )}
+            {p.isReturnable && (
+              <div>
+                <span className="text-[var(--cm-text-muted)]">Empty Empties:</span>{' '}
+                <span className="font-mono-num text-[var(--cm-text-primary)]">
+                  {formatNumber(p.emptyContainersOnHand || 0)} {p.returnableUnitName || 'Crate'}
+                </span>
+              </div>
+            )}
+            <div>
+              <span className="text-[var(--cm-text-muted)]">Wholesale ({bd.baseUnit}):</span>{' '}
+              <span className="font-mono-num font-medium text-[var(--cm-text-primary)]">
+                {roundMoneyUp(p.wholesalePrice || 0) > 0
+                  ? `${formatPKR(roundMoneyUp(p.wholesalePrice || 0))}/${bd.baseUnit}`
+                  : 'Not set'}
+              </span>
+              {(p.wholesaleMinQty || p.wholesaleMultipleQty) && (
+                <span className="ml-1 text-[10px] text-[var(--cm-accent-text)] font-mono-num">
+                  ({[
+                    p.wholesaleMinQty ? `Min ${formatNumber(p.wholesaleMinQty)}` : '',
+                    p.wholesaleMultipleQty
+                      ? `×${formatNumber(p.wholesaleMultipleQty)}`
+                      : '',
+                  ]
+                    .filter(Boolean)
+                    .join(' · ')})
+                </span>
+              )}
+            </div>
+          </div>
+
+          {Array.isArray(p.packagingUnits) && p.packagingUnits.length > 0 && (
+            <div className="pt-1.5 border-t border-[var(--cm-border)] space-y-1">
+              <div className="text-[11px] font-semibold text-[var(--cm-text-secondary)]">
+                Packaging Levels
+              </div>
+              <div className="grid grid-cols-1 gap-1">
+                {p.packagingUnits.map((pkg) => {
+                  const hasParentChain =
+                    pkg.containsQty &&
+                    pkg.parentUnitName &&
+                    pkg.parentUnitName.toLowerCase() !== bd.baseUnit.toLowerCase();
+                  const pkgRuleText = [
+                    pkg.wholesaleMinQty ? `Min ${formatNumber(pkg.wholesaleMinQty)}` : '',
+                    pkg.wholesaleMultipleQty
+                      ? `×${formatNumber(pkg.wholesaleMultipleQty)}`
+                      : '',
+                  ]
+                    .filter(Boolean)
+                    .join(' · ');
+                  return (
+                    <div
+                      key={pkg.unitName}
+                      className="px-2 py-1 rounded cm-surface border text-[11px] flex flex-wrap items-center justify-between gap-2"
+                    >
+                      <span className="font-medium text-[var(--cm-text-primary)]">
+                        {hasParentChain
+                          ? `1 ${pkg.unitName} = ${formatNumber(pkg.containsQty!)} ${pluralizeUnit(pkg.parentUnitName!, pkg.containsQty!)} (${formatNumber(pkg.conversionQty)} ${pluralizeUnit(bd.baseUnit, pkg.conversionQty)})`
+                          : `1 ${pkg.unitName} = ${formatNumber(pkg.conversionQty)} ${pluralizeUnit(bd.baseUnit, pkg.conversionQty)}`}
+                      </span>
+                      <span className="font-mono-num text-[var(--cm-text-secondary)]">
+                        Buy {formatPKR(roundMoneyUp(pkg.purchasePrice))} · Retail{' '}
+                        {formatPKR(roundMoneyUp(pkg.salePrice))}
+                        {roundMoneyUp(pkg.wholesalePrice || 0) > 0
+                          ? ` · Wholesale ${formatPKR(roundMoneyUp(pkg.wholesalePrice || 0))}`
+                          : ''}
+                        {pkgRuleText ? ` (${pkgRuleText})` : ''}
+                      </span>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+
+          <ProductRelatedSuggestions
+            shopId={activeShopId}
+            productId={p.id}
+            catalog={searchableCatalog}
+            onSelectProduct={onSelectProduct}
+          />
+
+          <div className="flex items-center justify-end gap-2 pt-1">
+            <button
+              type="button"
+              onClick={() => onEdit(p)}
+              className="min-h-[36px] px-3 py-1.5 text-xs font-medium text-[var(--cm-text-primary)] cm-surface border rounded-lg inline-flex items-center gap-1.5 cursor-pointer"
+            >
+              <Edit3 className="w-3.5 h-3.5" />
+              <span>Edit</span>
+            </button>
+            <button
+              type="button"
+              disabled={isDeleting}
+              onClick={() => onDelete(p)}
+              className="min-h-[36px] px-3 py-1.5 text-xs font-medium text-[var(--cm-danger)] bg-[var(--cm-danger-soft)] border border-[var(--cm-danger-border)] rounded-lg inline-flex items-center gap-1.5 disabled:opacity-50 cursor-pointer"
+            >
+              <Trash2 className="w-3.5 h-3.5" />
+              <span>{isDeleting ? 'Deleting...' : 'Delete'}</span>
+            </button>
+          </div>
+        </div>
+      }
+    />
+  );
+});
+
+const ProductDesktopRow = memo(function ProductDesktopRow({
+  product: p,
+  todayIso,
+  alertDays,
+  isExpanded,
+  isDeleting,
+  activeShopId,
+  searchableCatalog,
+  onToggleExpand,
+  onSelectProduct,
+  onEdit,
+  onDelete,
+}: ProductRowProps) {
+  const st = getProductStockStatus(p, todayIso, alertDays);
+  const bd = formatStockBreakdown(p.currentStock, p);
+  const stockClass = st.isOutOfStock
+    ? 'text-[var(--cm-danger)] font-semibold'
+    : st.isLowStock
+      ? 'text-[var(--cm-warning)] font-semibold'
+      : 'text-[var(--cm-text-primary)]';
+
+  return (
+    <Fragment>
+      <tr className={`cm-row-auto-visibility hover:bg-[var(--cm-bg-hover)] ${p.isActive === false ? 'opacity-80 bg-[var(--cm-bg-subtle)]/40' : ''}`}>
+        <td className="py-2 px-3">
+          <button
+            type="button"
+            onClick={() => onToggleExpand(p.id)}
+            aria-expanded={isExpanded}
+            className="inline-flex items-center gap-1.5 flex-wrap font-medium text-[var(--cm-text-primary)] hover:text-[var(--cm-accent-text)] text-left cursor-pointer"
+          >
+            {isExpanded ? (
+              <ChevronDown className="w-3.5 h-3.5 text-[var(--cm-accent-text)] shrink-0" />
+            ) : (
+              <ChevronRight className="w-3.5 h-3.5 text-[var(--cm-text-muted)] shrink-0" />
+            )}
+            <span>{p.name}</span>
+            {p.isActive === false && (
+              <span className="px-1.5 py-0.5 text-[10px] font-semibold rounded bg-[var(--cm-warning-soft)] text-[var(--cm-warning)] border border-[var(--cm-warning-border)]">
+                Inactive
+              </span>
+            )}
+          </button>
+          {(p.bottleSize || p.storageLocation || p.originType || p.isReturnable) && (
+            <div className="flex flex-wrap items-center gap-1 mt-0.5 pl-5 text-[10px]">
+              {p.bottleSize && (
+                <span className="px-1.5 py-0.2 rounded bg-[var(--cm-info-soft)] text-[var(--cm-info)] font-mono-num">
+                  {p.bottleSize}
+                </span>
+              )}
+              {p.originType && (
+                <span className="px-1.5 py-0.2 rounded bg-[var(--cm-bg-subtle)] text-[var(--cm-text-secondary)] capitalize">
+                  {p.originType}
+                </span>
+              )}
+              {p.storageLocation && (
+                <span className="text-[var(--cm-text-muted)]">{p.storageLocation}</span>
+              )}
+              {p.isReturnable && (
+                <span className="px-1.5 py-0.2 rounded bg-[var(--cm-warning-soft)] text-[var(--cm-warning)] font-mono-num">
+                  Empties: {formatNumber(p.emptyContainersOnHand || 0)}
+                </span>
+              )}
+            </div>
+          )}
+        </td>
+        <td className="py-2 px-3 text-xs text-[var(--cm-text-muted)]">
+          <div>{p.categoryName} · {p.brandName}</div>
+          <div className="text-[11px]">{p.supplierName || '—'}</div>
+        </td>
+        <td className="py-2 px-3 text-xs">
+          <div className="font-medium text-[var(--cm-text-secondary)]">
+            Smallest Unit: {bd.baseUnit}
+          </div>
+          {Array.isArray(p.packagingUnits) && p.packagingUnits.length > 0 && (
+            <div className="text-[11px] text-[var(--cm-text-muted)] space-y-0.5">
+              {p.packagingUnits.slice(0, 2).map((pkg) => {
+                const hasParentChain =
+                  pkg.containsQty &&
+                  pkg.parentUnitName &&
+                  pkg.parentUnitName.toLowerCase() !== bd.baseUnit.toLowerCase();
+                return (
+                    <div key={pkg.unitName} className="font-mono-num">
+                      {hasParentChain
+                        ? `1 ${pkg.unitName} = ${formatNumber(pkg.containsQty!)} ${pluralizeUnit(pkg.parentUnitName!, pkg.containsQty!)} (${formatNumber(pkg.conversionQty)})`
+                        : `1 ${pkg.unitName} = ${formatNumber(pkg.conversionQty)} ${pluralizeUnit(bd.baseUnit, pkg.conversionQty)}`}{' '}
+                      · {formatPKR(roundMoneyUp(pkg.salePrice))}
+                    </div>
+                  );
+                })}
+                {p.packagingUnits.length > 2 && (
+                  <div className="text-[10px] text-[var(--cm-accent-text)]">
+                    +{p.packagingUnits.length - 2} more levels
+                  </div>
+                )}
+              </div>
+            )}
+          </td>
+          <td className="py-2 px-3 text-right font-mono-num text-[var(--cm-text-secondary)] whitespace-nowrap">
+            {formatPKR(p.purchasePrice)}
+          </td>
+          <td className="py-2 px-3 text-right font-mono-num font-semibold text-[var(--cm-text-primary)] whitespace-nowrap">
+            {formatPKR(roundMoneyUp(p.salePrice))}
+          </td>
+        <td className="py-2 px-3 text-right font-mono-num text-[var(--cm-success)]">
+          {p.profitMarginPct}%
+        </td>
+        <td className={`py-2 px-3 text-right font-mono-num whitespace-nowrap ${stockClass}`}>
+          <div>{bd.totalLabel}</div>
+          {bd.packageBreakdownText && (
+            <div className="text-[11px] font-normal text-[var(--cm-text-muted)]">
+              ({bd.packageBreakdownText})
+            </div>
+          )}
+        </td>
+        <td className="py-2 px-3 font-mono-num text-xs">
+          {p.expiryDate ? (
+            <span
+              className={
+                st.isExpired
+                  ? 'text-[var(--cm-danger)] font-semibold'
+                  : st.isNearingExpiry
+                    ? 'text-[var(--cm-warning)] font-semibold'
+                    : 'text-[var(--cm-text-secondary)]'
+              }
+            >
+              {formatDateDDMMYYYY(p.expiryDate)}
+            </span>
+          ) : (
+            <span className="text-[var(--cm-text-muted)]">—</span>
+          )}
+        </td>
+        <td className="py-2 px-3 text-right whitespace-nowrap">
+          <div className="inline-flex items-center gap-1">
+            <button
+              type="button"
+              onClick={() => onEdit(p)}
+              className="p-1.5 text-[var(--cm-text-muted)] hover:text-[var(--cm-accent-text)] rounded cursor-pointer"
+              title="Edit product"
+            >
+              <Edit3 className="w-4 h-4" />
+            </button>
+            <button
+              type="button"
+              disabled={isDeleting}
+              onClick={() => onDelete(p)}
+              className="inline-flex items-center gap-1 p-1.5 text-[var(--cm-text-muted)] hover:text-[var(--cm-danger)] rounded disabled:opacity-50 cursor-pointer"
+              title={isDeleting ? 'Deleting product...' : 'Delete product'}
+              aria-label={`Delete ${p.name}`}
+            >
+              <Trash2 className="w-4 h-4" />
+              {isDeleting && (
+                <span className="text-xs font-medium text-[var(--cm-danger)]">Deleting...</span>
+              )}
+            </button>
+          </div>
+        </td>
+      </tr>
+      {isExpanded && (
+        <tr className="bg-[var(--cm-bg-subtle)]">
+          <td colSpan={9} className="px-4 py-3 space-y-2 text-xs">
+            <div className="flex flex-wrap items-center gap-x-5 gap-y-1 text-[var(--cm-text-secondary)]">
+              <span>
+                <span className="text-[var(--cm-text-muted)]">Supplier:</span>{' '}
+                <span className="text-[var(--cm-text-primary)]">{p.supplierName || '—'}</span>
+              </span>
+              {p.storageLocation && (
+                <span>
+                  <span className="text-[var(--cm-text-muted)]">Location:</span>{' '}
+                  <span className="text-[var(--cm-text-primary)]">{p.storageLocation}</span>
+                </span>
+              )}
+              {p.isReturnable && (
+                <span>
+                  <span className="text-[var(--cm-text-muted)]">Empty Empties:</span>{' '}
+                  <span className="font-mono-num text-[var(--cm-text-primary)]">
+                    {formatNumber(p.emptyContainersOnHand || 0)} {p.returnableUnitName || 'Crate'}
+                  </span>
+                </span>
+              )}
+                <span>
+                  <span className="text-[var(--cm-text-muted)]">Wholesale ({bd.baseUnit}):</span>{' '}
+                  <span className="font-mono-num text-[var(--cm-text-primary)]">
+                    {roundMoneyUp(p.wholesalePrice || 0) > 0
+                      ? `${formatPKR(roundMoneyUp(p.wholesalePrice || 0))}/${bd.baseUnit}`
+                      : 'Not set'}
+                  </span>
+                  {(p.wholesaleMinQty || p.wholesaleMultipleQty) && (
+                    <span className="ml-1 text-[10px] text-[var(--cm-accent-text)] font-mono-num">
+                      ({[
+                        p.wholesaleMinQty ? `Min ${formatNumber(p.wholesaleMinQty)}` : '',
+                        p.wholesaleMultipleQty
+                          ? `×${formatNumber(p.wholesaleMultipleQty)}`
+                          : '',
+                      ]
+                        .filter(Boolean)
+                        .join(' · ')})
+                    </span>
+                  )}
+                </span>
+              </div>
+              {Array.isArray(p.packagingUnits) && p.packagingUnits.length > 0 && (
+                <div className="flex flex-wrap gap-1.5">
+                  {p.packagingUnits.map((pkg) => {
+                    const pkgRuleText = [
+                      pkg.wholesaleMinQty
+                        ? `Min ${formatNumber(pkg.wholesaleMinQty)}`
+                        : '',
+                      pkg.wholesaleMultipleQty
+                        ? `×${formatNumber(pkg.wholesaleMultipleQty)}`
+                        : '',
+                    ]
+                      .filter(Boolean)
+                      .join(' · ');
+                    return (
+                      <span
+                        key={pkg.unitName}
+                        className="px-2 py-0.5 rounded cm-surface border border-[var(--cm-border)] text-[11px] font-mono-num text-[var(--cm-text-secondary)]"
+                      >
+                        {pkg.unitName} ({formatNumber(pkg.conversionQty)}{' '}
+                        {pluralizeUnit(bd.baseUnit, pkg.conversionQty)}) · Buy{' '}
+                        {formatPKR(roundMoneyUp(pkg.purchasePrice))} · Retail{' '}
+                        {formatPKR(roundMoneyUp(pkg.salePrice))}
+                        {roundMoneyUp(pkg.wholesalePrice || 0) > 0
+                          ? ` · Wholesale ${formatPKR(roundMoneyUp(pkg.wholesalePrice || 0))}`
+                          : ''}
+                        {pkgRuleText ? ` (${pkgRuleText})` : ''}
+                      </span>
+                    );
+                  })}
+                </div>
+              )}
+            <ProductRelatedSuggestions
+              shopId={activeShopId}
+              productId={p.id}
+              catalog={searchableCatalog}
+              onSelectProduct={onSelectProduct}
+            />
+          </td>
+        </tr>
+      )}
+    </Fragment>
+  );
+});
 
 export function ProductsPage({ onOpenCatalogSettings }: ProductsPageProps = {}) {
   const { user, shopId } = useAuth();
@@ -227,35 +679,46 @@ export function ProductsPage({ onOpenCatalogSettings }: ProductsPageProps = {}) 
     }));
   }, []);
 
-  const handleDeleteProduct = async (p: Product) => {
-    if (!activeShopId || deletingProductIdRef.current) return;
-    const hasHistoricalTransactions =
-      saleItems.some((item) => item.productId === p.id) ||
-      purchaseItems.some((item) => item.productId === p.id);
-    deletingProductIdRef.current = p.id;
-    setDeletingProductId(p.id);
-    try {
-      await deleteProduct(
-        activeShopId,
-        p,
-        hasHistoricalTransactions ? { hasHistoricalTransactions: true } : undefined
-      );
-      showToast({ title: 'Product deleted', message: p.name, tone: 'info' });
-    } catch (err) {
-      showToast({
-        title: 'Cannot delete product',
-        message:
-          err instanceof Error
-            ? err.message
-            : 'Archive the product instead to preserve history.',
-        tone: 'warning',
-        durationMs: 5000,
-      });
-    } finally {
-      deletingProductIdRef.current = null;
-      setDeletingProductId(null);
-    }
-  };
+  const handleToggleExpandProduct = useCallback((productId: string) => {
+    setExpandedProductId((cur) => (cur === productId ? null : productId));
+  }, []);
+
+  const handleSelectProductId = useCallback((productId: string) => {
+    setExpandedProductId(productId);
+  }, []);
+
+  const handleDeleteProduct = useCallback(
+    async (p: Product) => {
+      if (!activeShopId || deletingProductIdRef.current) return;
+      const hasHistoricalTransactions =
+        saleItems.some((item) => item.productId === p.id) ||
+        purchaseItems.some((item) => item.productId === p.id);
+      deletingProductIdRef.current = p.id;
+      setDeletingProductId(p.id);
+      try {
+        await deleteProduct(
+          activeShopId,
+          p,
+          hasHistoricalTransactions ? { hasHistoricalTransactions: true } : undefined
+        );
+        showToast({ title: 'Product deleted', message: p.name, tone: 'info' });
+      } catch (err) {
+        showToast({
+          title: 'Cannot delete product',
+          message:
+            err instanceof Error
+              ? err.message
+              : 'Archive the product instead to preserve history.',
+          tone: 'warning',
+          durationMs: 5000,
+        });
+      } finally {
+        deletingProductIdRef.current = null;
+        setDeletingProductId(null);
+      }
+    },
+    [activeShopId, saleItems, purchaseItems, showToast]
+  );
 
   const productSearchHaystackMap = useMemo(() => {
     const map = new Map<string, string>();
@@ -426,188 +889,22 @@ export function ProductsPage({ onOpenCatalogSettings }: ProductsPageProps = {}) 
           <>
             {/* Mobile Compact Expandable List */}
             <div className="md:hidden divide-y divide-[var(--cm-border)]">
-              {visibleProducts.map((p) => {
-                const st = getProductStockStatus(p, todayIso, alertDays);
-                const bd = formatStockBreakdown(p.currentStock, p);
-                const stockClass = st.isOutOfStock
-                  ? 'text-[var(--cm-danger)] font-semibold'
-                  : st.isLowStock
-                    ? 'text-[var(--cm-warning)] font-semibold'
-                    : 'text-[var(--cm-success)]';
-
-                return (
-                  <CompactExpandableRow
-                    key={p.id}
-                    title={
-                      <span className="inline-flex items-center gap-1.5 flex-wrap">
-                        <span className={p.isActive === false ? 'text-[var(--cm-text-muted)]' : ''}>
-                          {p.name}
-                        </span>
-                        {p.isActive === false && (
-                          <span className="px-1.5 py-0.5 text-[10px] font-semibold rounded bg-[var(--cm-warning-soft)] text-[var(--cm-warning)] border border-[var(--cm-warning-border)]">
-                            Inactive
-                          </span>
-                        )}
-                        {p.bottleSize && (
-                          <span className="px-1.5 py-0.5 text-[10px] rounded bg-[var(--cm-info-soft)] text-[var(--cm-info)] font-mono-num">
-                            {p.bottleSize}
-                          </span>
-                        )}
-                      </span>
-                    }
-                    subtitle={[
-                      p.categoryName,
-                      p.brandName,
-                      p.originType === 'imported'
-                        ? 'Imported'
-                        : p.originType === 'local'
-                          ? 'Local'
-                          : '',
-                    ]
-                      .filter(Boolean)
-                      .join(' · ')}
-                    rightPrimary={`${formatPKR(roundMoneyUp(p.salePrice))}/${bd.baseUnit}`}
-                    rightSecondary={<span className={stockClass}>{bd.summaryText}</span>}
-                    isExpanded={expandedProductId === p.id}
-                    onToggle={() =>
-                      setExpandedProductId((cur) => (cur === p.id ? null : p.id))
-                    }
-                    expandedContent={
-                      <div className="space-y-2">
-                        <div className="grid grid-cols-2 gap-2 text-xs">
-                          <div>
-                            <span className="text-[var(--cm-text-muted)]">Base Cost:</span>{' '}
-                            <span className="font-mono-num font-medium text-[var(--cm-text-primary)]">
-                              {formatPKR(p.purchasePrice)}/{bd.baseUnit}
-                            </span>
-                          </div>
-                          <div>
-                            <span className="text-[var(--cm-text-muted)]">Margin:</span>{' '}
-                            <span className="font-mono-num font-semibold text-[var(--cm-success)]">
-                              {p.profitMarginPct}%
-                            </span>
-                          </div>
-                          <div>
-                            <span className="text-[var(--cm-text-muted)]">Supplier:</span>{' '}
-                            <span className="text-[var(--cm-text-primary)]">{p.supplierName || '—'}</span>
-                          </div>
-                          <div>
-                            <span className="text-[var(--cm-text-muted)]">Expiry:</span>{' '}
-                            <span className="font-mono-num text-[var(--cm-text-primary)]">
-                              {p.expiryDate ? formatDateDDMMYYYY(p.expiryDate) : '—'}
-                            </span>
-                          </div>
-                          {p.storageLocation && (
-                            <div>
-                              <span className="text-[var(--cm-text-muted)]">Location:</span>{' '}
-                              <span className="text-[var(--cm-text-primary)]">{p.storageLocation}</span>
-                            </div>
-                          )}
-                          {p.isReturnable && (
-                            <div>
-                              <span className="text-[var(--cm-text-muted)]">Empty Empties:</span>{' '}
-                              <span className="font-mono-num text-[var(--cm-text-primary)]">
-                                {formatNumber(p.emptyContainersOnHand || 0)} {p.returnableUnitName || 'Crate'}
-                              </span>
-                            </div>
-                          )}
-                          <div>
-                            <span className="text-[var(--cm-text-muted)]">Wholesale ({bd.baseUnit}):</span>{' '}
-                            <span className="font-mono-num font-medium text-[var(--cm-text-primary)]">
-                              {roundMoneyUp(p.wholesalePrice || 0) > 0
-                                ? `${formatPKR(roundMoneyUp(p.wholesalePrice || 0))}/${bd.baseUnit}`
-                                : 'Not set'}
-                            </span>
-                            {(p.wholesaleMinQty || p.wholesaleMultipleQty) && (
-                              <span className="ml-1 text-[10px] text-[var(--cm-accent-text)] font-mono-num">
-                                ({[
-                                  p.wholesaleMinQty ? `Min ${formatNumber(p.wholesaleMinQty)}` : '',
-                                  p.wholesaleMultipleQty
-                                    ? `×${formatNumber(p.wholesaleMultipleQty)}`
-                                    : '',
-                                ]
-                                  .filter(Boolean)
-                                  .join(' · ')})
-                              </span>
-                            )}
-                          </div>
-                        </div>
-
-                        {Array.isArray(p.packagingUnits) && p.packagingUnits.length > 0 && (
-                          <div className="pt-1.5 border-t border-[var(--cm-border)] space-y-1">
-                            <div className="text-[11px] font-semibold text-[var(--cm-text-secondary)]">
-                              Packaging Levels
-                            </div>
-                            <div className="grid grid-cols-1 gap-1">
-                              {p.packagingUnits.map((pkg) => {
-                                const hasParentChain =
-                                  pkg.containsQty &&
-                                  pkg.parentUnitName &&
-                                  pkg.parentUnitName.toLowerCase() !== bd.baseUnit.toLowerCase();
-                                const pkgRuleText = [
-                                  pkg.wholesaleMinQty ? `Min ${formatNumber(pkg.wholesaleMinQty)}` : '',
-                                  pkg.wholesaleMultipleQty
-                                    ? `×${formatNumber(pkg.wholesaleMultipleQty)}`
-                                    : '',
-                                ]
-                                  .filter(Boolean)
-                                  .join(' · ');
-                                return (
-                                  <div
-                                    key={pkg.unitName}
-                                    className="px-2 py-1 rounded cm-surface border text-[11px] flex flex-wrap items-center justify-between gap-2"
-                                  >
-                                    <span className="font-medium text-[var(--cm-text-primary)]">
-                                      {hasParentChain
-                                        ? `1 ${pkg.unitName} = ${formatNumber(pkg.containsQty!)} ${pluralizeUnit(pkg.parentUnitName!, pkg.containsQty!)} (${formatNumber(pkg.conversionQty)} ${pluralizeUnit(bd.baseUnit, pkg.conversionQty)})`
-                                        : `1 ${pkg.unitName} = ${formatNumber(pkg.conversionQty)} ${pluralizeUnit(bd.baseUnit, pkg.conversionQty)}`}
-                                    </span>
-                                    <span className="font-mono-num text-[var(--cm-text-secondary)]">
-                                      Buy {formatPKR(roundMoneyUp(pkg.purchasePrice))} · Retail{' '}
-                                      {formatPKR(roundMoneyUp(pkg.salePrice))}
-                                      {roundMoneyUp(pkg.wholesalePrice || 0) > 0
-                                        ? ` · Wholesale ${formatPKR(roundMoneyUp(pkg.wholesalePrice || 0))}`
-                                        : ''}
-                                      {pkgRuleText ? ` (${pkgRuleText})` : ''}
-                                    </span>
-                                  </div>
-                                );
-                              })}
-                            </div>
-                          </div>
-                        )}
-
-                        <ProductRelatedSuggestions
-                          shopId={activeShopId}
-                          productId={p.id}
-                          catalog={searchableCatalog}
-                          onSelectProduct={(id) => setExpandedProductId(id)}
-                        />
-
-                        <div className="flex items-center justify-end gap-2 pt-1">
-                          <button
-                            type="button"
-                            onClick={() => openEditModal(p)}
-                            className="min-h-[36px] px-3 py-1.5 text-xs font-medium text-[var(--cm-text-primary)] cm-surface border rounded-lg inline-flex items-center gap-1.5 cursor-pointer"
-                          >
-                            <Edit3 className="w-3.5 h-3.5" />
-                            <span>Edit</span>
-                          </button>
-                          <button
-                            type="button"
-                            disabled={deletingProductId === p.id}
-                            onClick={() => void handleDeleteProduct(p)}
-                            className="min-h-[36px] px-3 py-1.5 text-xs font-medium text-[var(--cm-danger)] bg-[var(--cm-danger-soft)] border border-[var(--cm-danger-border)] rounded-lg inline-flex items-center gap-1.5 disabled:opacity-50 cursor-pointer"
-                          >
-                            <Trash2 className="w-3.5 h-3.5" />
-                            <span>{deletingProductId === p.id ? 'Deleting...' : 'Delete'}</span>
-                          </button>
-                        </div>
-                      </div>
-                    }
-                  />
-                );
-              })}
+              {visibleProducts.map((p) => (
+                <ProductMobileCard
+                  key={p.id}
+                  product={p}
+                  todayIso={todayIso}
+                  alertDays={alertDays}
+                  isExpanded={expandedProductId === p.id}
+                  isDeleting={deletingProductId === p.id}
+                  activeShopId={activeShopId}
+                  searchableCatalog={searchableCatalog}
+                  onToggleExpand={handleToggleExpandProduct}
+                  onSelectProduct={handleSelectProductId}
+                  onEdit={openEditModal}
+                  onDelete={handleDeleteProduct}
+                />
+              ))}
             </div>
 
             {/* Desktop Dense Table */}
@@ -627,241 +924,22 @@ export function ProductsPage({ onOpenCatalogSettings }: ProductsPageProps = {}) 
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-[var(--cm-border)] text-xs sm:text-sm">
-                  {visibleProducts.map((p) => {
-                    const st = getProductStockStatus(p, todayIso, alertDays);
-                    const bd = formatStockBreakdown(p.currentStock, p);
-                    const stockClass = st.isOutOfStock
-                      ? 'text-[var(--cm-danger)] font-semibold'
-                      : st.isLowStock
-                        ? 'text-[var(--cm-warning)] font-semibold'
-                        : 'text-[var(--cm-text-primary)]';
-                    const isRowExpanded = expandedProductId === p.id;
-
-                    return (
-                      <Fragment key={p.id}>
-                        <tr className={`hover:bg-[var(--cm-bg-hover)] ${p.isActive === false ? 'opacity-80 bg-[var(--cm-bg-subtle)]/40' : ''}`}>
-                          <td className="py-2 px-3">
-                            <button
-                              type="button"
-                              onClick={() =>
-                                setExpandedProductId((cur) => (cur === p.id ? null : p.id))
-                              }
-                              aria-expanded={isRowExpanded}
-                              className="inline-flex items-center gap-1.5 flex-wrap font-medium text-[var(--cm-text-primary)] hover:text-[var(--cm-accent-text)] text-left cursor-pointer"
-                            >
-                              {isRowExpanded ? (
-                                <ChevronDown className="w-3.5 h-3.5 text-[var(--cm-accent-text)] shrink-0" />
-                              ) : (
-                                <ChevronRight className="w-3.5 h-3.5 text-[var(--cm-text-muted)] shrink-0" />
-                              )}
-                              <span>{p.name}</span>
-                              {p.isActive === false && (
-                                <span className="px-1.5 py-0.5 text-[10px] font-semibold rounded bg-[var(--cm-warning-soft)] text-[var(--cm-warning)] border border-[var(--cm-warning-border)]">
-                                  Inactive
-                                </span>
-                              )}
-                            </button>
-                            {(p.bottleSize || p.storageLocation || p.originType || p.isReturnable) && (
-                              <div className="flex flex-wrap items-center gap-1 mt-0.5 pl-5 text-[10px]">
-                                {p.bottleSize && (
-                                  <span className="px-1.5 py-0.2 rounded bg-[var(--cm-info-soft)] text-[var(--cm-info)] font-mono-num">
-                                    {p.bottleSize}
-                                  </span>
-                                )}
-                                {p.originType && (
-                                  <span className="px-1.5 py-0.2 rounded bg-[var(--cm-bg-subtle)] text-[var(--cm-text-secondary)] capitalize">
-                                    {p.originType}
-                                  </span>
-                                )}
-                                {p.storageLocation && (
-                                  <span className="text-[var(--cm-text-muted)]">{p.storageLocation}</span>
-                                )}
-                                {p.isReturnable && (
-                                  <span className="px-1.5 py-0.2 rounded bg-[var(--cm-warning-soft)] text-[var(--cm-warning)] font-mono-num">
-                                    Empties: {formatNumber(p.emptyContainersOnHand || 0)}
-                                  </span>
-                                )}
-                              </div>
-                            )}
-                          </td>
-                          <td className="py-2 px-3 text-xs text-[var(--cm-text-muted)]">
-                            <div>{p.categoryName} · {p.brandName}</div>
-                            <div className="text-[11px]">{p.supplierName || '—'}</div>
-                          </td>
-                          <td className="py-2 px-3 text-xs">
-                            <div className="font-medium text-[var(--cm-text-secondary)]">
-                              Smallest Unit: {bd.baseUnit}
-                            </div>
-                            {Array.isArray(p.packagingUnits) && p.packagingUnits.length > 0 && (
-                              <div className="text-[11px] text-[var(--cm-text-muted)] space-y-0.5">
-                                {p.packagingUnits.slice(0, 2).map((pkg) => {
-                                  const hasParentChain =
-                                    pkg.containsQty &&
-                                    pkg.parentUnitName &&
-                                    pkg.parentUnitName.toLowerCase() !== bd.baseUnit.toLowerCase();
-                                  return (
-                                      <div key={pkg.unitName} className="font-mono-num">
-                                        {hasParentChain
-                                          ? `1 ${pkg.unitName} = ${formatNumber(pkg.containsQty!)} ${pluralizeUnit(pkg.parentUnitName!, pkg.containsQty!)} (${formatNumber(pkg.conversionQty)})`
-                                          : `1 ${pkg.unitName} = ${formatNumber(pkg.conversionQty)} ${pluralizeUnit(bd.baseUnit, pkg.conversionQty)}`}{' '}
-                                        · {formatPKR(roundMoneyUp(pkg.salePrice))}
-                                      </div>
-                                    );
-                                  })}
-                                  {p.packagingUnits.length > 2 && (
-                                    <div className="text-[10px] text-[var(--cm-accent-text)]">
-                                      +{p.packagingUnits.length - 2} more levels
-                                    </div>
-                                  )}
-                                </div>
-                              )}
-                            </td>
-                            <td className="py-2 px-3 text-right font-mono-num text-[var(--cm-text-secondary)] whitespace-nowrap">
-                              {formatPKR(p.purchasePrice)}
-                            </td>
-                            <td className="py-2 px-3 text-right font-mono-num font-semibold text-[var(--cm-text-primary)] whitespace-nowrap">
-                              {formatPKR(roundMoneyUp(p.salePrice))}
-                            </td>
-                          <td className="py-2 px-3 text-right font-mono-num text-[var(--cm-success)]">
-                            {p.profitMarginPct}%
-                          </td>
-                          <td className={`py-2 px-3 text-right font-mono-num whitespace-nowrap ${stockClass}`}>
-                            <div>{bd.totalLabel}</div>
-                            {bd.packageBreakdownText && (
-                              <div className="text-[11px] font-normal text-[var(--cm-text-muted)]">
-                                ({bd.packageBreakdownText})
-                              </div>
-                            )}
-                          </td>
-                          <td className="py-2 px-3 font-mono-num text-xs">
-                            {p.expiryDate ? (
-                              <span
-                                className={
-                                  st.isExpired
-                                    ? 'text-[var(--cm-danger)] font-semibold'
-                                    : st.isNearingExpiry
-                                      ? 'text-[var(--cm-warning)] font-semibold'
-                                      : 'text-[var(--cm-text-secondary)]'
-                                }
-                              >
-                                {formatDateDDMMYYYY(p.expiryDate)}
-                              </span>
-                            ) : (
-                              <span className="text-[var(--cm-text-muted)]">—</span>
-                            )}
-                          </td>
-                          <td className="py-2 px-3 text-right whitespace-nowrap">
-                            <div className="inline-flex items-center gap-1">
-                              <button
-                                type="button"
-                                onClick={() => openEditModal(p)}
-                                className="p-1.5 text-[var(--cm-text-muted)] hover:text-[var(--cm-accent-text)] rounded cursor-pointer"
-                                title="Edit product"
-                              >
-                                <Edit3 className="w-4 h-4" />
-                              </button>
-                              <button
-                                type="button"
-                                disabled={deletingProductId === p.id}
-                                onClick={() => void handleDeleteProduct(p)}
-                                className="inline-flex items-center gap-1 p-1.5 text-[var(--cm-text-muted)] hover:text-[var(--cm-danger)] rounded disabled:opacity-50 cursor-pointer"
-                                title={deletingProductId === p.id ? 'Deleting product...' : 'Delete product'}
-                                aria-label={`Delete ${p.name}`}
-                              >
-                                <Trash2 className="w-4 h-4" />
-                                {deletingProductId === p.id && (
-                                  <span className="text-xs font-medium text-[var(--cm-danger)]">Deleting...</span>
-                                )}
-                              </button>
-                            </div>
-                          </td>
-                        </tr>
-                        {isRowExpanded && (
-                          <tr className="bg-[var(--cm-bg-subtle)]">
-                            <td colSpan={9} className="px-4 py-3 space-y-2 text-xs">
-                              <div className="flex flex-wrap items-center gap-x-5 gap-y-1 text-[var(--cm-text-secondary)]">
-                                <span>
-                                  <span className="text-[var(--cm-text-muted)]">Supplier:</span>{' '}
-                                  <span className="text-[var(--cm-text-primary)]">{p.supplierName || '—'}</span>
-                                </span>
-                                {p.storageLocation && (
-                                  <span>
-                                    <span className="text-[var(--cm-text-muted)]">Location:</span>{' '}
-                                    <span className="text-[var(--cm-text-primary)]">{p.storageLocation}</span>
-                                  </span>
-                                )}
-                                {p.isReturnable && (
-                                  <span>
-                                    <span className="text-[var(--cm-text-muted)]">Empty Empties:</span>{' '}
-                                    <span className="font-mono-num text-[var(--cm-text-primary)]">
-                                      {formatNumber(p.emptyContainersOnHand || 0)} {p.returnableUnitName || 'Crate'}
-                                    </span>
-                                  </span>
-                                )}
-                                  <span>
-                                    <span className="text-[var(--cm-text-muted)]">Wholesale ({bd.baseUnit}):</span>{' '}
-                                    <span className="font-mono-num text-[var(--cm-text-primary)]">
-                                      {roundMoneyUp(p.wholesalePrice || 0) > 0
-                                        ? `${formatPKR(roundMoneyUp(p.wholesalePrice || 0))}/${bd.baseUnit}`
-                                        : 'Not set'}
-                                    </span>
-                                    {(p.wholesaleMinQty || p.wholesaleMultipleQty) && (
-                                      <span className="ml-1 text-[10px] text-[var(--cm-accent-text)] font-mono-num">
-                                        ({[
-                                          p.wholesaleMinQty ? `Min ${formatNumber(p.wholesaleMinQty)}` : '',
-                                          p.wholesaleMultipleQty
-                                            ? `×${formatNumber(p.wholesaleMultipleQty)}`
-                                            : '',
-                                        ]
-                                          .filter(Boolean)
-                                          .join(' · ')})
-                                      </span>
-                                    )}
-                                  </span>
-                                </div>
-                                {Array.isArray(p.packagingUnits) && p.packagingUnits.length > 0 && (
-                                  <div className="flex flex-wrap gap-1.5">
-                                    {p.packagingUnits.map((pkg) => {
-                                      const pkgRuleText = [
-                                        pkg.wholesaleMinQty
-                                          ? `Min ${formatNumber(pkg.wholesaleMinQty)}`
-                                          : '',
-                                        pkg.wholesaleMultipleQty
-                                          ? `×${formatNumber(pkg.wholesaleMultipleQty)}`
-                                          : '',
-                                      ]
-                                        .filter(Boolean)
-                                        .join(' · ');
-                                      return (
-                                        <span
-                                          key={pkg.unitName}
-                                          className="px-2 py-0.5 rounded cm-surface border border-[var(--cm-border)] text-[11px] font-mono-num text-[var(--cm-text-secondary)]"
-                                        >
-                                          {pkg.unitName} ({formatNumber(pkg.conversionQty)}{' '}
-                                          {pluralizeUnit(bd.baseUnit, pkg.conversionQty)}) · Buy{' '}
-                                          {formatPKR(roundMoneyUp(pkg.purchasePrice))} · Retail{' '}
-                                          {formatPKR(roundMoneyUp(pkg.salePrice))}
-                                          {roundMoneyUp(pkg.wholesalePrice || 0) > 0
-                                            ? ` · Wholesale ${formatPKR(roundMoneyUp(pkg.wholesalePrice || 0))}`
-                                            : ''}
-                                          {pkgRuleText ? ` (${pkgRuleText})` : ''}
-                                        </span>
-                                      );
-                                    })}
-                                  </div>
-                                )}
-                              <ProductRelatedSuggestions
-                                shopId={activeShopId}
-                                productId={p.id}
-                                catalog={searchableCatalog}
-                                onSelectProduct={(id) => setExpandedProductId(id)}
-                              />
-                            </td>
-                          </tr>
-                        )}
-                      </Fragment>
-                    );
-                  })}
+                  {visibleProducts.map((p) => (
+                    <ProductDesktopRow
+                      key={p.id}
+                      product={p}
+                      todayIso={todayIso}
+                      alertDays={alertDays}
+                      isExpanded={expandedProductId === p.id}
+                      isDeleting={deletingProductId === p.id}
+                      activeShopId={activeShopId}
+                      searchableCatalog={searchableCatalog}
+                      onToggleExpand={handleToggleExpandProduct}
+                      onSelectProduct={handleSelectProductId}
+                      onEdit={openEditModal}
+                      onDelete={handleDeleteProduct}
+                    />
+                  ))}
                 </tbody>
               </table>
             </div>

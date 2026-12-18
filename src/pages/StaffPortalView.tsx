@@ -1,6 +1,6 @@
 import type { QueryDocumentSnapshot } from 'firebase/firestore';
 import { CheckCircle2, ChevronDown, ChevronRight, Filter, RefreshCw, Search, ShoppingBag } from 'lucide-react';
-import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Fragment, memo, useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Bar,
   BarChart,
@@ -83,6 +83,429 @@ function resolveUnitSalePrice(
   return roundMoneyUp(getSaleUnitRuleMeta(catalogItem, unitName, saleType).unitPrice);
 }
 
+interface StaffSaleRowComponentProps {
+  sale: DisplayStaffSale;
+  isExpanded: boolean;
+  isOnline: boolean;
+  isSyncing: boolean;
+  onToggleExpand: (saleId: string) => void;
+  onRetryQueued: (offlineLocalId: string) => void;
+  onDiscardQueued: (offlineLocalId: string) => void;
+}
+
+const StaffSaleMobileRow = memo(function StaffSaleMobileRow({
+  sale,
+  isExpanded,
+  isOnline,
+  isSyncing,
+  onToggleExpand,
+  onRetryQueued,
+  onDiscardQueued,
+}: StaffSaleRowComponentProps) {
+  const isCancelled = sale.status === 'cancelled';
+  const isOffline = Boolean(sale.isOfflinePending);
+  const isWholesale = getEffectiveSaleType(sale.saleType) === 'wholesale';
+
+  return (
+    <CompactExpandableRow
+      dimmed={isCancelled}
+      rowToneClass={isOffline ? 'bg-[var(--cm-warning-soft)]' : ''}
+      title={
+        <span className="flex items-center gap-1.5 truncate">
+          <span className="font-mono-num">{sale.saleNumber}</span>
+          {isWholesale && (
+            <span className="px-1.5 py-0.5 rounded bg-[var(--cm-info-soft)] text-[var(--cm-info)] text-[10px] font-semibold uppercase shrink-0">
+              Wholesale
+            </span>
+          )}
+          <span className="text-[var(--cm-text-muted)]">·</span>
+          <span className="truncate font-normal text-[var(--cm-text-secondary)]">
+            {sale.items[0]?.productName || `${sale.itemCount} items`}
+            {sale.items.length > 1 ? ` +${sale.items.length - 1}` : ''}
+          </span>
+        </span>
+      }
+      subtitle={`${sale.saleDateTime || formatDateDDMMYYYY(sale.saleDate)} · ${isWholesale ? 'Wholesale' : 'Retail'} · ${sale.paymentMethod} · ${formatNumber(sale.totalQuantity)} qty`}
+      rightPrimary={formatPKR(sale.totalAmount)}
+      rightSecondary={
+        isOffline ? (
+          <span
+            className={
+              sale.offlineSyncStatus === 'failed'
+                ? 'text-[var(--cm-danger)] font-semibold'
+                : 'text-[var(--cm-warning)] font-semibold'
+            }
+          >
+            {sale.offlineSyncStatus === 'failed'
+              ? 'Sync Failed'
+              : sale.offlineSyncStatus === 'syncing'
+                ? 'Syncing...'
+                : 'Pending Sync'}
+          </span>
+        ) : (
+          <span className={isCancelled ? 'text-[var(--cm-danger)]' : 'text-[var(--cm-success)]'}>
+            {isCancelled ? 'Cancelled' : 'Completed'}
+          </span>
+        )
+      }
+      isExpanded={isExpanded}
+      onToggle={() => onToggleExpand(sale.id)}
+      expandedContent={
+        <div className="space-y-2">
+          <div className="space-y-1 cm-surface border rounded-lg p-2">
+            {sale.items.map((item, idx) => (
+              <div
+                key={`${sale.id}-item-${idx}`}
+                className="flex items-center justify-between gap-2 text-xs"
+              >
+                <span className="truncate text-[var(--cm-text-primary)]">
+                  {item.productName}{' '}
+                  <span className="text-[var(--cm-text-muted)] font-mono-num">
+                    ×{formatNumber(item.unitQuantity ?? item.quantity)}
+                    {item.unitName ? ` ${item.unitName}` : ''}
+                  </span>
+                </span>
+                <span className="font-mono-num font-semibold text-[var(--cm-text-primary)] shrink-0">
+                  {formatPKR(item.lineTotal)}
+                </span>
+              </div>
+            ))}
+          </div>
+          {sale.customerWhatsapp && (
+            <p className="text-[11px] text-[var(--cm-text-secondary)]">
+              WhatsApp: <span className="font-mono-num font-medium">{sale.customerWhatsapp}</span>
+            </p>
+          )}
+          {sale.notes && (
+            <p className="text-[11px] text-[var(--cm-text-muted)]">Note: {sale.notes}</p>
+          )}
+          {isOffline && sale.offlineLastError && (
+            <p className="text-[11px] text-[var(--cm-danger)]">{sale.offlineLastError}</p>
+          )}
+          {isOffline && sale.offlineLocalId && (
+            <div className="flex items-center justify-end gap-2">
+              {isOnline && (
+                <button
+                  type="button"
+                  disabled={isSyncing}
+                  onClick={() => onRetryQueued(sale.offlineLocalId!)}
+                  className="min-h-[36px] px-3 py-1 text-xs font-semibold text-[var(--cm-accent-text)] cm-surface border border-[var(--cm-accent-border)] rounded-lg cursor-pointer disabled:opacity-50"
+                >
+                  Retry Sync
+                </button>
+              )}
+              <button
+                type="button"
+                disabled={isSyncing}
+                onClick={() => onDiscardQueued(sale.offlineLocalId!)}
+                className="min-h-[36px] px-3 py-1 text-xs font-medium text-[var(--cm-danger)] bg-[var(--cm-danger-soft)] border border-[var(--cm-danger-border)] rounded-lg cursor-pointer disabled:opacity-50"
+              >
+                Remove
+              </button>
+            </div>
+          )}
+        </div>
+      }
+    />
+  );
+});
+
+const StaffSaleDesktopRow = memo(function StaffSaleDesktopRow({
+  sale,
+  isOnline,
+  isSyncing,
+  onRetryQueued,
+  onDiscardQueued,
+}: Omit<StaffSaleRowComponentProps, 'isExpanded' | 'onToggleExpand'>) {
+  const summaryText = sale.items
+    .map(
+      (i) =>
+        `${i.productName} ×${formatNumber(i.unitQuantity ?? i.quantity)}${i.unitName ? ` ${i.unitName}` : ''}`
+    )
+    .join(', ');
+  const isCancelled = sale.status === 'cancelled';
+  const isOffline = Boolean(sale.isOfflinePending);
+  const isWholesale = getEffectiveSaleType(sale.saleType) === 'wholesale';
+
+  return (
+    <tr
+      className={`cm-row-auto-visibility hover:bg-[var(--cm-bg-hover)] ${isCancelled ? 'opacity-60' : ''} ${
+        isOffline ? 'bg-[var(--cm-warning-soft)]' : ''
+      }`}
+    >
+      <td className="py-2 px-3 font-mono-num text-xs whitespace-nowrap text-[var(--cm-text-secondary)]">
+        {sale.saleDateTime || formatDateDDMMYYYY(sale.saleDate)}
+      </td>
+      <td className="py-2 px-3 font-mono-num text-xs font-medium text-[var(--cm-text-primary)] whitespace-nowrap">
+        <span>{sale.saleNumber}</span>
+        {isWholesale && (
+          <span className="ml-1.5 px-1.5 py-0.5 rounded bg-[var(--cm-info-soft)] text-[var(--cm-info)] text-[10px] font-semibold uppercase">
+            Wholesale
+          </span>
+        )}
+      </td>
+      <td className="py-2 px-3 font-mono-num text-xs text-[var(--cm-text-secondary)] whitespace-nowrap">
+        {sale.customerWhatsapp || '—'}
+      </td>
+      <td className="py-2 px-3 text-[var(--cm-text-secondary)] max-w-xs truncate" title={summaryText}>
+        {summaryText}
+      </td>
+      <td className="py-2 px-3 text-xs text-[var(--cm-text-muted)]">{sale.paymentMethod}</td>
+      <td className="py-2 px-3 text-right font-mono-num text-[var(--cm-text-primary)]">
+        {formatNumber(sale.totalQuantity)}
+      </td>
+      <td className="py-2 px-3 text-right font-mono-num font-semibold text-[var(--cm-text-primary)] whitespace-nowrap">
+        {formatPKR(sale.totalAmount)}
+      </td>
+      <td className="py-2 px-3 text-xs font-semibold">
+        {isOffline ? (
+          <div className="space-y-1">
+            <span
+              className={
+                sale.offlineSyncStatus === 'failed'
+                  ? 'text-[var(--cm-danger)]'
+                  : sale.offlineSyncStatus === 'syncing'
+                    ? 'text-[var(--cm-accent-text)]'
+                    : 'text-[var(--cm-warning)]'
+              }
+            >
+              {sale.offlineSyncStatus === 'failed'
+                ? 'Sync Failed'
+                : sale.offlineSyncStatus === 'syncing'
+                  ? 'Syncing...'
+                  : 'Pending Sync'}
+            </span>
+            {sale.offlineLastError && (
+              <div className="text-[11px] font-normal text-[var(--cm-danger)] max-w-[220px] leading-snug">
+                {sale.offlineLastError}
+              </div>
+            )}
+            {sale.offlineLocalId && (
+              <div className="flex items-center gap-2 pt-0.5">
+                {isOnline && (
+                  <button
+                    type="button"
+                    disabled={isSyncing}
+                    onClick={() => onRetryQueued(sale.offlineLocalId!)}
+                    className="text-[11px] font-semibold text-[var(--cm-accent-text)] hover:underline cursor-pointer disabled:opacity-50"
+                  >
+                    Retry
+                  </button>
+                )}
+                <button
+                  type="button"
+                  disabled={isSyncing}
+                  onClick={() => onDiscardQueued(sale.offlineLocalId!)}
+                  className="text-[11px] font-medium text-[var(--cm-text-muted)] hover:text-[var(--cm-danger)] cursor-pointer disabled:opacity-50"
+                >
+                  Remove
+                </button>
+              </div>
+            )}
+          </div>
+        ) : (
+          <span className={isCancelled ? 'text-[var(--cm-danger)]' : 'text-[var(--cm-success)]'}>
+            {isCancelled ? 'Cancelled' : 'Completed'}
+          </span>
+        )}
+      </td>
+    </tr>
+  );
+});
+
+interface StaffStockRowProps {
+  item: StaffCatalogItem;
+  units: ReturnType<typeof getAllowedSaleUnits>;
+  isExpanded: boolean;
+  activeShopId: string;
+  searchableStaffItems: SearchableProductItem[];
+  onToggleExpand: (productId: string) => void;
+  onSelectProduct: (productId: string) => void;
+}
+
+const StaffStockMobileRow = memo(function StaffStockMobileRow({
+  item,
+  units,
+  isExpanded,
+  activeShopId,
+  searchableStaffItems,
+  onToggleExpand,
+  onSelectProduct,
+}: StaffStockRowProps) {
+  const breakdown = formatStockBreakdown(item.currentStock, item);
+  const defSale = getDefaultSaleUnit(item);
+
+  return (
+    <CompactExpandableRow
+      title={
+        <span>
+          {item.name}
+          {item.bottleSize && (
+            <span className="ml-1 text-[11px] font-mono-num text-[var(--cm-text-muted)]">
+              ({item.bottleSize})
+            </span>
+          )}
+        </span>
+      }
+      subtitle={`${item.categoryName}${item.brandName ? ` · ${item.brandName}` : ''}${item.storageLocation ? ` · ${item.storageLocation}` : ''}`}
+      rightPrimary={`${formatPKR(defSale.salePrice)}/${defSale.unitName}`}
+      rightSecondary={
+        <span className={item.currentStock > 0 ? 'text-[var(--cm-success)]' : 'text-[var(--cm-danger)]'}>
+          {breakdown.summaryText}
+        </span>
+      }
+      isExpanded={isExpanded}
+      onToggle={() => onToggleExpand(item.productId)}
+      expandedContent={
+        <div className="space-y-2 text-xs">
+          <div className="grid grid-cols-2 gap-2">
+            <div>
+              <span className="text-[var(--cm-text-muted)]">Category:</span>{' '}
+              <span className="font-medium text-[var(--cm-text-primary)]">{item.categoryName}</span>
+            </div>
+            <div>
+              <span className="text-[var(--cm-text-muted)]">Brand:</span>{' '}
+              <span className="font-medium text-[var(--cm-text-primary)]">{item.brandName || '—'}</span>
+            </div>
+            <div>
+              <span className="text-[var(--cm-text-muted)]">Available Stock:</span>{' '}
+              <span className="font-mono-num font-semibold text-[var(--cm-text-primary)]">
+                {breakdown.summaryText}
+              </span>
+            </div>
+            <div>
+              <span className="text-[var(--cm-text-muted)]">Status:</span>{' '}
+              <span
+                className={`font-semibold ${
+                  item.currentStock > 0 ? 'text-[var(--cm-success)]' : 'text-[var(--cm-danger)]'
+                }`}
+              >
+                {item.currentStock > 0 ? 'In Stock' : 'Out of Stock'}
+              </span>
+            </div>
+          </div>
+          {units.length > 0 && (
+            <div className="pt-1 border-t border-[var(--cm-border)]">
+              <span className="text-[11px] font-medium text-[var(--cm-text-muted)] block mb-1">
+                Selling Rates (Retail / Wholesale)
+              </span>
+              <div className="flex flex-wrap gap-1.5">
+                {units.map((u) => (
+                  <span
+                    key={u.unitName}
+                    className="px-2 py-0.5 rounded bg-[var(--cm-bg-surface)] border border-[var(--cm-border)] font-mono-num text-[11px] text-[var(--cm-text-primary)]"
+                  >
+                    {u.unitName}: {formatPKR(u.salePrice)}
+                    {u.wholesalePrice > 0 && (
+                      <span className="text-[var(--cm-info)]">
+                        {' '}
+                        · W: {formatPKR(u.wholesalePrice)}
+                        {u.wholesaleMinQty ? ` (Min ${formatNumber(u.wholesaleMinQty)})` : ''}
+                        {u.wholesaleMultipleQty ? ` (×${formatNumber(u.wholesaleMultipleQty)})` : ''}
+                      </span>
+                    )}
+                  </span>
+                ))}
+              </div>
+            </div>
+          )}
+          <ProductRelatedSuggestions
+            shopId={activeShopId}
+            productId={item.productId}
+            catalog={searchableStaffItems}
+            onSelectProduct={onSelectProduct}
+          />
+        </div>
+      }
+    />
+  );
+});
+
+const StaffStockDesktopRow = memo(function StaffStockDesktopRow({
+  item,
+  units,
+  isExpanded,
+  activeShopId,
+  searchableStaffItems,
+  onToggleExpand,
+  onSelectProduct,
+}: StaffStockRowProps) {
+  const breakdown = formatStockBreakdown(item.currentStock, item);
+
+  return (
+    <Fragment>
+      <tr className="cm-row-auto-visibility hover:bg-[var(--cm-bg-hover)]">
+        <td className="py-2 px-3 font-medium text-[var(--cm-text-primary)]">
+          <button
+            type="button"
+            onClick={() => onToggleExpand(item.productId)}
+            aria-expanded={isExpanded}
+            className="inline-flex items-center gap-1.5 text-left hover:text-[var(--cm-accent-text)] cursor-pointer"
+          >
+            {isExpanded ? (
+              <ChevronDown className="w-3.5 h-3.5 text-[var(--cm-accent-text)] shrink-0" />
+            ) : (
+              <ChevronRight className="w-3.5 h-3.5 text-[var(--cm-text-muted)] shrink-0" />
+            )}
+            <span>{item.name}</span>
+            {item.bottleSize && (
+              <span className="text-[11px] font-mono-num text-[var(--cm-text-muted)]">
+                ({item.bottleSize})
+              </span>
+            )}
+          </button>
+        </td>
+        <td className="py-2 px-3 text-xs text-[var(--cm-text-secondary)]">
+          {item.categoryName} {item.brandName ? `· ${item.brandName}` : ''}
+        </td>
+        <td className="py-2 px-3 text-xs text-[var(--cm-info)]">
+          {item.storageLocation || '—'}
+        </td>
+        <td className="py-2 px-3 text-right font-mono-num text-xs text-[var(--cm-text-primary)]">
+          {units.map((u) => (
+            <div key={u.unitName} className="whitespace-nowrap">
+              <span className="text-[var(--cm-text-muted)]">{u.unitName}:</span>{' '}
+              <span className="font-semibold">{formatPKR(u.salePrice)}</span>
+              {u.wholesalePrice > 0 && (
+                <span className="text-[11px] text-[var(--cm-info)] ml-1.5">
+                  · W: {formatPKR(u.wholesalePrice)}
+                  {u.wholesaleMinQty ? ` Min ${formatNumber(u.wholesaleMinQty)}` : ''}
+                  {u.wholesaleMultipleQty ? ` ×${formatNumber(u.wholesaleMultipleQty)}` : ''}
+                </span>
+              )}
+            </div>
+          ))}
+        </td>
+        <td className="py-2 px-3 text-right font-mono-num text-[var(--cm-text-primary)] whitespace-nowrap">
+          <div>{breakdown.totalLabel}</div>
+          {breakdown.packageBreakdownText && (
+            <div className="text-[11px] text-[var(--cm-accent-text)]">
+              ({breakdown.packageBreakdownText})
+            </div>
+          )}
+        </td>
+        <td className="py-2 px-3 text-xs font-semibold">
+          <span className={item.currentStock > 0 ? 'text-[var(--cm-success)]' : 'text-[var(--cm-danger)]'}>
+            {item.currentStock > 0 ? 'In Stock' : 'Out of Stock'}
+          </span>
+        </td>
+      </tr>
+      {isExpanded && (
+        <tr className="bg-[var(--cm-bg-subtle)]">
+          <td colSpan={6} className="px-4 py-3 text-xs">
+            <ProductRelatedSuggestions
+              shopId={activeShopId}
+              productId={item.productId}
+              catalog={searchableStaffItems}
+              onSelectProduct={onSelectProduct}
+            />
+          </td>
+        </tr>
+      )}
+    </Fragment>
+  );
+});
+
 export function StaffPortalView({ activeSection, onNavigate }: StaffPortalViewProps) {
   const { user, shopId, staffProfile } = useAuth();
   const {
@@ -126,6 +549,7 @@ export function StaffPortalView({ activeSection, onNavigate }: StaffPortalViewPr
 
   // Own Sales Filters & On-Demand Historical Pagination
   const [searchTerm, setSearchTerm] = useState('');
+  const deferredSearchTerm = useDeferredValue(searchTerm);
   const [filterFrom, setFilterFrom] = useState('');
   const [filterTo, setFilterTo] = useState('');
   const [filterPayment, setFilterPayment] = useState<'' | PaymentMethod>('');
@@ -139,7 +563,7 @@ export function StaffPortalView({ activeSection, onNavigate }: StaffPortalViewPr
 
   useEffect(() => {
     setSalesRenderLimit(50);
-  }, [searchTerm, filterFrom, filterTo, filterPayment]);
+  }, [deferredSearchTerm, filterFrom, filterTo, filterPayment]);
   const [remoteCompletedSummary, setRemoteCompletedSummary] = useState<{
     totalCount: number | null;
     totalAmount: number | null;
@@ -214,12 +638,13 @@ export function StaffPortalView({ activeSection, onNavigate }: StaffPortalViewPr
 
   // Stock Search
   const [stockSearch, setStockSearch] = useState('');
+  const deferredStockSearch = useDeferredValue(stockSearch);
   const [expandedStockId, setExpandedStockId] = useState<string | null>(null);
   const [catalogRenderLimit, setCatalogRenderLimit] = useState(50);
 
   useEffect(() => {
     setCatalogRenderLimit(50);
-  }, [stockSearch]);
+  }, [deferredStockSearch]);
 
   const catalogMap = useMemo(
     () => new Map(effectiveCatalog.map((c) => [c.productId, c])),
@@ -301,7 +726,7 @@ export function StaffPortalView({ activeSection, onNavigate }: StaffPortalViewPr
     catalog: searchableStaffItems,
   });
 
-  const handleRefreshStaffCatalog = async () => {
+  const handleRefreshStaffCatalog = useCallback(async () => {
     if (!shopId || !user || !isOnline) return;
     try {
       const fetched = await queryProductsFromDatabase({
@@ -314,7 +739,33 @@ export function StaffPortalView({ activeSection, onNavigate }: StaffPortalViewPr
     } catch {
       // Keep cached catalog on transient offline error
     }
-  };
+  }, [shopId, user, isOnline]);
+
+  const handleToggleSaleExpand = useCallback((saleId: string) => {
+    setExpandedSaleId((cur) => (cur === saleId ? null : saleId));
+  }, []);
+
+  const handleRetryQueuedSaleRow = useCallback(
+    (offlineLocalId: string) => {
+      void retryQueuedSale(offlineLocalId);
+    },
+    [retryQueuedSale]
+  );
+
+  const handleDiscardQueuedSaleRow = useCallback(
+    (offlineLocalId: string) => {
+      discardQueuedSale(offlineLocalId);
+    },
+    [discardQueuedSale]
+  );
+
+  const handleToggleStockExpand = useCallback((productId: string) => {
+    setExpandedStockId((cur) => (cur === productId ? null : productId));
+  }, []);
+
+  const handleSelectStockProduct = useCallback((productId: string) => {
+    setExpandedStockId(productId);
+  }, []);
 
   const allOwnDisplaySales = useMemo<DisplayStaffSale[]>(() => {
     if (olderStaffSales.length === 0) return mergedStaffSales;
@@ -542,7 +993,7 @@ export function StaffPortalView({ activeSection, onNavigate }: StaffPortalViewPr
   }, [rows, catalogMap, allowedUnitsByProductId, saleType]);
 
   const filteredOwnSales = useMemo(() => {
-    const q = searchTerm.trim().toLowerCase();
+    const q = deferredSearchTerm.trim().toLowerCase();
     const qDigits = q.replace(/\D/g, '');
     return allOwnDisplaySales.filter((s) => {
       if (filterFrom && s.saleDate < filterFrom) return false;
@@ -560,7 +1011,7 @@ export function StaffPortalView({ activeSection, onNavigate }: StaffPortalViewPr
       }
       return true;
     });
-  }, [allOwnDisplaySales, searchTerm, filterFrom, filterTo, filterPayment]);
+  }, [allOwnDisplaySales, deferredSearchTerm, filterFrom, filterTo, filterPayment]);
 
   const visibleOwnSales = useMemo(
     () => filteredOwnSales.slice(0, salesRenderLimit),
@@ -579,10 +1030,10 @@ export function StaffPortalView({ activeSection, onNavigate }: StaffPortalViewPr
   }, [activeCatalog]);
 
   const filteredCatalog = useMemo(() => {
-    const q = stockSearch.trim().toLowerCase();
+    const q = deferredStockSearch.trim().toLowerCase();
     if (!q) return activeCatalog;
     return activeCatalog.filter((c) => (catalogSearchHaystackMap.get(c.productId) || '').includes(q));
-  }, [activeCatalog, catalogSearchHaystackMap, stockSearch]);
+  }, [activeCatalog, catalogSearchHaystackMap, deferredStockSearch]);
 
   const visibleCatalog = useMemo(
     () => filteredCatalog.slice(0, catalogRenderLimit),
@@ -1529,116 +1980,18 @@ export function StaffPortalView({ activeSection, onNavigate }: StaffPortalViewPr
             <>
               {/* Mobile Compact Expandable List */}
               <div className="md:hidden divide-y divide-[var(--cm-border)]">
-                {visibleOwnSales.map((sale) => {
-                  const isCancelled = sale.status === 'cancelled';
-                  const isOffline = Boolean(sale.isOfflinePending);
-                  const isWholesale = getEffectiveSaleType(sale.saleType) === 'wholesale';
-                  return (
-                    <CompactExpandableRow
-                      key={sale.id}
-                      dimmed={isCancelled}
-                      rowToneClass={isOffline ? 'bg-[var(--cm-warning-soft)]' : ''}
-                      title={
-                        <span className="flex items-center gap-1.5 truncate">
-                          <span className="font-mono-num">{sale.saleNumber}</span>
-                          {isWholesale && (
-                            <span className="px-1.5 py-0.5 rounded bg-[var(--cm-info-soft)] text-[var(--cm-info)] text-[10px] font-semibold uppercase shrink-0">
-                              Wholesale
-                            </span>
-                          )}
-                          <span className="text-[var(--cm-text-muted)]">·</span>
-                          <span className="truncate font-normal text-[var(--cm-text-secondary)]">
-                            {sale.items[0]?.productName || `${sale.itemCount} items`}
-                            {sale.items.length > 1 ? ` +${sale.items.length - 1}` : ''}
-                          </span>
-                        </span>
-                      }
-                      subtitle={`${sale.saleDateTime || formatDateDDMMYYYY(sale.saleDate)} · ${isWholesale ? 'Wholesale' : 'Retail'} · ${sale.paymentMethod} · ${formatNumber(sale.totalQuantity)} qty`}
-                      rightPrimary={formatPKR(sale.totalAmount)}
-                      rightSecondary={
-                        isOffline ? (
-                          <span
-                            className={
-                              sale.offlineSyncStatus === 'failed'
-                                ? 'text-[var(--cm-danger)] font-semibold'
-                                : 'text-[var(--cm-warning)] font-semibold'
-                            }
-                          >
-                            {sale.offlineSyncStatus === 'failed'
-                              ? 'Sync Failed'
-                              : sale.offlineSyncStatus === 'syncing'
-                                ? 'Syncing...'
-                                : 'Pending Sync'}
-                          </span>
-                        ) : (
-                          <span className={isCancelled ? 'text-[var(--cm-danger)]' : 'text-[var(--cm-success)]'}>
-                            {isCancelled ? 'Cancelled' : 'Completed'}
-                          </span>
-                        )
-                      }
-                      isExpanded={expandedSaleId === sale.id}
-                      onToggle={() =>
-                        setExpandedSaleId((cur) => (cur === sale.id ? null : sale.id))
-                      }
-                      expandedContent={
-                        <div className="space-y-2">
-                          <div className="space-y-1 cm-surface border rounded-lg p-2">
-                            {sale.items.map((item, idx) => (
-                              <div
-                                key={`${sale.id}-item-${idx}`}
-                                className="flex items-center justify-between gap-2 text-xs"
-                              >
-                                <span className="truncate text-[var(--cm-text-primary)]">
-                                  {item.productName}{' '}
-                                  <span className="text-[var(--cm-text-muted)] font-mono-num">
-                                    ×{formatNumber(item.unitQuantity ?? item.quantity)}
-                                    {item.unitName ? ` ${item.unitName}` : ''}
-                                  </span>
-                                </span>
-                                <span className="font-mono-num font-semibold text-[var(--cm-text-primary)] shrink-0">
-                                  {formatPKR(item.lineTotal)}
-                                </span>
-                              </div>
-                            ))}
-                          </div>
-                          {sale.customerWhatsapp && (
-                            <p className="text-[11px] text-[var(--cm-text-secondary)]">
-                              WhatsApp: <span className="font-mono-num font-medium">{sale.customerWhatsapp}</span>
-                            </p>
-                          )}
-                          {sale.notes && (
-                            <p className="text-[11px] text-[var(--cm-text-muted)]">Note: {sale.notes}</p>
-                          )}
-                          {isOffline && sale.offlineLastError && (
-                            <p className="text-[11px] text-[var(--cm-danger)]">{sale.offlineLastError}</p>
-                          )}
-                          {isOffline && sale.offlineLocalId && (
-                            <div className="flex items-center justify-end gap-2">
-                              {isOnline && (
-                                <button
-                                  type="button"
-                                  disabled={isSyncing}
-                                  onClick={() => void retryQueuedSale(sale.offlineLocalId!)}
-                                  className="min-h-[36px] px-3 py-1 text-xs font-semibold text-[var(--cm-accent-text)] cm-surface border border-[var(--cm-accent-border)] rounded-lg cursor-pointer disabled:opacity-50"
-                                >
-                                  Retry Sync
-                                </button>
-                              )}
-                              <button
-                                type="button"
-                                disabled={isSyncing}
-                                onClick={() => discardQueuedSale(sale.offlineLocalId!)}
-                                className="min-h-[36px] px-3 py-1 text-xs font-medium text-[var(--cm-danger)] bg-[var(--cm-danger-soft)] border border-[var(--cm-danger-border)] rounded-lg cursor-pointer disabled:opacity-50"
-                              >
-                                Remove
-                              </button>
-                            </div>
-                          )}
-                        </div>
-                      }
-                    />
-                  );
-                })}
+                {visibleOwnSales.map((sale) => (
+                  <StaffSaleMobileRow
+                    key={sale.id}
+                    sale={sale}
+                    isExpanded={expandedSaleId === sale.id}
+                    isOnline={isOnline}
+                    isSyncing={isSyncing}
+                    onToggleExpand={handleToggleSaleExpand}
+                    onRetryQueued={handleRetryQueuedSaleRow}
+                    onDiscardQueued={handleDiscardQueuedSaleRow}
+                  />
+                ))}
               </div>
 
               {/* Desktop Dense Table */}
@@ -1657,103 +2010,16 @@ export function StaffPortalView({ activeSection, onNavigate }: StaffPortalViewPr
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-[var(--cm-border)] text-xs sm:text-sm">
-                    {visibleOwnSales.map((sale) => {
-                      const summaryText = sale.items
-                        .map(
-                          (i) =>
-                            `${i.productName} ×${formatNumber(i.unitQuantity ?? i.quantity)}${i.unitName ? ` ${i.unitName}` : ''}`
-                        )
-                        .join(', ');
-                      const isCancelled = sale.status === 'cancelled';
-                      const isOffline = Boolean(sale.isOfflinePending);
-                      const isWholesale = getEffectiveSaleType(sale.saleType) === 'wholesale';
-
-                      return (
-                        <tr
-                          key={sale.id}
-                          className={`hover:bg-[var(--cm-bg-hover)] ${isCancelled ? 'opacity-60' : ''} ${
-                            isOffline ? 'bg-[var(--cm-warning-soft)]' : ''
-                          }`}
-                        >
-                          <td className="py-2 px-3 font-mono-num text-xs whitespace-nowrap text-[var(--cm-text-secondary)]">
-                            {sale.saleDateTime || formatDateDDMMYYYY(sale.saleDate)}
-                          </td>
-                          <td className="py-2 px-3 font-mono-num text-xs font-medium text-[var(--cm-text-primary)] whitespace-nowrap">
-                            <span>{sale.saleNumber}</span>
-                            {isWholesale && (
-                              <span className="ml-1.5 px-1.5 py-0.5 rounded bg-[var(--cm-info-soft)] text-[var(--cm-info)] text-[10px] font-semibold uppercase">
-                                Wholesale
-                              </span>
-                            )}
-                          </td>
-                          <td className="py-2 px-3 font-mono-num text-xs text-[var(--cm-text-secondary)] whitespace-nowrap">
-                            {sale.customerWhatsapp || '—'}
-                          </td>
-                          <td className="py-2 px-3 text-[var(--cm-text-secondary)] max-w-xs truncate" title={summaryText}>
-                            {summaryText}
-                          </td>
-                          <td className="py-2 px-3 text-xs text-[var(--cm-text-muted)]">{sale.paymentMethod}</td>
-                          <td className="py-2 px-3 text-right font-mono-num text-[var(--cm-text-primary)]">
-                            {formatNumber(sale.totalQuantity)}
-                          </td>
-                          <td className="py-2 px-3 text-right font-mono-num font-semibold text-[var(--cm-text-primary)] whitespace-nowrap">
-                            {formatPKR(sale.totalAmount)}
-                          </td>
-                          <td className="py-2 px-3 text-xs font-semibold">
-                            {isOffline ? (
-                              <div className="space-y-1">
-                                <span
-                                  className={
-                                    sale.offlineSyncStatus === 'failed'
-                                      ? 'text-[var(--cm-danger)]'
-                                      : sale.offlineSyncStatus === 'syncing'
-                                        ? 'text-[var(--cm-accent-text)]'
-                                        : 'text-[var(--cm-warning)]'
-                                  }
-                                >
-                                  {sale.offlineSyncStatus === 'failed'
-                                    ? 'Sync Failed'
-                                    : sale.offlineSyncStatus === 'syncing'
-                                      ? 'Syncing...'
-                                      : 'Pending Sync'}
-                                </span>
-                                {sale.offlineLastError && (
-                                  <div className="text-[11px] font-normal text-[var(--cm-danger)] max-w-[220px] leading-snug">
-                                    {sale.offlineLastError}
-                                  </div>
-                                )}
-                                {sale.offlineLocalId && (
-                                  <div className="flex items-center gap-2 pt-0.5">
-                                    {isOnline && (
-                                      <button
-                                        type="button"
-                                        disabled={isSyncing}
-                                        onClick={() => void retryQueuedSale(sale.offlineLocalId!)}
-                                        className="text-[11px] font-semibold text-[var(--cm-accent-text)] hover:underline cursor-pointer disabled:opacity-50"
-                                      >
-                                        Retry
-                                      </button>
-                                    )}
-                                    <button
-                                      type="button"
-                                      disabled={isSyncing}
-                                      onClick={() => discardQueuedSale(sale.offlineLocalId!)}
-                                      className="text-[11px] font-medium text-[var(--cm-text-muted)] hover:text-[var(--cm-danger)] cursor-pointer disabled:opacity-50"
-                                    >
-                                      Remove
-                                    </button>
-                                  </div>
-                                )}
-                              </div>
-                            ) : (
-                              <span className={isCancelled ? 'text-[var(--cm-danger)]' : 'text-[var(--cm-success)]'}>
-                                {isCancelled ? 'Cancelled' : 'Completed'}
-                              </span>
-                            )}
-                          </td>
-                        </tr>
-                      );
-                    })}
+                    {visibleOwnSales.map((sale) => (
+                      <StaffSaleDesktopRow
+                        key={sale.id}
+                        sale={sale}
+                        isOnline={isOnline}
+                        isSyncing={isSyncing}
+                        onRetryQueued={handleRetryQueuedSaleRow}
+                        onDiscardQueued={handleDiscardQueuedSaleRow}
+                      />
+                    ))}
                   </tbody>
                 </table>
               </div>
@@ -1865,99 +2131,18 @@ export function StaffPortalView({ activeSection, onNavigate }: StaffPortalViewPr
           <>
             {/* Mobile Compact List */}
             <div className="md:hidden divide-y divide-[var(--cm-border)]">
-              {visibleCatalog.map((item) => {
-                const breakdown = formatStockBreakdown(item.currentStock, item);
-                const defSale = getDefaultSaleUnit(item);
-                const units = getAllowedSaleUnits(item);
-
-                return (
-                  <CompactExpandableRow
-                    key={item.productId}
-                    title={
-                      <span>
-                        {item.name}
-                        {item.bottleSize && (
-                          <span className="ml-1 text-[11px] font-mono-num text-[var(--cm-text-muted)]">
-                            ({item.bottleSize})
-                          </span>
-                        )}
-                      </span>
-                    }
-                    subtitle={`${item.categoryName}${item.brandName ? ` · ${item.brandName}` : ''}${item.storageLocation ? ` · ${item.storageLocation}` : ''}`}
-                    rightPrimary={`${formatPKR(defSale.salePrice)}/${defSale.unitName}`}
-                    rightSecondary={
-                      <span className={item.currentStock > 0 ? 'text-[var(--cm-success)]' : 'text-[var(--cm-danger)]'}>
-                        {breakdown.summaryText}
-                      </span>
-                    }
-                    isExpanded={expandedStockId === item.productId}
-                    onToggle={() =>
-                      setExpandedStockId((cur) => (cur === item.productId ? null : item.productId))
-                    }
-                    expandedContent={
-                      <div className="space-y-2 text-xs">
-                        <div className="grid grid-cols-2 gap-2">
-                          <div>
-                            <span className="text-[var(--cm-text-muted)]">Category:</span>{' '}
-                            <span className="font-medium text-[var(--cm-text-primary)]">{item.categoryName}</span>
-                          </div>
-                          <div>
-                            <span className="text-[var(--cm-text-muted)]">Brand:</span>{' '}
-                            <span className="font-medium text-[var(--cm-text-primary)]">{item.brandName || '—'}</span>
-                          </div>
-                          <div>
-                            <span className="text-[var(--cm-text-muted)]">Available Stock:</span>{' '}
-                            <span className="font-mono-num font-semibold text-[var(--cm-text-primary)]">
-                              {breakdown.summaryText}
-                            </span>
-                          </div>
-                          <div>
-                            <span className="text-[var(--cm-text-muted)]">Status:</span>{' '}
-                            <span
-                              className={`font-semibold ${
-                                item.currentStock > 0 ? 'text-[var(--cm-success)]' : 'text-[var(--cm-danger)]'
-                              }`}
-                            >
-                              {item.currentStock > 0 ? 'In Stock' : 'Out of Stock'}
-                            </span>
-                          </div>
-                        </div>
-                        {units.length > 0 && (
-                          <div className="pt-1 border-t border-[var(--cm-border)]">
-                            <span className="text-[11px] font-medium text-[var(--cm-text-muted)] block mb-1">
-                              Selling Rates (Retail / Wholesale)
-                            </span>
-                            <div className="flex flex-wrap gap-1.5">
-                              {units.map((u) => (
-                                <span
-                                  key={u.unitName}
-                                  className="px-2 py-0.5 rounded bg-[var(--cm-bg-surface)] border border-[var(--cm-border)] font-mono-num text-[11px] text-[var(--cm-text-primary)]"
-                                >
-                                  {u.unitName}: {formatPKR(u.salePrice)}
-                                  {u.wholesalePrice > 0 && (
-                                    <span className="text-[var(--cm-info)]">
-                                      {' '}
-                                      · W: {formatPKR(u.wholesalePrice)}
-                                      {u.wholesaleMinQty ? ` (Min ${formatNumber(u.wholesaleMinQty)})` : ''}
-                                      {u.wholesaleMultipleQty ? ` (×${formatNumber(u.wholesaleMultipleQty)})` : ''}
-                                    </span>
-                                  )}
-                                </span>
-                              ))}
-                            </div>
-                          </div>
-                        )}
-                        <ProductRelatedSuggestions
-                          shopId={shopId || user?.uid || ''}
-                          productId={item.productId}
-                          catalog={searchableStaffItems}
-                          onSelectProduct={(id) => setExpandedStockId(id)}
-                        />
-                      </div>
-                    }
-                  />
-                );
-              })}
+              {visibleCatalog.map((item) => (
+                <StaffStockMobileRow
+                  key={item.productId}
+                  item={item}
+                  units={allowedUnitsByProductId.get(item.productId) || getAllowedSaleUnits(item)}
+                  isExpanded={expandedStockId === item.productId}
+                  activeShopId={shopId || user?.uid || ''}
+                  searchableStaffItems={searchableStaffItems}
+                  onToggleExpand={handleToggleStockExpand}
+                  onSelectProduct={handleSelectStockProduct}
+                />
+              ))}
             </div>
 
             {/* Desktop Dense Table */}
@@ -1974,87 +2159,18 @@ export function StaffPortalView({ activeSection, onNavigate }: StaffPortalViewPr
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-[var(--cm-border)] text-xs sm:text-sm">
-                  {visibleCatalog.map((item) => {
-                    const breakdown = formatStockBreakdown(item.currentStock, item);
-                    const units = getAllowedSaleUnits(item);
-                    const isStockExpanded = expandedStockId === item.productId;
-                    return (
-                      <Fragment key={item.productId}>
-                        <tr className="hover:bg-[var(--cm-bg-hover)]">
-                          <td className="py-2 px-3 font-medium text-[var(--cm-text-primary)]">
-                            <button
-                              type="button"
-                              onClick={() =>
-                                setExpandedStockId((cur) =>
-                                  cur === item.productId ? null : item.productId
-                                )
-                              }
-                              aria-expanded={isStockExpanded}
-                              className="inline-flex items-center gap-1.5 text-left hover:text-[var(--cm-accent-text)] cursor-pointer"
-                            >
-                              {isStockExpanded ? (
-                                <ChevronDown className="w-3.5 h-3.5 text-[var(--cm-accent-text)] shrink-0" />
-                              ) : (
-                                <ChevronRight className="w-3.5 h-3.5 text-[var(--cm-text-muted)] shrink-0" />
-                              )}
-                              <span>{item.name}</span>
-                              {item.bottleSize && (
-                                <span className="text-[11px] font-mono-num text-[var(--cm-text-muted)]">
-                                  ({item.bottleSize})
-                                </span>
-                              )}
-                            </button>
-                          </td>
-                          <td className="py-2 px-3 text-xs text-[var(--cm-text-secondary)]">
-                            {item.categoryName} {item.brandName ? `· ${item.brandName}` : ''}
-                          </td>
-                          <td className="py-2 px-3 text-xs text-[var(--cm-info)]">
-                            {item.storageLocation || '—'}
-                          </td>
-                          <td className="py-2 px-3 text-right font-mono-num text-xs text-[var(--cm-text-primary)]">
-                            {units.map((u) => (
-                              <div key={u.unitName} className="whitespace-nowrap">
-                                <span className="text-[var(--cm-text-muted)]">{u.unitName}:</span>{' '}
-                                <span className="font-semibold">{formatPKR(u.salePrice)}</span>
-                                {u.wholesalePrice > 0 && (
-                                  <span className="text-[11px] text-[var(--cm-info)] ml-1.5">
-                                    · W: {formatPKR(u.wholesalePrice)}
-                                    {u.wholesaleMinQty ? ` Min ${formatNumber(u.wholesaleMinQty)}` : ''}
-                                    {u.wholesaleMultipleQty ? ` ×${formatNumber(u.wholesaleMultipleQty)}` : ''}
-                                  </span>
-                                )}
-                              </div>
-                            ))}
-                          </td>
-                          <td className="py-2 px-3 text-right font-mono-num text-[var(--cm-text-primary)] whitespace-nowrap">
-                            <div>{breakdown.totalLabel}</div>
-                            {breakdown.packageBreakdownText && (
-                              <div className="text-[11px] text-[var(--cm-accent-text)]">
-                                ({breakdown.packageBreakdownText})
-                              </div>
-                            )}
-                          </td>
-                          <td className="py-2 px-3 text-xs font-semibold">
-                            <span className={item.currentStock > 0 ? 'text-[var(--cm-success)]' : 'text-[var(--cm-danger)]'}>
-                              {item.currentStock > 0 ? 'In Stock' : 'Out of Stock'}
-                            </span>
-                          </td>
-                        </tr>
-                        {isStockExpanded && (
-                          <tr className="bg-[var(--cm-bg-subtle)]">
-                            <td colSpan={6} className="px-4 py-3 text-xs">
-                              <ProductRelatedSuggestions
-                                shopId={shopId || user?.uid || ''}
-                                productId={item.productId}
-                                catalog={searchableStaffItems}
-                                onSelectProduct={(id) => setExpandedStockId(id)}
-                              />
-                            </td>
-                          </tr>
-                        )}
-                      </Fragment>
-                    );
-                  })}
+                  {visibleCatalog.map((item) => (
+                    <StaffStockDesktopRow
+                      key={item.productId}
+                      item={item}
+                      units={allowedUnitsByProductId.get(item.productId) || getAllowedSaleUnits(item)}
+                      isExpanded={expandedStockId === item.productId}
+                      activeShopId={shopId || user?.uid || ''}
+                      searchableStaffItems={searchableStaffItems}
+                      onToggleExpand={handleToggleStockExpand}
+                      onSelectProduct={handleSelectStockProduct}
+                    />
+                  ))}
                 </tbody>
               </table>
             </div>

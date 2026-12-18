@@ -192,4 +192,9 @@
   .cm-input::placeholder {
     color: var(--cm-text-muted);
   }
+
+  .cm-row-auto-visibility {
+    content-visibility: auto;
+    contain-intrinsic-size: auto 64px;
+  }
 }

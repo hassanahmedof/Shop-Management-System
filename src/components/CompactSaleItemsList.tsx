@@ -211,7 +211,7 @@ const CompactSaleRow = memo(function CompactSaleRow({
 
   return (
     <div
-      className={`transition-colors ${
+      className={`transition-colors ${!isExpanded ? 'cm-row-auto-visibility' : ''} ${
         exceedsStock || hasRuleIssue
           ? 'bg-[var(--cm-danger-soft)]'
           : isHighlighted

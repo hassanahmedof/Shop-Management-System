@@ -16,7 +16,7 @@ import {
   Wallet,
   X,
 } from 'lucide-react';
-import { useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from 'react';
+import { memo, useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from 'react';
 import {
   CompactSaleItemsList,
   type CompactSaleRowItem,
@@ -193,6 +193,585 @@ function resolveSaleDue(sale: Sale): {
   };
 }
 
+const EMPTY_ALLOWED_UNITS: ReturnType<typeof getAllowedSaleUnits> = [];
+
+function formatSaleItemQty(item: SaleItem): string {
+  return item.unitName
+    ? `${formatNumber(item.unitQuantity ?? item.quantity)} ${item.unitName}`
+    : formatNumber(item.quantity);
+}
+
+interface SalesHistoryRowProps {
+  sale: Sale;
+  items: SaleItem[];
+  linkedCustomer?: Customer;
+  hasCollections: boolean;
+  isCancelling: boolean;
+  onOpenDetail: (sale: Sale) => void;
+  onOpenCollect: (customer: Customer, preselectedSaleId?: string) => void;
+  onOpenEdit: (sale: Sale) => void;
+  onCancelSale: (sale: Sale) => void;
+}
+
+interface SalesHistoryMobileRowProps extends SalesHistoryRowProps {
+  isExpanded: boolean;
+  onToggleExpand: (sale: Sale) => void;
+}
+
+const SalesHistoryMobileRow = memo(function SalesHistoryMobileRow({
+  sale,
+  items,
+  linkedCustomer,
+  hasCollections,
+  isExpanded,
+  isCancelling,
+  onToggleExpand,
+  onOpenDetail,
+  onOpenCollect,
+  onOpenEdit,
+  onCancelSale,
+}: SalesHistoryMobileRowProps) {
+  const isCancelled = sale.status === 'cancelled';
+  const payInfo = resolveSaleDue(sale);
+  const netAmount = getNetSaleAmount(sale);
+  const netProfit = getNetSaleProfit(sale);
+  const effectiveType = getEffectiveSaleType(sale.saleType);
+  const customerLabel = linkedCustomer?.name || sale.customerName || 'Walk-in';
+  const firstProduct = items[0]?.productName || `${sale.itemCount} items`;
+  const extraCount = items.length > 1 ? ` +${items.length - 1}` : '';
+
+  return (
+    <CompactExpandableRow
+      dimmed={isCancelled}
+      title={
+        <span className="flex items-center gap-1.5 truncate">
+          <span className="font-mono-num">{sale.saleNumber}</span>
+          {effectiveType === 'wholesale' && (
+            <span className="px-1.5 py-0.5 rounded bg-[var(--cm-info-soft)] text-[var(--cm-info)] text-[10px] font-semibold uppercase shrink-0">
+              Wholesale
+            </span>
+          )}
+          <span className="text-[var(--cm-text-muted)]">·</span>
+          <span className="truncate font-normal text-[var(--cm-text-secondary)]">
+            {firstProduct}
+            {extraCount}
+          </span>
+        </span>
+      }
+      subtitle={`${sale.saleDateTime || formatDateDDMMYYYY(sale.saleDate)} · ${customerLabel} · ${sale.paymentMethod} · ${formatSaleSellerLabel(sale)}`}
+      rightPrimary={formatPKR(netAmount)}
+      rightSecondary={
+        isCancelled ? (
+          <span className="text-[var(--cm-danger)]">Cancelled</span>
+        ) : payInfo.due > 0 ? (
+          <span className="text-[var(--cm-warning)] font-semibold">
+            Due: {formatPKR(payInfo.due)}
+          </span>
+        ) : (
+          <span className="text-[var(--cm-success)]">Paid</span>
+        )
+      }
+      isExpanded={isExpanded}
+      onToggle={() => onToggleExpand(sale)}
+      expandedContent={
+        <div className="space-y-2">
+          <div className="space-y-1 cm-surface border rounded-lg p-2">
+            {items.length === 0 ? (
+              <div className="text-xs text-[var(--cm-text-muted)]">
+                {sale.itemCount > 0 ? 'Loading line items...' : 'No line items recorded.'}
+              </div>
+            ) : (
+              items.map((item) => (
+                <div key={item.id} className="flex items-center justify-between gap-2 text-xs">
+                  <span className="truncate text-[var(--cm-text-primary)]">
+                    {item.productName}{' '}
+                    <span className="text-[var(--cm-text-muted)] font-mono-num">
+                      ×{formatSaleItemQty(item)}
+                    </span>
+                  </span>
+                  <span className="font-mono-num font-semibold text-[var(--cm-text-primary)] shrink-0">
+                    {formatPKR(item.lineTotal)}
+                  </span>
+                </div>
+              ))
+            )}
+          </div>
+
+          <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-[var(--cm-text-secondary)]">
+            <span>
+              Net Profit:{' '}
+              <strong
+                className={`font-mono-num ${
+                  netProfit >= 0 ? 'text-[var(--cm-success)]' : 'text-[var(--cm-danger)]'
+                }`}
+              >
+                {formatPKR(netProfit)}
+              </strong>
+            </span>
+            {payInfo.returnedAmount > 0 && (
+              <span>
+                Returned:{' '}
+                <strong className="font-mono-num text-[var(--cm-danger)]">
+                  {formatPKR(payInfo.returnedAmount)}
+                </strong>
+              </span>
+            )}
+            {(sale.customerWhatsappNormalized || sale.customerWhatsapp) && (
+              <span className="font-mono-num">
+                WA: {sale.customerWhatsappNormalized || sale.customerWhatsapp}
+              </span>
+            )}
+          </div>
+
+          {sale.notes && (
+            <p className="text-[11px] text-[var(--cm-text-muted)]">Note: {sale.notes}</p>
+          )}
+
+          <div className="flex flex-wrap items-center justify-end gap-2">
+            <button
+              type="button"
+              onClick={() => onOpenDetail(sale)}
+              className="min-h-[36px] inline-flex items-center gap-1 px-3 py-1 text-xs font-semibold text-[var(--cm-text-primary)] cm-surface border border-[var(--cm-border)] hover:bg-[var(--cm-bg-hover)] rounded-lg cursor-pointer"
+            >
+              <Eye className="w-3.5 h-3.5" /> Details
+            </button>
+            {linkedCustomer && payInfo.due > 0 && !isCancelled && (
+              <button
+                type="button"
+                onClick={() => onOpenCollect(linkedCustomer, sale.id)}
+                className="min-h-[36px] inline-flex items-center gap-1 px-3 py-1 text-xs font-semibold text-[var(--cm-accent-text)] cm-surface border border-[var(--cm-accent-border)] rounded-lg cursor-pointer"
+              >
+                <Coins className="w-3.5 h-3.5" /> Collect
+              </button>
+            )}
+            {!isCancelled && !hasCollections && (
+              <button
+                type="button"
+                onClick={() => onOpenEdit(sale)}
+                className="min-h-[36px] inline-flex items-center gap-1 px-3 py-1 text-xs font-medium text-[var(--cm-text-secondary)] cm-surface border border-[var(--cm-border)] hover:bg-[var(--cm-bg-hover)] rounded-lg cursor-pointer"
+              >
+                <Edit3 className="w-3.5 h-3.5" /> Edit
+              </button>
+            )}
+            {!isCancelled && (
+              <button
+                type="button"
+                disabled={isCancelling}
+                onClick={() => onCancelSale(sale)}
+                className="min-h-[36px] inline-flex items-center gap-1 px-3 py-1 text-xs font-medium text-[var(--cm-danger)] bg-[var(--cm-danger-soft)] border border-[var(--cm-danger-border)] rounded-lg cursor-pointer disabled:opacity-50"
+              >
+                <Ban className="w-3.5 h-3.5" /> {isCancelling ? 'Cancelling...' : 'Cancel'}
+              </button>
+            )}
+          </div>
+        </div>
+      }
+    />
+  );
+});
+
+const SalesHistoryDesktopRow = memo(function SalesHistoryDesktopRow({
+  sale,
+  items,
+  linkedCustomer,
+  hasCollections,
+  isCancelling,
+  onOpenDetail,
+  onOpenCollect,
+  onOpenEdit,
+  onCancelSale,
+}: SalesHistoryRowProps) {
+  const isCancelled = sale.status === 'cancelled';
+  const payInfo = resolveSaleDue(sale);
+  const netAmount = getNetSaleAmount(sale);
+  const netProfit = getNetSaleProfit(sale);
+  const effectiveType = getEffectiveSaleType(sale.saleType);
+  const customerLabel = linkedCustomer?.name || sale.customerName || 'Walk-in';
+  const whatsappLabel = sale.customerWhatsappNormalized || sale.customerWhatsapp;
+  const productsSummary =
+    items.length > 0
+      ? items.map((i) => `${i.productName} ×${formatSaleItemQty(i)}`).join(', ')
+      : `${sale.itemCount} items`;
+
+  return (
+    <tr
+      className={`cm-row-auto-visibility hover:bg-[var(--cm-bg-hover)] ${
+        isCancelled ? 'opacity-60' : ''
+      }`}
+    >
+      <td className="py-2 px-3 font-mono-num text-xs whitespace-nowrap text-[var(--cm-text-secondary)]">
+        {sale.saleDateTime || formatDateDDMMYYYY(sale.saleDate)}
+      </td>
+      <td className="py-2 px-3 font-mono-num text-xs font-medium text-[var(--cm-text-primary)] whitespace-nowrap">
+        {sale.saleNumber}
+      </td>
+      <td className="py-2 px-3 text-xs whitespace-nowrap">
+        <span
+          className={`px-1.5 py-0.5 rounded font-semibold uppercase text-[10px] ${
+            effectiveType === 'wholesale'
+              ? 'bg-[var(--cm-info-soft)] text-[var(--cm-info)]'
+              : 'bg-[var(--cm-bg-subtle)] text-[var(--cm-text-secondary)]'
+          }`}
+        >
+          {effectiveType}
+        </span>
+      </td>
+      <td className="py-2 px-3 text-xs text-[var(--cm-text-primary)] max-w-[160px]">
+        <div className="truncate font-medium">{customerLabel}</div>
+        {whatsappLabel && (
+          <div className="text-[10px] font-mono-num text-[var(--cm-text-muted)] truncate">
+            {whatsappLabel}
+          </div>
+        )}
+      </td>
+      <td className="py-2 px-3 text-xs text-[var(--cm-text-secondary)] whitespace-nowrap">
+        {formatSaleSellerLabel(sale)}
+      </td>
+      <td
+        className="py-2 px-3 text-xs text-[var(--cm-text-secondary)] max-w-xs truncate"
+        title={productsSummary}
+      >
+        {productsSummary}
+      </td>
+      <td className="py-2 px-3 text-xs whitespace-nowrap">
+        <div className="text-[var(--cm-text-secondary)]">{sale.paymentMethod}</div>
+        {payInfo.creditApplied > 0 && (
+          <div className="text-[10px] font-mono-num text-[var(--cm-info)]">
+            Cr: {formatPKR(payInfo.creditApplied)}
+          </div>
+        )}
+      </td>
+      <td className="py-2 px-3 text-right font-mono-num text-xs text-[var(--cm-text-primary)]">
+        {formatNumber(sale.totalQuantity)}
+      </td>
+      <td className="py-2 px-3 text-right font-mono-num font-semibold text-[var(--cm-text-primary)] whitespace-nowrap">
+        <div>{formatPKR(netAmount)}</div>
+        {payInfo.returnedAmount > 0 && (
+          <div className="text-[10px] font-normal text-[var(--cm-danger)]">
+            Ret {formatPKR(payInfo.returnedAmount)}
+          </div>
+        )}
+      </td>
+      <td
+        className={`py-2 px-3 text-right font-mono-num font-semibold whitespace-nowrap ${
+          netProfit >= 0 ? 'text-[var(--cm-success)]' : 'text-[var(--cm-danger)]'
+        }`}
+      >
+        {formatPKR(netProfit)}
+      </td>
+      <td className="py-2 px-3 text-xs font-semibold whitespace-nowrap">
+        {isCancelled ? (
+          <span className="text-[var(--cm-danger)]">Cancelled</span>
+        ) : payInfo.due > 0 ? (
+          <span className="text-[var(--cm-warning)]">Due {formatPKR(payInfo.due)}</span>
+        ) : (
+          <span className="text-[var(--cm-success)]">Paid</span>
+        )}
+      </td>
+      <td className="py-2 px-3 text-right whitespace-nowrap">
+        <div className="inline-flex items-center justify-end gap-1">
+          <button
+            type="button"
+            onClick={() => onOpenDetail(sale)}
+            title="View details & returns"
+            aria-label={`View ${sale.saleNumber}`}
+            className="p-1.5 text-[var(--cm-text-muted)] hover:text-[var(--cm-accent-text)] rounded cursor-pointer"
+          >
+            <Eye className="w-4 h-4" />
+          </button>
+          {linkedCustomer && payInfo.due > 0 && !isCancelled && (
+            <button
+              type="button"
+              onClick={() => onOpenCollect(linkedCustomer, sale.id)}
+              title="Collect receivable payment"
+              aria-label={`Collect payment for ${sale.saleNumber}`}
+              className="p-1.5 text-[var(--cm-warning)] hover:bg-[var(--cm-warning-soft)] rounded cursor-pointer"
+            >
+              <Coins className="w-4 h-4" />
+            </button>
+          )}
+          {!isCancelled && !hasCollections && (
+            <button
+              type="button"
+              onClick={() => onOpenEdit(sale)}
+              title="Edit sale"
+              aria-label={`Edit ${sale.saleNumber}`}
+              className="p-1.5 text-[var(--cm-text-muted)] hover:text-[var(--cm-text-primary)] rounded cursor-pointer"
+            >
+              <Edit3 className="w-4 h-4" />
+            </button>
+          )}
+          {!isCancelled && (
+            <button
+              type="button"
+              disabled={isCancelling}
+              onClick={() => onCancelSale(sale)}
+              title={isCancelling ? 'Cancelling sale...' : 'Cancel sale and restore stock'}
+              aria-label={`Cancel ${sale.saleNumber}`}
+              className="inline-flex items-center gap-1 p-1.5 text-[var(--cm-text-muted)] hover:text-[var(--cm-danger)] rounded cursor-pointer disabled:opacity-50"
+            >
+              <Ban className="w-4 h-4" />
+              {isCancelling && (
+                <span className="text-xs font-medium text-[var(--cm-danger)]">Cancelling...</span>
+              )}
+            </button>
+          )}
+        </div>
+      </td>
+    </tr>
+  );
+});
+
+interface CustomerListRowProps {
+  customer: Customer;
+  isExpanded: boolean;
+  isDeleting: boolean;
+  onToggleExpand: (customerId: string) => void;
+  onOpenLedger: (customer: Customer) => void;
+  onOpenCollect: (customer: Customer, preselectedSaleId?: string) => void;
+  onOpenEdit: (customer: Customer) => void;
+  onDelete: (customer: Customer) => void;
+}
+
+const CustomerListRow = memo(function CustomerListRow({
+  customer,
+  isExpanded,
+  isDeleting,
+  onToggleExpand,
+  onOpenLedger,
+  onOpenCollect,
+  onOpenEdit,
+  onDelete,
+}: CustomerListRowProps) {
+  const outstanding = roundMoneyUp(Math.max(0, customer.outstandingBalance || 0));
+  const storeCredit = roundMoneyUp(Math.max(0, customer.creditBalance || 0));
+  const subtitleParts = [customer.phoneNormalized || customer.phone, customer.address].filter(Boolean);
+
+  return (
+    <CompactExpandableRow
+      dimmed={customer.isActive === false}
+      title={
+        <span className="flex items-center gap-1.5 truncate">
+          <span className="truncate">{customer.name}</span>
+          {customer.isActive === false && (
+            <span className="px-1.5 py-0.5 rounded bg-[var(--cm-bg-subtle)] text-[var(--cm-text-muted)] text-[10px] font-semibold">
+              Inactive
+            </span>
+          )}
+        </span>
+      }
+      subtitle={subtitleParts.join(' · ') || 'No contact on file'}
+      rightPrimary={
+        <span className={outstanding > 0 ? 'text-[var(--cm-warning)]' : 'text-[var(--cm-success)]'}>
+          {formatPKR(outstanding)}
+        </span>
+      }
+      rightSecondary={
+        storeCredit > 0
+          ? `Credit: ${formatPKR(storeCredit)}`
+          : outstanding > 0
+            ? 'Balance Due'
+            : 'Settled'
+      }
+      isExpanded={isExpanded}
+      onToggle={() => onToggleExpand(customer.id)}
+      expandedContent={
+        <div className="space-y-2.5 text-xs">
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+            <div>
+              <span className="text-[var(--cm-text-muted)]">Total Billed:</span>{' '}
+              <span className="font-mono-num font-semibold text-[var(--cm-text-primary)]">
+                {formatPKR(roundMoneyUp(customer.totalBilled || 0))}
+              </span>
+            </div>
+            <div>
+              <span className="text-[var(--cm-text-muted)]">Total Paid:</span>{' '}
+              <span className="font-mono-num font-semibold text-[var(--cm-success)]">
+                {formatPKR(roundMoneyUp(customer.totalPaid || 0))}
+              </span>
+            </div>
+            {storeCredit > 0 && (
+              <div>
+                <span className="text-[var(--cm-text-muted)]">Store Credit:</span>{' '}
+                <span className="font-mono-num font-semibold text-[var(--cm-info)]">
+                  {formatPKR(storeCredit)}
+                </span>
+              </div>
+            )}
+            {customer.creditLimit && customer.creditLimit > 0 ? (
+              <div>
+                <span className="text-[var(--cm-text-muted)]">Credit Limit:</span>{' '}
+                <span className="font-mono-num font-semibold text-[var(--cm-text-primary)]">
+                  {formatPKR(roundMoneyUp(customer.creditLimit))}
+                </span>
+              </div>
+            ) : null}
+          </div>
+          {customer.notes && (
+            <p className="text-[11px] text-[var(--cm-text-muted)]">Note: {customer.notes}</p>
+          )}
+          <div className="flex flex-wrap items-center justify-end gap-2">
+            <button
+              type="button"
+              onClick={() => onOpenLedger(customer)}
+              className="min-h-[36px] inline-flex items-center gap-1 px-2.5 py-1 text-xs font-semibold text-[var(--cm-text-primary)] cm-surface border border-[var(--cm-border)] hover:bg-[var(--cm-bg-hover)] rounded-lg cursor-pointer"
+            >
+              <BookOpen className="w-3.5 h-3.5" /> Ledger
+            </button>
+            {outstanding > 0 && (
+              <button
+                type="button"
+                onClick={() => onOpenCollect(customer)}
+                className="min-h-[36px] inline-flex items-center gap-1 px-2.5 py-1 text-xs font-semibold text-[var(--cm-accent-text)] cm-surface border border-[var(--cm-accent-border)] rounded-lg cursor-pointer"
+              >
+                <Wallet className="w-3.5 h-3.5" /> Collect
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => onOpenEdit(customer)}
+              className="min-h-[36px] inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium text-[var(--cm-text-secondary)] cm-surface border border-[var(--cm-border)] hover:bg-[var(--cm-bg-hover)] rounded-lg cursor-pointer"
+            >
+              <Edit3 className="w-3.5 h-3.5" /> Edit
+            </button>
+            <button
+              type="button"
+              disabled={isDeleting}
+              onClick={() => onDelete(customer)}
+              className="min-h-[36px] inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium text-[var(--cm-danger)] bg-[var(--cm-danger-soft)] border border-[var(--cm-danger-border)] rounded-lg cursor-pointer disabled:opacity-50"
+            >
+              <Trash2 className="w-3.5 h-3.5" /> {isDeleting ? 'Deleting...' : 'Delete'}
+            </button>
+          </div>
+        </div>
+      }
+    />
+  );
+});
+
+interface EditSaleLineRowProps {
+  row: LineFormRow;
+  rowProd?: Product;
+  allowedUnits: ReturnType<typeof getAllowedSaleUnits>;
+  searchableItems: SearchableProductItem[];
+  allowStockOverride: boolean;
+  disableRemove: boolean;
+  onSelectProduct: (rowKey: string, item: SearchableProductItem) => void;
+  onRefreshCatalog: () => Promise<void>;
+  onChangeUnit: (rowKey: string, unitName: string) => void;
+  onOpenKeypad: (rowKey: string) => void;
+  onChangePrice: (rowKey: string, value: string) => void;
+  onBlurPrice: (rowKey: string, rawValue: string) => void;
+  onRemove: (rowKey: string) => void;
+}
+
+const EditSaleLineRow = memo(function EditSaleLineRow({
+  row,
+  rowProd,
+  allowedUnits,
+  searchableItems,
+  allowStockOverride,
+  disableRemove,
+  onSelectProduct,
+  onRefreshCatalog,
+  onChangeUnit,
+  onOpenKeypad,
+  onChangePrice,
+  onBlurPrice,
+  onRemove,
+}: EditSaleLineRowProps) {
+  const displayUnit = row.unitName || (rowProd ? getEffectiveBaseUnit(rowProd) : 'Piece');
+  const qty = Math.max(0, roundStockQty(Number(row.quantity) || 0));
+  const price = Math.max(0, roundMoneyUp(Number(row.salePricePerUnit) || 0));
+  const lineTotal = roundMoneyUp(qty * price);
+
+  return (
+    <div className="p-2.5 cm-subtle border border-[var(--cm-border)] rounded-xl space-y-2">
+      <div className="grid grid-cols-1 sm:grid-cols-12 gap-2 items-end">
+        <div className="sm:col-span-5">
+          <label className="block text-[10px] font-medium text-[var(--cm-text-muted)] mb-1">
+            Product
+          </label>
+          <SearchableProductSelector
+            mode="inline"
+            items={searchableItems}
+            selectedProductId={row.productId}
+            allowOutOfStock={allowStockOverride}
+            onSelect={(item) => onSelectProduct(row.key, item)}
+            onRefreshCatalog={onRefreshCatalog}
+          />
+        </div>
+
+        <div className="sm:col-span-2">
+          <label className="block text-[10px] font-medium text-[var(--cm-text-muted)] mb-1">
+            Unit
+          </label>
+          <select
+            value={displayUnit}
+            disabled={!rowProd || allowedUnits.length <= 1}
+            onChange={(e) => onChangeUnit(row.key, e.target.value)}
+            className="cm-input w-full min-h-[38px] px-2 py-1.5 text-xs border rounded-lg disabled:opacity-60"
+          >
+            {allowedUnits.length === 0 ? (
+              <option value={displayUnit}>{displayUnit}</option>
+            ) : (
+              allowedUnits.map((u) => (
+                <option key={u.unitName} value={u.unitName}>
+                  {u.unitName}
+                </option>
+              ))
+            )}
+          </select>
+        </div>
+
+        <div className="sm:col-span-2">
+          <label className="block text-[10px] font-medium text-[var(--cm-text-muted)] mb-1">
+            Qty
+          </label>
+          <button
+            type="button"
+            onClick={() => onOpenKeypad(row.key)}
+            className="cm-input w-full min-h-[38px] px-2.5 py-1.5 text-xs font-mono-num font-semibold border rounded-lg flex items-center justify-between gap-1 cursor-pointer hover:border-[var(--cm-accent)]"
+          >
+            <span>{row.quantity || '1'}</span>
+            <Grid3X3 className="w-3.5 h-3.5 text-[var(--cm-text-muted)] shrink-0" />
+          </button>
+        </div>
+
+        <div className="sm:col-span-2">
+          <label className="block text-[10px] font-medium text-[var(--cm-text-muted)] mb-1">
+            Price ({displayUnit})
+          </label>
+          <input
+            type="number"
+            min={0}
+            step="0.01"
+            value={row.salePricePerUnit}
+            onChange={(e) => onChangePrice(row.key, e.target.value)}
+            onBlur={(e) => onBlurPrice(row.key, e.target.value)}
+            className="cm-input w-full min-h-[38px] px-2.5 py-1.5 text-xs font-mono-num border rounded-lg"
+          />
+        </div>
+
+        <div className="sm:col-span-1 flex items-center justify-between sm:justify-end gap-2">
+          <span className="sm:hidden text-xs font-mono-num font-semibold text-[var(--cm-text-primary)]">
+            {formatPKR(lineTotal)}
+          </span>
+          <button
+            type="button"
+            disabled={disableRemove}
+            onClick={() => onRemove(row.key)}
+            aria-label="Remove edit product row"
+            className="min-h-[38px] min-w-[38px] flex items-center justify-center text-[var(--cm-text-muted)] hover:text-[var(--cm-danger)] disabled:opacity-40 rounded-lg cursor-pointer"
+          >
+            <Trash2 className="w-4 h-4" />
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+});
+
 export function SalesPage() {
   const { user, shopId } = useAuth();
   const activeShopId = shopId || user?.uid || '';
@@ -282,6 +861,10 @@ export function SalesPage() {
   const [filterPaymentStatus, setFilterPaymentStatus] = useState<'' | 'paid' | 'unpaid'>('');
   const [showMobileFilters, setShowMobileFilters] = useState(false);
   const [expandedHistoryId, setExpandedHistoryId] = useState<string | null>(null);
+  const expandedHistoryIdRef = useRef<string | null>(null);
+  useEffect(() => {
+    expandedHistoryIdRef.current = expandedHistoryId;
+  }, [expandedHistoryId]);
   const [filterPayment, setFilterPayment] = useState<'' | PaymentMethod>('');
   const [filterStaffId, setFilterStaffId] = useState('');
   const [filterWhatsappOnly, setFilterWhatsappOnly] = useState(false);
@@ -333,6 +916,7 @@ export function SalesPage() {
 
   // Customers & Receivables Management State
   const [customerSearch, setCustomerSearch] = useState('');
+  const deferredCustomerSearch = useDeferredValue(customerSearch);
   const [expandedCustomerId, setExpandedCustomerId] = useState<string | null>(null);
   const [customerModal, setCustomerModal] = useState<{ open: boolean; editing: Customer | null }>({
     open: false,
@@ -348,6 +932,7 @@ export function SalesPage() {
   const custModalLockRef = useRef(false);
   const [custModalError, setCustModalError] = useState<string | null>(null);
   const [deletingCustId, setDeletingCustId] = useState<string | null>(null);
+  const deletingCustIdRef = useRef<string | null>(null);
 
   // Collect Receivable Payment Modal State
   const [collectModal, setCollectModal] = useState<{
@@ -558,7 +1143,7 @@ export function SalesPage() {
     catalog: searchableItems,
   });
 
-  const handleRefreshCatalog = async () => {
+  const handleRefreshCatalog = useCallback(async () => {
     if (!activeShopId) return;
     const fetched = await queryProductsFromDatabase({
       shopId: activeShopId,
@@ -566,7 +1151,7 @@ export function SalesPage() {
       maxDocs: 1000,
     });
     setDbFallbackItems(fetched);
-  };
+  }, [activeShopId]);
 
   const saleItemsBySaleId = useMemo(() => {
     const map = new Map<string, SaleItem[]>();
@@ -1442,30 +2027,89 @@ export function SalesPage() {
     }
   };
 
-  const openEditModal = async (sale: Sale) => {
-    const initialItems = saleItemsBySaleId.get(sale.id) || [];
-    const resolvedPay = resolveSaleDue(sale);
-    setEditingSale(sale);
-    setEditDate(sale.saleDate);
-    setEditSaleType(getEffectiveSaleType(sale.saleType));
-    setEditPayment(sale.paymentMethod);
-    setEditCustomerId(sale.customerId || '');
-    setEditPaymentMode(resolvedPay.status);
-    setEditAmountPaid(resolvedPay.status === 'unpaid' && resolvedPay.paid > 0 ? String(resolvedPay.paid) : '');
-    setEditWhatsapp(sale.customerWhatsappNormalized || sale.customerWhatsapp || '');
-    setEditNotes(sale.notes);
-    setEditRows(mapSaleItemsToFormRows(initialItems));
-    setEditError(null);
-    if (sale.itemCount > 0 && initialItems.length < sale.itemCount) {
-      const fullItems = await ensureSaleItemsLoaded(sale);
-      setEditingSale((current) => {
-        if (current?.id === sale.id) {
-          setEditRows(mapSaleItemsToFormRows(fullItems));
-        }
-        return current;
-      });
-    }
-  };
+  const openEditModal = useCallback(
+    async (sale: Sale) => {
+      const initialItems = saleItemsBySaleId.get(sale.id) || [];
+      const resolvedPay = resolveSaleDue(sale);
+      setEditingSale(sale);
+      setEditDate(sale.saleDate);
+      setEditSaleType(getEffectiveSaleType(sale.saleType));
+      setEditPayment(sale.paymentMethod);
+      setEditCustomerId(sale.customerId || '');
+      setEditPaymentMode(resolvedPay.status);
+      setEditAmountPaid(
+        resolvedPay.status === 'unpaid' && resolvedPay.paid > 0 ? String(resolvedPay.paid) : ''
+      );
+      setEditWhatsapp(sale.customerWhatsappNormalized || sale.customerWhatsapp || '');
+      setEditNotes(sale.notes);
+      setEditRows(mapSaleItemsToFormRows(initialItems));
+      setEditError(null);
+      if (sale.itemCount > 0 && initialItems.length < sale.itemCount) {
+        const fullItems = await ensureSaleItemsLoaded(sale);
+        setEditingSale((current) => {
+          if (current?.id === sale.id) {
+            setEditRows(mapSaleItemsToFormRows(fullItems));
+          }
+          return current;
+        });
+      }
+    },
+    [saleItemsBySaleId, mapSaleItemsToFormRows, ensureSaleItemsLoaded]
+  );
+
+  const handleSelectEditRowProduct = useCallback(
+    (rowKey: string, item: SearchableProductItem) => {
+      const picked = productMap.get(item.id);
+      const source = picked || item;
+      const def = getDefaultSaleUnit(source);
+      const meta = getSaleUnitRuleMeta(source, def.unitName, editSaleType);
+      setEditRows((prev) =>
+        prev.map((r) =>
+          r.key === rowKey
+            ? {
+                ...r,
+                productId: item.id,
+                unitName: meta.unitName,
+                conversionFactor: meta.conversionQty || 1,
+                salePricePerUnit: String(roundMoneyUp(meta.unitPrice)),
+              }
+            : r
+        )
+      );
+    },
+    [productMap, editSaleType]
+  );
+
+  const handleChangeEditRowUnit = useCallback(
+    (rowKey: string, unitName: string) => handleChangeRowUnit('edit', rowKey, unitName),
+    [handleChangeRowUnit]
+  );
+
+  const handleOpenEditRowKeypad = useCallback((rowKey: string) => {
+    setKeypadTarget({ scope: 'edit', rowKey });
+  }, []);
+
+  const handleChangeEditRowPrice = useCallback((rowKey: string, value: string) => {
+    setEditRows((prev) =>
+      prev.map((r) => (r.key === rowKey ? { ...r, salePricePerUnit: value } : r))
+    );
+  }, []);
+
+  const handleBlurEditRowPrice = useCallback((rowKey: string, rawValue: string) => {
+    const raw = rawValue.trim();
+    if (!raw) return;
+    const num = Number(raw);
+    if (!Number.isFinite(num) || num < 0) return;
+    setEditRows((prev) =>
+      prev.map((r) =>
+        r.key === rowKey ? { ...r, salePricePerUnit: String(roundMoneyUp(num)) } : r
+      )
+    );
+  }, []);
+
+  const handleRemoveEditRow = useCallback((rowKey: string) => {
+    setEditRows((prev) => prev.filter((r) => r.key !== rowKey));
+  }, []);
 
   const handleSaveEdit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -1624,65 +2268,80 @@ export function SalesPage() {
     }
   };
 
-  const handleCancelSale = async (sale: Sale) => {
-    if (!activeShopId || cancellingSaleIdRef.current) return;
-    setFormError(null);
-    cancellingSaleIdRef.current = sale.id;
-    setCancellingSaleId(sale.id);
-    try {
-      await cancelSale(activeShopId, sale, 'Cancelled from sales history');
-      if (sale.saleDate < hotWindowCutoffIso) {
-        await syncHistoricalSaleRecord(sale.id);
+  const handleCancelSale = useCallback(
+    async (sale: Sale) => {
+      if (!activeShopId || cancellingSaleIdRef.current) return;
+      setFormError(null);
+      cancellingSaleIdRef.current = sale.id;
+      setCancellingSaleId(sale.id);
+      try {
+        await cancelSale(activeShopId, sale, 'Cancelled from sales history');
+        if (sale.saleDate < hotWindowCutoffIso) {
+          await syncHistoricalSaleRecord(sale.id);
+        }
+        const autoSyncOn = sheetsSync?.integration?.autoSyncEnabled !== false;
+        if (sheetsSync?.sheetsAuthorized && autoSyncOn) {
+          showToast({
+            title: 'Sale cancelled',
+            tone: 'success',
+            message: `${sale.saleNumber} cancelled, stock restored, and Google Sheets update queued.`,
+          });
+        } else if (sheetsSync?.sheetsAuthorized && !autoSyncOn) {
+          showToast({
+            title: 'Sale cancelled',
+            tone: 'success',
+            message: `${sale.saleNumber} cancelled and stock restored. Auto-sync is paused.`,
+            actionLabel: 'Sync Sheet Now',
+            onAction: () => {
+              void sheetsSync
+                .syncNow([
+                  'Products',
+                  'Inventory',
+                  'Sales',
+                  'Sales Details',
+                  'Stock Movements',
+                  'Daily Summary',
+                  'Monthly Summary',
+                  'Staff Performance',
+                  ...(sale.customerId ? (['Customers'] as const) : []),
+                ])
+                .catch(() => undefined);
+            },
+          });
+        } else {
+          showToast({
+            title: 'Sale cancelled',
+            tone: 'success',
+            message: `${sale.saleNumber} cancelled and inventory restored.`,
+          });
+        }
+      } catch (err) {
+        const msg = getSafeUserErrorMessage(err, 'Failed to cancel sale.');
+        setFormError(msg);
+        showToast({
+          title: 'Cancel failed',
+          tone: 'error',
+          message: msg,
+        });
+      } finally {
+        cancellingSaleIdRef.current = null;
+        setCancellingSaleId(null);
       }
-      const autoSyncOn = sheetsSync?.integration?.autoSyncEnabled !== false;
-      if (sheetsSync?.sheetsAuthorized && autoSyncOn) {
-        showToast({
-          title: 'Sale cancelled',
-          tone: 'success',
-          message: `${sale.saleNumber} cancelled, stock restored, and Google Sheets update queued.`,
-        });
-      } else if (sheetsSync?.sheetsAuthorized && !autoSyncOn) {
-        showToast({
-          title: 'Sale cancelled',
-          tone: 'success',
-          message: `${sale.saleNumber} cancelled and stock restored. Auto-sync is paused.`,
-          actionLabel: 'Sync Sheet Now',
-          onAction: () => {
-            void sheetsSync
-              .syncNow([
-                'Products',
-                'Inventory',
-                'Sales',
-                'Sales Details',
-                'Stock Movements',
-                'Daily Summary',
-                'Monthly Summary',
-                'Staff Performance',
-                ...(sale.customerId ? (['Customers'] as const) : []),
-              ])
-              .catch(() => undefined);
-          },
-        });
-      } else {
-        showToast({
-          title: 'Sale cancelled',
-          tone: 'success',
-          message: `${sale.saleNumber} cancelled and inventory restored.`,
-        });
+    },
+    [activeShopId, hotWindowCutoffIso, syncHistoricalSaleRecord, sheetsSync, showToast]
+  );
+
+  const handleToggleHistoryExpand = useCallback(
+    (sale: Sale) => {
+      const willExpand = expandedHistoryIdRef.current !== sale.id;
+      expandedHistoryIdRef.current = willExpand ? sale.id : null;
+      setExpandedHistoryId(willExpand ? sale.id : null);
+      if (willExpand) {
+        void ensureSaleItemsLoaded(sale);
       }
-    } catch (err) {
-      const msg = getSafeUserErrorMessage(err, 'Failed to cancel sale.');
-      setFormError(msg);
-      showToast({
-        title: 'Cancel failed',
-        tone: 'error',
-        message: msg,
-      });
-    } finally {
-      cancellingSaleIdRef.current = null;
-      setCancellingSaleId(null);
-    }
-  };
+    },
+    [ensureSaleItemsLoaded]
+  );
 
   const openDetailModal = useCallback(
     async (sale: Sale) => {
@@ -1856,7 +2515,7 @@ export function SalesPage() {
   useEffect(() => {
     setHistoryRenderLimit(SALES_HISTORY_PAGE_SIZE);
   }, [
-    searchTerm,
+    deferredSearchTerm,
     filterFrom,
     filterTo,
     filterPayment,
@@ -1871,6 +2530,177 @@ export function SalesPage() {
     () => filteredSales.slice(0, historyRenderLimit),
     [filteredSales, historyRenderLimit]
   );
+
+  const filteredCustomers = useMemo(() => {
+    const custQuery = deferredCustomerSearch.trim().toLowerCase();
+    if (!custQuery) return customers;
+    return customers.filter(
+      (c) =>
+        c.name.toLowerCase().includes(custQuery) ||
+        (c.phone || '').toLowerCase().includes(custQuery) ||
+        (c.address || '').toLowerCase().includes(custQuery)
+    );
+  }, [customers, deferredCustomerSearch]);
+
+  const { totalOutstanding, creditAccountCount } = useMemo(() => {
+    let outstandingSum = 0;
+    let openAccounts = 0;
+    for (const c of customers) {
+      const bal = roundMoneyUp(Math.max(0, c.outstandingBalance || 0));
+      outstandingSum = roundMoneyUp(outstandingSum + bal);
+      if (bal > 0) openAccounts += 1;
+    }
+    return { totalOutstanding: outstandingSum, creditAccountCount: openAccounts };
+  }, [customers]);
+
+  const recentCustomerPayments = useMemo(
+    () => customerPayments.slice(0, 20),
+    [customerPayments]
+  );
+
+  const openAddCustomer = useCallback(() => {
+    setCustomerModal({ open: true, editing: null });
+    setCustNameInput('');
+    setCustPhoneInput('');
+    setCustAddressInput('');
+    setCustCreditLimitInput('');
+    setCustNotesInput('');
+    setCustIsActiveInput(true);
+    setCustModalError(null);
+  }, []);
+
+  const openEditCustomer = useCallback((c: Customer) => {
+    setCustomerModal({ open: true, editing: c });
+    setCustNameInput(c.name);
+    setCustPhoneInput(c.phone || '');
+    setCustAddressInput(c.address || '');
+    setCustCreditLimitInput(c.creditLimit && c.creditLimit > 0 ? String(c.creditLimit) : '');
+    setCustNotesInput(c.notes || '');
+    setCustIsActiveInput(c.isActive !== false);
+    setCustModalError(null);
+  }, []);
+
+  const handleToggleCustomerExpand = useCallback((customerIdToToggle: string) => {
+    setExpandedCustomerId((cur) => (cur === customerIdToToggle ? null : customerIdToToggle));
+  }, []);
+
+  const handleSaveCustomerModal = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!activeShopId || custModalLockRef.current) return;
+    setCustModalError(null);
+    const rawLimit = custCreditLimitInput.trim() !== '' ? Number(custCreditLimitInput) : 0;
+    if (!Number.isFinite(rawLimit) || rawLimit < 0) {
+      setCustModalError('Credit limit cannot be negative.');
+      return;
+    }
+    custModalLockRef.current = true;
+    setSavingCustModal(true);
+    try {
+      const payload = {
+        name: custNameInput,
+        phone: custPhoneInput,
+        address: custAddressInput,
+        creditLimit: rawLimit > 0 ? rawLimit : 0,
+        notes: custNotesInput,
+        isActive: custIsActiveInput,
+      };
+      if (customerModal.editing) {
+        await updateCustomer(activeShopId, customerModal.editing.id, payload, {
+          existingCustomers: customers,
+        });
+        showToast({ title: 'Customer updated', message: custNameInput.trim(), tone: 'success' });
+      } else {
+        await createCustomer(activeShopId, payload, { existingCustomers: customers });
+        showToast({ title: 'Customer added', message: custNameInput.trim(), tone: 'success' });
+      }
+      setCustomerModal({ open: false, editing: null });
+    } catch (err) {
+      setCustModalError(getSafeUserErrorMessage(err, 'Failed to save customer.'));
+    } finally {
+      custModalLockRef.current = false;
+      setSavingCustModal(false);
+    }
+  };
+
+  const handleDeleteCust = useCallback(
+    async (c: Customer) => {
+      if (!activeShopId || deletingCustIdRef.current) return;
+      const hasLinkedRecords =
+        sales.some((s) => s.customerId === c.id) ||
+        customerPayments.some((p) => p.customerId === c.id);
+      deletingCustIdRef.current = c.id;
+      setDeletingCustId(c.id);
+      try {
+        await deleteCustomer(
+          activeShopId,
+          c.id,
+          hasLinkedRecords ? { hasLinkedRecords: true } : undefined
+        );
+        showToast({ title: 'Customer deleted', message: c.name, tone: 'info' });
+      } catch (err) {
+        showToast({
+          title: 'Cannot delete customer',
+          message: getSafeUserErrorMessage(err, 'Delete blocked.'),
+          tone: 'warning',
+        });
+      } finally {
+        deletingCustIdRef.current = null;
+        setDeletingCustId(null);
+      }
+    },
+    [activeShopId, sales, customerPayments, showToast]
+  );
+
+  const openCollectPaymentModal = useCallback(
+    (customer: Customer, preselectedSaleId?: string) => {
+      collectRequestIdRef.current = null;
+      setCollectModal({ customer, preselectedSaleId });
+      setCollectSaleId(preselectedSaleId || '');
+      setCollectDate(todayIso);
+      setCollectMethod('Cash');
+      const dueTarget = preselectedSaleId
+        ? resolveSaleDue(sales.find((s) => s.id === preselectedSaleId) || ({} as Sale)).due
+        : roundMoneyUp(Math.max(0, customer.outstandingBalance || 0));
+      setCollectAmount(dueTarget > 0 ? String(dueTarget) : '');
+      setCollectNotes('');
+      setCollectError(null);
+    },
+    [sales, todayIso]
+  );
+
+  const handleSubmitCollectPayment = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!activeShopId || !collectModal || collectLockRef.current) return;
+    setCollectError(null);
+    const reqId = collectRequestIdRef.current || createRequestToken('cpay');
+    collectRequestIdRef.current = reqId;
+    collectLockRef.current = true;
+    setSavingCollect(true);
+    try {
+      await recordCustomerPayment(activeShopId, {
+        customerId: collectModal.customer.id,
+        paymentDate: collectDate,
+        amount: Number(collectAmount),
+        paymentMethod: collectMethod,
+        saleId: collectSaleId || undefined,
+        notes: collectNotes,
+        clientRequestId: reqId,
+        recordedBy: user?.email || user?.displayName || 'Owner',
+      });
+      collectRequestIdRef.current = null;
+      showToast({
+        title: 'Payment collected',
+        message: `${collectModal.customer.name} · ${formatPKR(roundMoneyUp(Number(collectAmount) || 0))}`,
+        tone: 'success',
+      });
+      setCollectModal(null);
+    } catch (err) {
+      setCollectError(getSafeUserErrorMessage(err, 'Failed to collect payment.'));
+    } finally {
+      collectLockRef.current = false;
+      setSavingCollect(false);
+    }
+  };
 
   const handleExportCustomerContactsCsv = () => {
     const contacts = filteredSales.filter((s) => Boolean(s.customerWhatsapp?.trim()));
@@ -1929,12 +2759,6 @@ export function SalesPage() {
       tone: 'success',
       message: `Exported ${formatNumber(contacts.length)} customer WhatsApp contact records.`,
     });
-  };
-
-  const formatSaleItemQty = (item: SaleItem) => {
-    const qty = item.unitQuantity ?? item.quantity;
-    const unit = item.unitName ? ` ${item.unitName}` : '';
-    return `${formatNumber(qty)}${unit}`;
   };
 
   return (
@@ -2620,186 +3444,24 @@ export function SalesPage() {
               <div className="divide-y divide-[var(--cm-border)]">
                 {visibleHistorySales.map((sale) => {
                   const items = saleItemsBySaleId.get(sale.id) || [];
-                  const isCancelled = sale.status === 'cancelled';
-                  const sType = getEffectiveSaleType(sale.saleType);
                   const payInfo = resolveSaleDue(sale);
-                  const netProfit = getNetSaleProfit(sale);
                   const hasReturns = payInfo.returnedAmount > 0;
                   const linkedCustomer = sale.customerId ? customerMap.get(sale.customerId) : undefined;
                   const hasCollections = collectedPaymentSaleIds.has(sale.id) || hasReturns;
                   return (
-                    <CompactExpandableRow
+                    <SalesHistoryMobileRow
                       key={sale.id}
-                      dimmed={isCancelled}
-                      title={
-                        <span className="flex items-center gap-1.5 truncate">
-                          <span className="font-mono-num">{sale.saleNumber}</span>
-                          <span
-                            className={`px-1.5 py-0.2 rounded text-[10px] font-semibold uppercase ${
-                              sType === 'wholesale'
-                                ? 'bg-[var(--cm-accent-soft)] text-[var(--cm-accent-text)]'
-                                : 'bg-[var(--cm-bg-subtle)] text-[var(--cm-text-secondary)]'
-                            }`}
-                          >
-                            {sType === 'wholesale' ? 'WS' : 'RT'}
-                          </span>
-                          {hasReturns && (
-                            <span className="px-1.5 py-0.2 rounded text-[10px] font-semibold bg-[var(--cm-warning-soft)] text-[var(--cm-warning)]">
-                              Returned
-                            </span>
-                          )}
-                          <span className="truncate font-normal text-[var(--cm-text-secondary)]">
-                            {items[0]?.productName || `${sale.itemCount} items`}
-                            {items.length > 1 ? ` +${items.length - 1}` : ''}
-                          </span>
-                        </span>
-                      }
-                      subtitle={`${sale.saleDateTime || formatDateDDMMYYYY(sale.saleDate)} · ${sale.customerName || 'Walk-in'} · ${sale.paymentMethod}`}
-                      rightPrimary={formatPKR(payInfo.netTotal)}
-                      rightSecondary={
-                        isCancelled ? (
-                          <span className="text-[var(--cm-danger)]">Cancelled</span>
-                        ) : payInfo.due > 0 ? (
-                          <span className="text-[var(--cm-warning)] font-semibold">
-                            Unpaid · Due {formatPKR(payInfo.due)}
-                          </span>
-                        ) : (
-                          <span className={netProfit >= 0 ? 'text-[var(--cm-success)]' : 'text-[var(--cm-danger)]'}>
-                            +{formatPKR(netProfit)}
-                          </span>
-                        )
-                      }
+                      sale={sale}
+                      items={items}
+                      linkedCustomer={linkedCustomer}
+                      hasCollections={hasCollections}
                       isExpanded={expandedHistoryId === sale.id}
-                      onToggle={() => {
-                        const willExpand = expandedHistoryId !== sale.id;
-                        setExpandedHistoryId(willExpand ? sale.id : null);
-                        if (willExpand) {
-                          void ensureSaleItemsLoaded(sale);
-                        }
-                      }}
-                      expandedContent={
-                        <div className="space-y-2">
-                          <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-[var(--cm-text-secondary)]">
-                            <span>
-                              Recorded by: <strong>{formatSaleSellerLabel(sale)}</strong>
-                              {' · '}
-                              <span className="capitalize">{sType}</span>
-                              {sale.customerName ? ` · Customer: ${sale.customerName}` : ''}
-                            </span>
-                            <span
-                              className={
-                                isCancelled
-                                  ? 'text-[var(--cm-danger)] font-semibold'
-                                  : payInfo.status === 'paid'
-                                    ? 'text-[var(--cm-success)] font-semibold'
-                                    : 'text-[var(--cm-warning)] font-semibold'
-                              }
-                            >
-                              {isCancelled
-                                ? 'Cancelled'
-                                : payInfo.status === 'paid'
-                                  ? 'Paid'
-                                  : payInfo.isLegacyPartial
-                                    ? `Unpaid (Paid ${formatPKR(payInfo.paid)} · Due ${formatPKR(payInfo.due)})`
-                                    : `Unpaid (Due ${formatPKR(payInfo.due)})`}
-                            </span>
-                          </div>
-                          {hasReturns && (
-                            <div className="text-[11px] font-mono-num text-[var(--cm-warning)]">
-                              Orig {formatPKR(payInfo.total)} · Returned -{formatPKR(payInfo.returnedAmount)} · Net{' '}
-                              {formatPKR(payInfo.netTotal)}
-                            </div>
-                          )}
-                          <div className="space-y-1 cm-surface border rounded-lg p-2">
-                            {items.map((item) => (
-                              <div
-                                key={item.id}
-                                className="flex items-center justify-between gap-2 text-xs"
-                              >
-                                <span className="truncate text-[var(--cm-text-primary)]">
-                                  {item.productName}{' '}
-                                  <span className="text-[var(--cm-text-muted)] font-mono-num">
-                                    ×{formatSaleItemQty(item)}
-                                  </span>
-                                </span>
-                                <span className="font-mono-num font-semibold text-[var(--cm-text-primary)] shrink-0">
-                                  {formatPKR(item.lineTotal)}
-                                </span>
-                              </div>
-                            ))}
-                          </div>
-                          {sale.customerWhatsapp && (
-                            <p className="text-[11px] text-[var(--cm-text-secondary)]">
-                              WhatsApp: <span className="font-mono-num font-medium">{sale.customerWhatsapp}</span>
-                            </p>
-                          )}
-                          {sale.notes && (
-                            <p className="text-[11px] text-[var(--cm-text-muted)]">Note: {sale.notes}</p>
-                          )}
-                          {!isCancelled && (
-                            <div className="flex flex-wrap items-center justify-end gap-2 pt-1">
-                              <button
-                                type="button"
-                                onClick={() => void openDetailModal(sale)}
-                                className="min-h-[36px] px-3 py-1.5 text-xs font-semibold text-[var(--cm-accent-text)] bg-[var(--cm-accent-soft)] border border-[var(--cm-accent-border)] rounded-lg inline-flex items-center gap-1.5 cursor-pointer"
-                              >
-                                <RotateCcw className="w-3.5 h-3.5" />
-                                <span>Details / Return</span>
-                              </button>
-                              {payInfo.due > 0 && linkedCustomer && (
-                                <button
-                                  type="button"
-                                  onClick={() => {
-                                    collectRequestIdRef.current = null;
-                                    setCollectModal({
-                                      customer: linkedCustomer,
-                                      preselectedSaleId: sale.id,
-                                    });
-                                    setCollectSaleId(sale.id);
-                                    setCollectDate(todayIso);
-                                    setCollectMethod('Cash');
-                                    setCollectAmount(String(payInfo.due));
-                                    setCollectNotes('');
-                                    setCollectError(null);
-                                  }}
-                                  className="min-h-[36px] px-3 py-1.5 text-xs font-semibold text-white bg-[var(--cm-accent)] hover:bg-[var(--cm-accent-hover)] rounded-lg inline-flex items-center gap-1.5 cursor-pointer"
-                                >
-                                  <Wallet className="w-3.5 h-3.5" />
-                                  <span>Collect Payment</span>
-                                </button>
-                              )}
-                              <button
-                                type="button"
-                                disabled={hasCollections}
-                                title={
-                                  hasCollections
-                                    ? 'Locked after customer payment collection or sales return'
-                                    : 'Edit sale'
-                                }
-                                onClick={() => openEditModal(sale)}
-                                className="min-h-[36px] px-3 py-1.5 text-xs font-medium text-[var(--cm-text-secondary)] cm-surface border hover:bg-[var(--cm-bg-hover)] disabled:opacity-40 rounded-lg inline-flex items-center gap-1.5 cursor-pointer"
-                              >
-                                <Edit3 className="w-3.5 h-3.5" />
-                                <span>Edit</span>
-                              </button>
-                              <button
-                                type="button"
-                                disabled={cancellingSaleId === sale.id || hasCollections}
-                                title={
-                                  hasCollections
-                                    ? 'Locked after customer payment collection or sales return'
-                                    : 'Cancel sale'
-                                }
-                                onClick={() => void handleCancelSale(sale)}
-                                className="min-h-[36px] px-3 py-1.5 text-xs font-medium text-[var(--cm-danger)] bg-[var(--cm-danger-soft)] border border-[var(--cm-danger-border)] rounded-lg inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-40"
-                              >
-                                <Ban className="w-3.5 h-3.5" />
-                                <span>{cancellingSaleId === sale.id ? 'Cancelling...' : 'Cancel Sale'}</span>
-                              </button>
-                            </div>
-                          )}
-                        </div>
-                      }
+                      isCancelling={cancellingSaleId === sale.id}
+                      onToggleExpand={handleToggleHistoryExpand}
+                      onOpenDetail={openDetailModal}
+                      onOpenCollect={openCollectPaymentModal}
+                      onOpenEdit={openEditModal}
+                      onCancelSale={handleCancelSale}
                     />
                   );
                 })}
@@ -2827,13 +3489,7 @@ export function SalesPage() {
                   <tbody className="divide-y divide-[var(--cm-border)] text-xs sm:text-sm">
                     {visibleHistorySales.map((sale) => {
                       const items = saleItemsBySaleId.get(sale.id) || [];
-                      const summaryText = items
-                        .map((i) => `${i.productName} ×${formatSaleItemQty(i)}`)
-                        .join(', ');
-                      const isCancelled = sale.status === 'cancelled';
-                      const sType = getEffectiveSaleType(sale.saleType);
                       const payInfo = resolveSaleDue(sale);
-                      const netProfit = getNetSaleProfit(sale);
                       const hasReturns = payInfo.returnedAmount > 0;
                       const linkedCustomer = sale.customerId
                         ? customerMap.get(sale.customerId)
@@ -2841,163 +3497,18 @@ export function SalesPage() {
                       const hasCollections = collectedPaymentSaleIds.has(sale.id) || hasReturns;
 
                       return (
-                        <tr key={sale.id} className={`hover:bg-[var(--cm-bg-hover)] ${isCancelled ? 'opacity-60' : ''}`}>
-                          <td className="py-2 px-3 font-mono-num text-xs whitespace-nowrap text-[var(--cm-text-secondary)]">
-                            {sale.saleDateTime || formatDateDDMMYYYY(sale.saleDate)}
-                          </td>
-                          <td className="py-2 px-3 font-mono-num text-xs font-medium text-[var(--cm-text-primary)] whitespace-nowrap">
-                            <div>{sale.saleNumber}</div>
-                            {hasReturns && (
-                              <div className="font-sans text-[10px] font-semibold text-[var(--cm-warning)]">
-                                Ret -{formatPKR(payInfo.returnedAmount)}
-                              </div>
-                            )}
-                          </td>
-                          <td className="py-2 px-3 text-xs whitespace-nowrap">
-                            <span
-                              className={`px-2 py-0.5 rounded font-semibold capitalize ${
-                                sType === 'wholesale'
-                                  ? 'bg-[var(--cm-accent-soft)] text-[var(--cm-accent-text)]'
-                                  : 'bg-[var(--cm-bg-subtle)] text-[var(--cm-text-secondary)]'
-                              }`}
-                            >
-                              {sType}
-                            </span>
-                          </td>
-                          <td className="py-2 px-3 text-xs text-[var(--cm-text-secondary)] whitespace-nowrap">
-                            <div>{sale.customerName || 'Walk-in'}</div>
-                            {sale.customerWhatsapp && (
-                              <div className="font-mono-num text-[11px] text-[var(--cm-text-muted)]">
-                                {sale.customerWhatsapp}
-                              </div>
-                            )}
-                          </td>
-                          <td className="py-2 px-3 text-xs font-medium text-[var(--cm-text-secondary)] whitespace-nowrap">
-                            {formatSaleSellerLabel(sale)}
-                          </td>
-                          <td className="py-2 px-3 text-[var(--cm-text-secondary)] max-w-xs truncate" title={summaryText}>
-                            {summaryText || `${sale.itemCount} items`}
-                          </td>
-                          <td className="py-2 px-3 text-xs text-[var(--cm-text-muted)] whitespace-nowrap">
-                            <div>{sale.paymentMethod}</div>
-                            {!isCancelled && payInfo.due > 0 && (
-                              <div className="text-[11px] font-mono-num font-semibold text-[var(--cm-warning)]">
-                                Due {formatPKR(payInfo.due)}
-                              </div>
-                            )}
-                          </td>
-                          <td className="py-2 px-3 text-right font-mono-num text-[var(--cm-text-primary)]">
-                            {formatNumber(Math.max(0, roundStockQty((sale.totalQuantity || 0) - (sale.returnedQuantity || 0))))}
-                          </td>
-                          <td className="py-2 px-3 text-right font-mono-num font-semibold text-[var(--cm-text-primary)] whitespace-nowrap">
-                            <div>{formatPKR(payInfo.netTotal)}</div>
-                            {hasReturns && (
-                              <div className="text-[10px] font-normal text-[var(--cm-text-muted)] line-through">
-                                {formatPKR(payInfo.total)}
-                              </div>
-                            )}
-                          </td>
-                          <td
-                            className={`py-2 px-3 text-right font-mono-num font-semibold whitespace-nowrap ${
-                              netProfit >= 0 ? 'text-[var(--cm-success)]' : 'text-[var(--cm-danger)]'
-                            }`}
-                          >
-                            {formatPKR(netProfit)}
-                          </td>
-                          <td className="py-2 px-3 text-xs font-semibold whitespace-nowrap">
-                            {isCancelled ? (
-                              <span className="text-[var(--cm-danger)]">Cancelled</span>
-                            ) : payInfo.status === 'paid' ? (
-                              <span className="text-[var(--cm-success)]">Paid</span>
-                            ) : (
-                              <div>
-                                <span className="text-[var(--cm-danger)]">Unpaid</span>
-                                {payInfo.paid > 0 && (
-                                  <div className="text-[10px] font-mono-num font-normal text-[var(--cm-text-muted)]">
-                                    Paid {formatPKR(payInfo.paid)}
-                                  </div>
-                                )}
-                              </div>
-                            )}
-                          </td>
-                          <td className="py-2 px-3 text-right whitespace-nowrap">
-                            {!isCancelled ? (
-                              <div className="inline-flex items-center gap-1">
-                                <button
-                                  type="button"
-                                  onClick={() => void openDetailModal(sale)}
-                                  className="px-2 py-1 text-[11px] font-semibold text-[var(--cm-text-primary)] bg-[var(--cm-bg-subtle)] hover:bg-[var(--cm-bg-hover)] border border-[var(--cm-border)] rounded inline-flex items-center gap-1 cursor-pointer"
-                                  title="View invoice details & record sales return"
-                                >
-                                  <RotateCcw className="w-3 h-3" />
-                                  <span>Return</span>
-                                </button>
-                                {payInfo.due > 0 && linkedCustomer && (
-                                  <button
-                                    type="button"
-                                    onClick={() => {
-                                      collectRequestIdRef.current = null;
-                                      setCollectModal({
-                                        customer: linkedCustomer,
-                                        preselectedSaleId: sale.id,
-                                      });
-                                      setCollectSaleId(sale.id);
-                                      setCollectDate(todayIso);
-                                      setCollectMethod('Cash');
-                                      setCollectAmount(String(payInfo.due));
-                                      setCollectNotes('');
-                                      setCollectError(null);
-                                    }}
-                                    className="px-2 py-1 text-[11px] font-semibold text-[var(--cm-accent-text)] bg-[var(--cm-accent-soft)] border border-[var(--cm-accent-border)] rounded cursor-pointer"
-                                    title="Collect receivable payment"
-                                  >
-                                    Collect
-                                  </button>
-                                )}
-                                <button
-                                  type="button"
-                                  disabled={hasCollections}
-                                  onClick={() => openEditModal(sale)}
-                                  className="p-1.5 text-[var(--cm-text-muted)] hover:text-[var(--cm-accent-text)] rounded cursor-pointer disabled:opacity-35"
-                                  title={
-                                    hasCollections
-                                      ? 'Locked after customer payment collection or sales return'
-                                      : 'Edit sale'
-                                  }
-                                >
-                                  <Edit3 className="w-4 h-4" />
-                                </button>
-                                <button
-                                  type="button"
-                                  disabled={cancellingSaleId === sale.id || hasCollections}
-                                  onClick={() => void handleCancelSale(sale)}
-                                  className="inline-flex items-center gap-1 p-1.5 text-[var(--cm-text-muted)] hover:text-[var(--cm-danger)] rounded cursor-pointer disabled:opacity-35"
-                                  title={
-                                    hasCollections
-                                      ? 'Locked after customer payment collection or sales return'
-                                      : cancellingSaleId === sale.id
-                                        ? 'Cancelling sale...'
-                                        : 'Cancel sale and restore stock'
-                                  }
-                                >
-                                  <Ban className="w-4 h-4" />
-                                  {cancellingSaleId === sale.id && (
-                                    <span className="text-xs font-medium text-[var(--cm-danger)]">Cancelling...</span>
-                                  )}
-                                </button>
-                              </div>
-                            ) : (
-                              <button
-                                type="button"
-                                onClick={() => void openDetailModal(sale)}
-                                className="p-1.5 text-[var(--cm-text-muted)] hover:text-[var(--cm-text-primary)] rounded cursor-pointer"
-                                title="View cancelled invoice details"
-                              >
-                                <Eye className="w-4 h-4" />
-                              </button>
-                            )}
-                          </td>
-                        </tr>
+                        <SalesHistoryDesktopRow
+                          key={sale.id}
+                          sale={sale}
+                          items={items}
+                          linkedCustomer={linkedCustomer}
+                          hasCollections={hasCollections}
+                          isCancelling={cancellingSaleId === sale.id}
+                          onOpenDetail={openDetailModal}
+                          onOpenCollect={openCollectPaymentModal}
+                          onOpenEdit={openEditModal}
+                          onCancelSale={handleCancelSale}
+                        />
                       );
                     })}
                   </tbody>
@@ -3047,375 +3558,126 @@ export function SalesPage() {
       </CompactSection>
 
       {/* Customers & Receivables */}
-      {(() => {
-        const custQuery = customerSearch.trim().toLowerCase();
-        const filteredCustomers = custQuery
-          ? customers.filter(
-              (c) =>
-                c.name.toLowerCase().includes(custQuery) ||
-                (c.phone || '').toLowerCase().includes(custQuery) ||
-                (c.address || '').toLowerCase().includes(custQuery)
-            )
-          : customers;
-        const totalOutstanding = customers.reduce(
-          (sum, c) => roundMoneyUp(sum + roundMoneyUp(Math.max(0, c.outstandingBalance || 0))),
-          0
-        );
-        const creditAccountCount = customers.filter(
-          (c) => roundMoneyUp(c.outstandingBalance || 0) > 0
-        ).length;
+      <CompactSection
+        title="Customers & Receivables"
+        summary={`${formatNumber(customers.length)} customers · ${formatPKR(totalOutstanding)} due`}
+        collapsible={true}
+        defaultOpen={false}
+        actions={
+          <button
+            type="button"
+            onClick={openAddCustomer}
+            className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-semibold text-white bg-[var(--cm-accent)] hover:bg-[var(--cm-accent-hover)] rounded-md cursor-pointer"
+          >
+            <Plus className="w-3.5 h-3.5" />
+            <span>Add Customer</span>
+          </button>
+        }
+      >
+        <div className="p-3 sm:p-4 border-b border-[var(--cm-border)] space-y-3">
+          <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5">
+            <div className="p-2.5 cm-subtle border rounded-lg">
+              <div className="text-[11px] text-[var(--cm-text-muted)]">Total Receivables</div>
+              <div className="text-sm sm:text-base font-bold font-mono-num text-[var(--cm-warning)]">
+                {formatPKR(totalOutstanding)}
+              </div>
+            </div>
+            <div className="p-2.5 cm-subtle border rounded-lg">
+              <div className="text-[11px] text-[var(--cm-text-muted)]">Open Credit Accounts</div>
+              <div className="text-sm sm:text-base font-bold font-mono-num text-[var(--cm-text-primary)]">
+                {formatNumber(creditAccountCount)} / {formatNumber(customers.length)}
+              </div>
+            </div>
+            <div className="col-span-2 sm:col-span-1 p-2.5 cm-subtle border rounded-lg">
+              <div className="text-[11px] text-[var(--cm-text-muted)]">Collected Payments</div>
+              <div className="text-sm sm:text-base font-bold font-mono-num text-[var(--cm-success)]">
+                {formatNumber(customerPayments.length)} recorded
+              </div>
+            </div>
+          </div>
 
-        const openAddCustomer = () => {
-          setCustomerModal({ open: true, editing: null });
-          setCustNameInput('');
-          setCustPhoneInput('');
-          setCustAddressInput('');
-          setCustCreditLimitInput('');
-          setCustNotesInput('');
-          setCustIsActiveInput(true);
-          setCustModalError(null);
-        };
+          <div className="relative">
+            <Search className="w-4 h-4 text-[var(--cm-text-muted)] absolute left-3 top-1/2 -translate-y-1/2" />
+            <input
+              type="text"
+              placeholder="Search customers by name, phone, or address..."
+              value={customerSearch}
+              onChange={(e) => setCustomerSearch(e.target.value)}
+              className="w-full min-h-[38px] pl-9 pr-3 py-1.5 text-xs sm:text-sm border cm-input rounded-lg focus:outline-none focus:border-[var(--cm-accent)]"
+            />
+          </div>
+        </div>
 
-        const openEditCustomer = (c: Customer) => {
-          setCustomerModal({ open: true, editing: c });
-          setCustNameInput(c.name);
-          setCustPhoneInput(c.phone || '');
-          setCustAddressInput(c.address || '');
-          setCustCreditLimitInput(c.creditLimit && c.creditLimit > 0 ? String(c.creditLimit) : '');
-          setCustNotesInput(c.notes || '');
-          setCustIsActiveInput(c.isActive !== false);
-          setCustModalError(null);
-        };
+        {filteredCustomers.length === 0 ? (
+          <div className="p-6 text-center text-xs sm:text-sm text-[var(--cm-text-muted)]">
+            No customers added yet. Add a wholesale or credit customer above or while saving a sale.
+          </div>
+        ) : (
+          <div className="divide-y divide-[var(--cm-border)]">
+            {filteredCustomers.map((cust) => (
+              <CustomerListRow
+                key={cust.id}
+                customer={cust}
+                isExpanded={expandedCustomerId === cust.id}
+                isDeleting={deletingCustId === cust.id}
+                onToggleExpand={handleToggleCustomerExpand}
+                onOpenLedger={openCustomerLedgerModal}
+                onOpenCollect={openCollectPaymentModal}
+                onOpenEdit={openEditCustomer}
+                onDelete={handleDeleteCust}
+              />
+            ))}
+          </div>
+        )}
 
-        const handleSaveCustomerModal = async (e: React.FormEvent) => {
-          e.preventDefault();
-          if (!activeShopId || custModalLockRef.current) return;
-          setCustModalError(null);
-          const rawLimit = custCreditLimitInput.trim() !== '' ? Number(custCreditLimitInput) : 0;
-          if (!Number.isFinite(rawLimit) || rawLimit < 0) {
-            setCustModalError('Credit limit cannot be negative.');
-            return;
-          }
-          custModalLockRef.current = true;
-          setSavingCustModal(true);
-          try {
-            const payload = {
-              name: custNameInput,
-              phone: custPhoneInput,
-              address: custAddressInput,
-              creditLimit: rawLimit > 0 ? rawLimit : 0,
-              notes: custNotesInput,
-              isActive: custIsActiveInput,
-            };
-            if (customerModal.editing) {
-              await updateCustomer(activeShopId, customerModal.editing.id, payload, {
-                existingCustomers: customers,
-              });
-              showToast({ title: 'Customer updated', message: custNameInput.trim(), tone: 'success' });
-            } else {
-              await createCustomer(activeShopId, payload, { existingCustomers: customers });
-              showToast({ title: 'Customer added', message: custNameInput.trim(), tone: 'success' });
-            }
-            setCustomerModal({ open: false, editing: null });
-          } catch (err) {
-            setCustModalError(getSafeUserErrorMessage(err, 'Failed to save customer.'));
-          } finally {
-            custModalLockRef.current = false;
-            setSavingCustModal(false);
-          }
-        };
-
-        const handleDeleteCust = async (c: Customer) => {
-          if (!activeShopId || deletingCustId) return;
-          const hasLinkedRecords =
-            sales.some((s) => s.customerId === c.id) ||
-            customerPayments.some((p) => p.customerId === c.id);
-          setDeletingCustId(c.id);
-          try {
-            await deleteCustomer(
-              activeShopId,
-              c.id,
-              hasLinkedRecords ? { hasLinkedRecords: true } : undefined
-            );
-            showToast({ title: 'Customer deleted', message: c.name, tone: 'info' });
-          } catch (err) {
-            showToast({
-              title: 'Cannot delete customer',
-              message: getSafeUserErrorMessage(err, 'Delete blocked.'),
-              tone: 'warning',
-            });
-          } finally {
-            setDeletingCustId(null);
-          }
-        };
-
-        const openCollectPaymentModal = (customer: Customer, preselectedSaleId?: string) => {
-          collectRequestIdRef.current = null;
-          setCollectModal({ customer, preselectedSaleId });
-          setCollectSaleId(preselectedSaleId || '');
-          setCollectDate(todayIso);
-          setCollectMethod('Cash');
-          const dueTarget = preselectedSaleId
-            ? resolveSaleDue(sales.find((s) => s.id === preselectedSaleId) || ({} as Sale)).due
-            : roundMoneyUp(Math.max(0, customer.outstandingBalance || 0));
-          setCollectAmount(dueTarget > 0 ? String(dueTarget) : '');
-          setCollectNotes('');
-          setCollectError(null);
-        };
-
-        const handleSubmitCollectPayment = async (e: React.FormEvent) => {
-          e.preventDefault();
-          if (!activeShopId || !collectModal || collectLockRef.current) return;
-          setCollectError(null);
-          const reqId = collectRequestIdRef.current || createRequestToken('cpay');
-          collectRequestIdRef.current = reqId;
-          collectLockRef.current = true;
-          setSavingCollect(true);
-          try {
-            await recordCustomerPayment(activeShopId, {
-              customerId: collectModal.customer.id,
-              paymentDate: collectDate,
-              amount: Number(collectAmount),
-              paymentMethod: collectMethod,
-              saleId: collectSaleId || undefined,
-              notes: collectNotes,
-              clientRequestId: reqId,
-              recordedBy: user?.email || user?.displayName || 'Owner',
-            });
-            collectRequestIdRef.current = null;
-            showToast({
-              title: 'Payment collected',
-              message: `${collectModal.customer.name} · ${formatPKR(roundMoneyUp(Number(collectAmount) || 0))}`,
-              tone: 'success',
-            });
-            setCollectModal(null);
-          } catch (err) {
-            setCollectError(getSafeUserErrorMessage(err, 'Failed to collect payment.'));
-          } finally {
-            collectLockRef.current = false;
-            setSavingCollect(false);
-          }
-        };
-
-        return (
-          <>
-            <CompactSection
-              title="Customers & Receivables"
-              summary={`${formatNumber(customers.length)} customers · ${formatPKR(totalOutstanding)} due`}
-              collapsible={true}
-              defaultOpen={false}
-              actions={
+        {customerPayments.length > 0 && (
+          <div className="border-t border-[var(--cm-border)] p-3 sm:p-4 space-y-2">
+            <div className="flex items-center justify-between">
+              <h3 className="text-xs font-semibold text-[var(--cm-text-secondary)]">
+                Recent Receivable Collections ({formatNumber(customerPayments.length)})
+              </h3>
+              {hasOlderCustomerPayments && (
                 <button
                   type="button"
-                  onClick={openAddCustomer}
-                  className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-semibold text-white bg-[var(--cm-accent)] hover:bg-[var(--cm-accent-hover)] rounded-md cursor-pointer"
+                  disabled={loadingOlderCustomerPayments}
+                  onClick={() => void loadOlderCustomerPayments()}
+                  className="text-xs font-medium text-[var(--cm-accent-text)] hover:underline cursor-pointer disabled:opacity-50"
                 >
-                  <Plus className="w-3.5 h-3.5" />
-                  <span>Add Customer</span>
+                  {loadingOlderCustomerPayments ? 'Loading...' : 'Load Older Payments'}
                 </button>
-              }
-            >
-              <div className="p-3 sm:p-4 border-b border-[var(--cm-border)] space-y-3">
-                <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5">
-                  <div className="p-2.5 cm-subtle border rounded-lg">
-                    <div className="text-[11px] text-[var(--cm-text-muted)]">Total Receivables</div>
-                    <div className="text-sm sm:text-base font-bold font-mono-num text-[var(--cm-warning)]">
-                      {formatPKR(totalOutstanding)}
-                    </div>
-                  </div>
-                  <div className="p-2.5 cm-subtle border rounded-lg">
-                    <div className="text-[11px] text-[var(--cm-text-muted)]">Open Credit Accounts</div>
-                    <div className="text-sm sm:text-base font-bold font-mono-num text-[var(--cm-text-primary)]">
-                      {formatNumber(creditAccountCount)} / {formatNumber(customers.length)}
-                    </div>
-                  </div>
-                  <div className="col-span-2 sm:col-span-1 p-2.5 cm-subtle border rounded-lg">
-                    <div className="text-[11px] text-[var(--cm-text-muted)]">Collected Payments</div>
-                    <div className="text-sm sm:text-base font-bold font-mono-num text-[var(--cm-success)]">
-                      {formatNumber(customerPayments.length)} recorded
-                    </div>
-                  </div>
-                </div>
-
-                <div className="relative">
-                  <Search className="w-4 h-4 text-[var(--cm-text-muted)] absolute left-3 top-1/2 -translate-y-1/2" />
-                  <input
-                    type="text"
-                    placeholder="Search customers by name, phone, or address..."
-                    value={customerSearch}
-                    onChange={(e) => setCustomerSearch(e.target.value)}
-                    className="w-full min-h-[38px] pl-9 pr-3 py-1.5 text-xs sm:text-sm border cm-input rounded-lg focus:outline-none focus:border-[var(--cm-accent)]"
-                  />
-                </div>
-              </div>
-
-              {filteredCustomers.length === 0 ? (
-                <div className="p-6 text-center text-xs sm:text-sm text-[var(--cm-text-muted)]">
-                  No customers added yet. Add a wholesale or credit customer above or while saving a sale.
-                </div>
-              ) : (
-                <div className="divide-y divide-[var(--cm-border)]">
-                  {filteredCustomers.map((cust) => {
-                    const outstanding = roundMoneyUp(Math.max(0, cust.outstandingBalance || 0));
-                    const isExp = expandedCustomerId === cust.id;
-                    return (
-                      <CompactExpandableRow
-                        key={cust.id}
-                        dimmed={cust.isActive === false}
-                        title={
-                          <span className="flex items-center gap-1.5">
-                            <span>{cust.name}</span>
-                            {cust.isActive === false && (
-                              <span className="px-1.5 py-0.2 rounded text-[10px] bg-[var(--cm-warning-soft)] text-[var(--cm-warning)]">
-                                Inactive
-                              </span>
-                            )}
-                          </span>
-                        }
-                        subtitle={[
-                          cust.phone || 'No phone',
-                          cust.creditLimit && cust.creditLimit > 0
-                            ? `Limit ${formatPKR(roundMoneyUp(cust.creditLimit))}`
-                            : '',
-                        ]
-                          .filter(Boolean)
-                          .join(' · ')}
-                        rightPrimary={
-                          <span className={outstanding > 0 ? 'text-[var(--cm-warning)]' : 'text-[var(--cm-success)]'}>
-                            {outstanding > 0 ? formatPKR(outstanding) : 'Settled'}
-                          </span>
-                        }
-                        rightSecondary={`Billed ${formatPKR(roundMoneyUp(cust.totalBilled || 0))}`}
-                        isExpanded={isExp}
-                        onToggle={() => setExpandedCustomerId(isExp ? null : cust.id)}
-                        expandedContent={
-                          <div className="space-y-2 text-xs">
-                            <div className="grid grid-cols-2 sm:grid-cols-3 gap-2 font-mono-num">
-                              <div>
-                                <span className="text-[var(--cm-text-muted)] font-sans">Billed:</span>{' '}
-                                <strong>{formatPKR(roundMoneyUp(cust.totalBilled || 0))}</strong>
-                              </div>
-                              <div>
-                                <span className="text-[var(--cm-text-muted)] font-sans">Paid:</span>{' '}
-                                <strong className="text-[var(--cm-success)]">
-                                  {formatPKR(roundMoneyUp(cust.totalPaid || 0))}
-                                </strong>
-                              </div>
-                              <div>
-                                <span className="text-[var(--cm-text-muted)] font-sans">Outstanding:</span>{' '}
-                                <strong className="text-[var(--cm-warning)]">
-                                  {formatPKR(outstanding)}
-                                </strong>
-                              </div>
-                            </div>
-                            {roundMoneyUp(cust.creditBalance || 0) > 0 && (
-                              <div className="text-[11px] font-mono-num text-[var(--cm-accent-text)]">
-                                Store Credit Available: <strong>{formatPKR(roundMoneyUp(cust.creditBalance || 0))}</strong>
-                              </div>
-                            )}
-                            {cust.address && (
-                              <div className="text-[11px] text-[var(--cm-text-secondary)]">
-                                Address: {cust.address}
-                              </div>
-                            )}
-                            {cust.notes && (
-                              <div className="text-[11px] text-[var(--cm-text-muted)]">
-                                Note: {cust.notes}
-                              </div>
-                            )}
-                            <div className="flex flex-wrap items-center justify-end gap-2 pt-1">
-                              <button
-                                type="button"
-                                onClick={() => void openCustomerLedgerModal(cust)}
-                                className="min-h-[34px] px-3 py-1 text-xs font-semibold text-[var(--cm-accent-text)] bg-[var(--cm-accent-soft)] border border-[var(--cm-accent-border)] rounded-lg inline-flex items-center gap-1.5 cursor-pointer"
-                              >
-                                <BookOpen className="w-3.5 h-3.5" />
-                                <span>View Ledger</span>
-                              </button>
-                              {outstanding > 0 && (
-                                <button
-                                  type="button"
-                                  onClick={() => openCollectPaymentModal(cust)}
-                                  className="min-h-[34px] px-3 py-1 text-xs font-semibold text-white bg-[var(--cm-accent)] hover:bg-[var(--cm-accent-hover)] rounded-lg inline-flex items-center gap-1.5 cursor-pointer"
-                                >
-                                  <Wallet className="w-3.5 h-3.5" />
-                                  <span>Collect Payment</span>
-                                </button>
-                              )}
-                              <button
-                                type="button"
-                                onClick={() => openEditCustomer(cust)}
-                                className="min-h-[34px] px-3 py-1 text-xs font-medium text-[var(--cm-text-secondary)] cm-surface border hover:bg-[var(--cm-bg-hover)] rounded-lg inline-flex items-center gap-1.5 cursor-pointer"
-                              >
-                                <Edit3 className="w-3.5 h-3.5" />
-                                <span>Edit</span>
-                              </button>
-                              <button
-                                type="button"
-                                disabled={deletingCustId === cust.id}
-                                onClick={() => void handleDeleteCust(cust)}
-                                className="min-h-[34px] px-3 py-1 text-xs font-medium text-[var(--cm-danger)] bg-[var(--cm-danger-soft)] border border-[var(--cm-danger-border)] rounded-lg inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
-                              >
-                                <Trash2 className="w-3.5 h-3.5" />
-                                <span>{deletingCustId === cust.id ? '...' : 'Delete'}</span>
-                              </button>
-                            </div>
-                          </div>
-                        }
-                      />
-                    );
-                  })}
-                </div>
               )}
-
-              {customerPayments.length > 0 && (
-                <div className="border-t border-[var(--cm-border)] p-3 sm:p-4 space-y-2">
-                  <div className="flex items-center justify-between">
-                    <h3 className="text-xs font-semibold text-[var(--cm-text-secondary)]">
-                      Recent Receivable Collections ({formatNumber(customerPayments.length)})
-                    </h3>
-                    {hasOlderCustomerPayments && (
-                      <button
-                        type="button"
-                        disabled={loadingOlderCustomerPayments}
-                        onClick={() => void loadOlderCustomerPayments()}
-                        className="text-xs font-medium text-[var(--cm-accent-text)] hover:underline cursor-pointer disabled:opacity-50"
-                      >
-                        {loadingOlderCustomerPayments ? 'Loading...' : 'Load Older Payments'}
-                      </button>
-                    )}
+            </div>
+            <div className="divide-y divide-[var(--cm-border)] cm-subtle border rounded-lg">
+              {recentCustomerPayments.map((cp) => (
+                <div
+                  key={cp.id}
+                  className="cm-row-auto-visibility px-3 py-2 flex flex-wrap items-center justify-between gap-2 text-xs"
+                >
+                  <div>
+                    <span className="font-mono-num font-semibold text-[var(--cm-text-primary)]">
+                      {cp.paymentNumber}
+                    </span>
+                    {' · '}
+                    <span className="font-medium text-[var(--cm-text-primary)]">
+                      {cp.customerName}
+                    </span>
+                    <span className="text-[var(--cm-text-muted)]">
+                      {' · '}
+                      {formatDateDDMMYYYY(cp.paymentDate)} · {cp.paymentMethod}
+                      {Array.isArray(cp.allocations) && cp.allocations.length > 0
+                        ? ` · ${cp.allocations.map((a) => a.saleNumber).join(', ')}`
+                        : ''}
+                    </span>
                   </div>
-                  <div className="divide-y divide-[var(--cm-border)] cm-subtle border rounded-lg">
-                    {customerPayments.slice(0, 20).map((cp) => (
-                      <div
-                        key={cp.id}
-                        className="px-3 py-2 flex flex-wrap items-center justify-between gap-2 text-xs"
-                      >
-                        <div>
-                          <span className="font-mono-num font-semibold text-[var(--cm-text-primary)]">
-                            {cp.paymentNumber}
-                          </span>
-                          {' · '}
-                          <span className="font-medium text-[var(--cm-text-primary)]">
-                            {cp.customerName}
-                          </span>
-                          <span className="text-[var(--cm-text-muted)]">
-                            {' · '}
-                            {formatDateDDMMYYYY(cp.paymentDate)} · {cp.paymentMethod}
-                            {Array.isArray(cp.allocations) && cp.allocations.length > 0
-                              ? ` · ${cp.allocations.map((a) => a.saleNumber).join(', ')}`
-                              : ''}
-                          </span>
-                        </div>
-                        <div className="font-mono-num font-bold text-[var(--cm-success)]">
-                          +{formatPKR(roundMoneyUp(cp.amount))}
-                        </div>
-                      </div>
-                    ))}
+                  <div className="font-mono-num font-bold text-[var(--cm-success)]">
+                    +{formatPKR(roundMoneyUp(cp.amount))}
                   </div>
                 </div>
-              )}
-            </CompactSection>
+              ))}
+            </div>
+          </div>
+        )}
+      </CompactSection>
 
             {/* Customer Create / Edit Modal */}
             {customerModal.open && (
@@ -3690,9 +3952,6 @@ export function SalesPage() {
                 </div>
               );
             })()}
-          </>
-        );
-      })()}
 
       {/* Edit Sale Modal */}
       {editingSale && (
@@ -3908,115 +4167,26 @@ export function SalesPage() {
                   </div>
                   {editRows.map((row) => {
                     const rowProd = productMap.get(row.productId);
-                    const allowedUnits = rowProd ? getAllowedSaleUnits(rowProd) : [];
+                    const allowedUnits = rowProd
+                      ? allowedUnitsByProductId.get(rowProd.id) || getAllowedSaleUnits(rowProd)
+                      : EMPTY_ALLOWED_UNITS;
                     return (
-                      <div
+                      <EditSaleLineRow
                         key={row.key}
-                        className="grid grid-cols-12 gap-2 items-center p-2 bg-[var(--cm-bg-subtle)] border border-[var(--cm-border)] rounded-lg"
-                      >
-                        <div className={allowedUnits.length > 1 ? 'col-span-12 sm:col-span-4' : 'col-span-12 sm:col-span-6'}>
-                          <SearchableProductSelector
-                            mode="inline"
-                            items={searchableItems}
-                            selectedProductId={row.productId}
-                            selectedFallbackLabel={
-                              rowProd
-                                ? rowProd.isActive === false
-                                  ? `${rowProd.name} (Inactive)`
-                                  : rowProd.name
-                                : undefined
-                            }
-                            allowOutOfStock={allowStockOverride}
-                            onSelect={(item) => {
-                              const picked = productMap.get(item.id);
-                              const source = picked || item;
-                              const def = getDefaultSaleUnit(source);
-                              const meta = getSaleUnitRuleMeta(source, def.unitName, editSaleType);
-                              setEditRows((prev) =>
-                                prev.map((r) =>
-                                  r.key === row.key
-                                    ? {
-                                        ...r,
-                                        productId: item.id,
-                                        unitName: meta.unitName,
-                                        conversionFactor: meta.conversionQty || 1,
-                                        salePricePerUnit: String(roundMoneyUp(meta.unitPrice)),
-                                      }
-                                    : r
-                                )
-                              );
-                            }}
-                            onRefreshCatalog={handleRefreshCatalog}
-                          />
-                        </div>
-                        {allowedUnits.length > 1 && (
-                          <div className="col-span-12 sm:col-span-2">
-                            <select
-                              aria-label="Edit line unit"
-                              value={row.unitName}
-                              onChange={(e) => handleChangeRowUnit('edit', row.key, e.target.value)}
-                              className="w-full min-h-[40px] px-2 text-xs border cm-input rounded-lg"
-                            >
-                              {allowedUnits.map((u) => (
-                                <option key={u.unitName} value={u.unitName}>
-                                  {u.unitName}
-                                  {u.conversionQty > 1 ? ` (${u.conversionQty})` : ''}
-                                </option>
-                              ))}
-                            </select>
-                          </div>
-                        )}
-                        <div className="col-span-5 sm:col-span-2">
-                          <button
-                            type="button"
-                            onClick={() => setKeypadTarget({ scope: 'edit', rowKey: row.key })}
-                            aria-label="Open numeric keypad for edit quantity"
-                            className="w-full min-h-[40px] px-2.5 py-1.5 text-sm border cm-input hover:border-[var(--cm-accent)] rounded-lg font-mono-num tabular-nums flex items-center justify-between gap-1 cursor-pointer"
-                          >
-                            <span>{row.quantity || '1'}</span>
-                            <Grid3X3 className="w-3.5 h-3.5 text-[var(--cm-text-muted)] shrink-0" />
-                          </button>
-                        </div>
-                        <div className="col-span-5 sm:col-span-3">
-                          <input
-                            type="number"
-                            min={0}
-                            step="0.01"
-                            value={row.salePricePerUnit}
-                            onChange={(e) =>
-                              setEditRows((prev) =>
-                                prev.map((r) =>
-                                  r.key === row.key ? { ...r, salePricePerUnit: e.target.value } : r
-                                )
-                              )
-                            }
-                            onBlur={(e) => {
-                              const raw = e.target.value.trim();
-                              if (!raw) return;
-                              const num = Number(raw);
-                              if (!Number.isFinite(num) || num < 0) return;
-                              setEditRows((prev) =>
-                                prev.map((r) =>
-                                  r.key === row.key
-                                    ? { ...r, salePricePerUnit: String(roundMoneyUp(num)) }
-                                    : r
-                                )
-                              );
-                            }}
-                            className="w-full min-h-[40px] px-2.5 py-1.5 text-sm cm-input border rounded-lg font-mono-num"
-                          />
-                        </div>
-                        <div className="col-span-2 sm:col-span-1 text-right">
-                          <button
-                            type="button"
-                            disabled={editRows.length === 1}
-                            onClick={() => setEditRows((prev) => prev.filter((r) => r.key !== row.key))}
-                            className="p-2 text-[var(--cm-text-muted)] hover:text-[var(--cm-danger)] disabled:opacity-40 cursor-pointer"
-                          >
-                            <Trash2 className="w-4 h-4" />
-                          </button>
-                        </div>
-                      </div>
+                        row={row}
+                        rowProd={rowProd}
+                        allowedUnits={allowedUnits}
+                        searchableItems={searchableItems}
+                        allowStockOverride={allowStockOverride}
+                        disableRemove={editRows.length === 1}
+                        onSelectProduct={handleSelectEditRowProduct}
+                        onRefreshCatalog={handleRefreshCatalog}
+                        onChangeUnit={handleChangeEditRowUnit}
+                        onOpenKeypad={handleOpenEditRowKeypad}
+                        onChangePrice={handleChangeEditRowPrice}
+                        onBlurPrice={handleBlurEditRowPrice}
+                        onRemove={handleRemoveEditRow}
+                      />
                     );
                   })}
                 </div>

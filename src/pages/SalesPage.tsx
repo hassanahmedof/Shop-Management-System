@@ -134,7 +134,7 @@ interface ReturnLineDraftState {
   reason: string;
 }
 
-const SALES_HISTORY_PAGE_SIZE = 30;
+const SALES_HISTORY_PAGE_SIZE = 10;
 const EMPTY_SALES_RETURNS: SaleReturn[] = [];
 const EMPTY_CUSTOMER_CREDITS: CustomerCredit[] = [];
 const EMPTY_CUSTOMERS: Customer[] = [];
@@ -869,6 +869,7 @@ export function SalesPage() {
   const [filterStaffId, setFilterStaffId] = useState('');
   const [filterWhatsappOnly, setFilterWhatsappOnly] = useState(false);
   const [historyRenderLimit, setHistoryRenderLimit] = useState(SALES_HISTORY_PAGE_SIZE);
+  const [customerPaymentsRenderLimit, setCustomerPaymentsRenderLimit] = useState(10);
 
   // Edit Modal State
   const [editingSale, setEditingSale] = useState<Sale | null>(null);
@@ -2554,8 +2555,8 @@ export function SalesPage() {
   }, [customers]);
 
   const recentCustomerPayments = useMemo(
-    () => customerPayments.slice(0, 20),
-    [customerPayments]
+    () => customerPayments.slice(0, customerPaymentsRenderLimit),
+    [customerPayments, customerPaymentsRenderLimit]
   );
 
   const openAddCustomer = useCallback(() => {
@@ -3298,7 +3299,7 @@ export function SalesPage() {
         title="Sales History"
         summary={`${formatNumber(filteredSales.length)} records`}
         collapsible={true}
-        defaultOpen={true}
+        defaultOpen={false}
         actions={
           <div className="flex items-center gap-2">
             <button
@@ -3675,6 +3676,29 @@ export function SalesPage() {
                 </div>
               ))}
             </div>
+            {customerPayments.length > recentCustomerPayments.length && (
+              <div className="pt-1 flex flex-wrap items-center justify-between gap-2 text-xs">
+                <span className="text-[var(--cm-text-muted)] font-mono-num">
+                  Showing {formatNumber(recentCustomerPayments.length)} of {formatNumber(customerPayments.length)} payments
+                </span>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setCustomerPaymentsRenderLimit((n) => n + 10)}
+                    className="min-h-[32px] px-2.5 py-1 font-medium text-[var(--cm-text-primary)] cm-surface border hover:bg-[var(--cm-bg-hover)] rounded-lg cursor-pointer"
+                  >
+                    Show {Math.min(10, customerPayments.length - recentCustomerPayments.length)} more
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setCustomerPaymentsRenderLimit(customerPayments.length)}
+                    className="min-h-[32px] px-2.5 py-1 font-medium text-[var(--cm-accent-text)] hover:underline cursor-pointer"
+                  >
+                    Show all ({formatNumber(customerPayments.length)})
+                  </button>
+                </div>
+              </div>
+            )}
           </div>
         )}
       </CompactSection>

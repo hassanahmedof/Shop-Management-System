@@ -345,6 +345,8 @@ describe('PurchasesPage cost & sell price validation', () => {
   it('omits salePricePerUnit when sell price is left unchanged and pre-fills unit pricing on packaging unit switch while keeping existing PO history working', async () => {
     render(<PurchasesPage />);
 
+    fireEvent.click(screen.getByRole('button', { name: /Purchase History/i }));
+
     // Existing PO history & Pay Due remain intact
     expect(screen.getAllByText('PO-0001').length).toBeGreaterThanOrEqual(1);
     expect(screen.getAllByRole('button', { name: /Pay Due/i }).length).toBeGreaterThanOrEqual(1);

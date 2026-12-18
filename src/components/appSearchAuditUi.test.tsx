@@ -335,6 +335,8 @@ describe('Application Search Audit UI Tests (Purchases, Products, Inventory, Sea
   it('PurchasesPage: searches Purchase History by PO #, supplier, and product name, and Quick Add Product by name/brand/category/keywords', async () => {
     const { rerender } = render(<PurchasesPage />);
 
+    fireEvent.click(screen.getByRole('button', { name: /Purchase History/i }));
+
     const historySearch = screen.getByPlaceholderText(
       /Search PO #, supplier, product/i
     ) as HTMLInputElement;

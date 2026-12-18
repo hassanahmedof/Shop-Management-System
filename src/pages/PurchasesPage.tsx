@@ -838,8 +838,8 @@ export function PurchasesPage() {
   useEffect(() => {
     expandedPurchaseIdRef.current = expandedPurchaseId;
   }, [expandedPurchaseId]);
-  const [supplierRenderLimit, setSupplierRenderLimit] = useState(50);
-  const [purchaseRenderLimit, setPurchaseRenderLimit] = useState(50);
+  const [supplierRenderLimit, setSupplierRenderLimit] = useState(10);
+  const [purchaseRenderLimit, setPurchaseRenderLimit] = useState(10);
 
   // Settle Balance Modal
   const [settlingPurchase, setSettlingPurchase] = useState<Purchase | null>(null);
@@ -869,8 +869,8 @@ export function PurchasesPage() {
   const returnLockRef = useRef(false);
   const [returnsTab, setReturnsTab] = useState<'returns' | 'credits'>('returns');
   const [expandedReturnId, setExpandedReturnId] = useState<string | null>(null);
-  const [returnRenderLimit, setReturnRenderLimit] = useState(50);
-  const [creditRenderLimit, setCreditRenderLimit] = useState(100);
+  const [returnRenderLimit, setReturnRenderLimit] = useState(10);
+  const [creditRenderLimit, setCreditRenderLimit] = useState(10);
 
   const [dbFallbackProducts, setDbFallbackProducts] = useState<Product[] | null>(null);
   const [dbFallbackSuppliers, setDbFallbackSuppliers] = useState<Supplier[] | null>(null);
@@ -1787,7 +1787,7 @@ export function PurchasesPage() {
   const [showUnpaidOnly, setShowUnpaidOnly] = useState(false);
 
   useEffect(() => {
-    setPurchaseRenderLimit(50);
+    setPurchaseRenderLimit(10);
   }, [deferredSearch, filterSupplierId, filterFrom, filterTo, showUnpaidOnly]);
 
   const visiblePurchases = useMemo(
@@ -2306,7 +2306,7 @@ export function PurchasesPage() {
           title="Supplier-Wise Balances"
           summary={`Owed: ${formatPKR(supplierStats.totalOwed)}`}
           collapsible={true}
-          defaultOpen={true}
+          defaultOpen={false}
         >
           {/* Mobile Expandable Supplier List */}
           <div className="md:hidden divide-y divide-[var(--cm-border)]">
@@ -2363,10 +2363,10 @@ export function PurchasesPage() {
               <div className="flex flex-wrap items-center gap-2">
                 <button
                   type="button"
-                  onClick={() => setSupplierRenderLimit((n) => n + 50)}
+                  onClick={() => setSupplierRenderLimit((n) => n + 10)}
                   className="min-h-[34px] px-3 py-1 font-medium text-[var(--cm-text-primary)] cm-surface border hover:bg-[var(--cm-bg-hover)] rounded-lg cursor-pointer"
                 >
-                  Show {Math.min(50, supplierStats.sortedSuppliers.length - renderedSuppliers.length)} more
+                  Show {Math.min(10, supplierStats.sortedSuppliers.length - renderedSuppliers.length)} more
                 </button>
                 <button
                   type="button"
@@ -2386,7 +2386,7 @@ export function PurchasesPage() {
         title="Purchase History"
         summary={`${formatNumber(visiblePurchases.length)} orders`}
         collapsible={true}
-        defaultOpen={true}
+        defaultOpen={false}
         actions={
           <button
             type="button"
@@ -2513,10 +2513,10 @@ export function PurchasesPage() {
                     <>
                       <button
                         type="button"
-                        onClick={() => setPurchaseRenderLimit((n) => n + 50)}
+                        onClick={() => setPurchaseRenderLimit((n) => n + 10)}
                         className="min-h-[34px] px-3 py-1 font-medium text-[var(--cm-text-primary)] cm-surface border hover:bg-[var(--cm-bg-hover)] rounded-lg cursor-pointer"
                       >
-                        Show {Math.min(50, visiblePurchases.length - renderedPurchases.length)} more
+                        Show {Math.min(10, visiblePurchases.length - renderedPurchases.length)} more
                       </button>
                       <button
                         type="button"
@@ -2697,10 +2697,10 @@ export function PurchasesPage() {
                         <>
                           <button
                             type="button"
-                            onClick={() => setReturnRenderLimit((n) => n + 50)}
+                            onClick={() => setReturnRenderLimit((n) => n + 10)}
                             className="min-h-[34px] px-3 py-1 font-medium text-[var(--cm-text-primary)] cm-surface border hover:bg-[var(--cm-bg-hover)] rounded-lg cursor-pointer"
                           >
-                            Show {Math.min(50, purchaseReturns.length - renderedPurchaseReturns.length)} more
+                            Show {Math.min(10, purchaseReturns.length - renderedPurchaseReturns.length)} more
                           </button>
                           <button
                             type="button"
@@ -2810,10 +2810,10 @@ export function PurchasesPage() {
                       <>
                         <button
                           type="button"
-                          onClick={() => setCreditRenderLimit((n) => n + 100)}
+                          onClick={() => setCreditRenderLimit((n) => n + 10)}
                           className="min-h-[34px] px-3 py-1 font-medium text-[var(--cm-text-primary)] cm-surface border hover:bg-[var(--cm-bg-hover)] rounded-lg cursor-pointer"
                         >
-                          Show {Math.min(100, supplierCredits.length - renderedSupplierCredits.length)} more
+                          Show {Math.min(10, supplierCredits.length - renderedSupplierCredits.length)} more
                         </button>
                         <button
                           type="button"

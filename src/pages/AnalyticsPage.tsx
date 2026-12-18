@@ -93,13 +93,13 @@ export function AnalyticsPage() {
   const [paymentMethod, setPaymentMethod] = useState<'' | PaymentMethod>('');
   const [saleTypeFilter, setSaleTypeFilter] = useState<'' | SaleType>('');
   const [search, setSearch] = useState('');
-  const [tableRenderLimit, setTableRenderLimit] = useState(50);
+  const [tableRenderLimit, setTableRenderLimit] = useState(10);
   const [insightView, setInsightView] = useState<
     'topQty' | 'topRev' | 'topProfit' | 'highMargin' | 'slow' | 'noSales' | 'declining'
   >('topQty');
 
   useEffect(() => {
-    setTableRenderLimit(50);
+    setTableRenderLimit(10);
   }, [fromDate, toDate, productId, categoryId, brandId, supplierId, staffId, paymentMethod, saleTypeFilter, search]);
 
   // Monthly / Yearly Comparison Controls
@@ -1517,10 +1517,10 @@ export function AnalyticsPage() {
                     <div className="flex flex-wrap items-center gap-2">
                       <button
                         type="button"
-                        onClick={() => setTableRenderLimit((n) => n + 50)}
+                        onClick={() => setTableRenderLimit((n) => n + 10)}
                         className="min-h-[34px] px-3 py-1 font-medium text-[var(--cm-text-primary)] cm-surface border hover:bg-[var(--cm-bg-hover)] rounded-lg cursor-pointer"
                       >
-                        Show {Math.min(50, filteredTableRows.length - visibleTableRows.length)} more
+                        Show {Math.min(10, filteredTableRows.length - visibleTableRows.length)} more
                       </button>
                       <button
                         type="button"

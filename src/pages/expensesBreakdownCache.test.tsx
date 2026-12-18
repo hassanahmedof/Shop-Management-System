@@ -204,6 +204,7 @@ describe('ExpensesPage category breakdown fallback caching', () => {
     expect(mockState.fetchAllDocsPaginated).toHaveBeenCalledTimes(1);
 
     // Category-only edit (amount stays 300, category Rent -> Utilities) MUST invalidate & refresh immediately
+    fireEvent.click(screen.getByRole('button', { name: /Expense History/i }));
     const editButtons = screen.getAllByTitle('Edit expense');
     fireEvent.click(editButtons[0]);
 
@@ -268,6 +269,7 @@ describe('ExpensesPage category breakdown fallback caching', () => {
       expect(mockState.fetchAllDocsPaginated).toHaveBeenCalledTimes(1);
     });
 
+    fireEvent.click(screen.getByRole('button', { name: /Add Business Expense/i }));
     const titleInput = screen.getByPlaceholderText(/November Shop Rent/i);
     const amountInput = container.querySelector('form input[type="number"]') as HTMLInputElement;
     const dateInput = container.querySelector('form input[type="date"]') as HTMLInputElement;

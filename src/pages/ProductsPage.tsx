@@ -515,10 +515,10 @@ export function ProductsPage({ onOpenCatalogSettings }: ProductsPageProps = {}) 
   const [filterStatus, setFilterStatus] = useState<'' | 'active' | 'inactive'>('');
   const [showMobileFilters, setShowMobileFilters] = useState(false);
   const [expandedProductId, setExpandedProductId] = useState<string | null>(null);
-  const [catalogRenderLimit, setCatalogRenderLimit] = useState(50);
+  const [catalogRenderLimit, setCatalogRenderLimit] = useState(10);
 
   useEffect(() => {
-    setCatalogRenderLimit(50);
+    setCatalogRenderLimit(10);
   }, [deferredSearch, filterCat, filterBrand, filterSupplier, filterOrigin, filterStatus]);
 
   const prevSearchableCatalogRef = useRef<SearchableProductsReconcileState | null>(null);
@@ -952,10 +952,10 @@ export function ProductsPage({ onOpenCatalogSettings }: ProductsPageProps = {}) 
                 <div className="flex flex-wrap items-center gap-2">
                   <button
                     type="button"
-                    onClick={() => setCatalogRenderLimit((n) => n + 50)}
+                    onClick={() => setCatalogRenderLimit((n) => n + 10)}
                     className="min-h-[34px] px-3 py-1 font-medium text-[var(--cm-text-primary)] cm-surface border hover:bg-[var(--cm-bg-hover)] rounded-lg cursor-pointer"
                   >
-                    Show {Math.min(50, filteredProducts.length - visibleProducts.length)} more
+                    Show {Math.min(10, filteredProducts.length - visibleProducts.length)} more
                   </button>
                   <button
                     type="button"

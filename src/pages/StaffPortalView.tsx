@@ -559,10 +559,10 @@ export function StaffPortalView({ activeSection, onNavigate }: StaffPortalViewPr
   const [olderSalesCursor, setOlderSalesCursor] = useState<QueryDocumentSnapshot | null>(null);
   const [olderSalesHasMore, setOlderSalesHasMore] = useState<boolean | null>(null);
   const [loadingOlderSales, setLoadingOlderSales] = useState(false);
-  const [salesRenderLimit, setSalesRenderLimit] = useState(50);
+  const [salesRenderLimit, setSalesRenderLimit] = useState(10);
 
   useEffect(() => {
-    setSalesRenderLimit(50);
+    setSalesRenderLimit(10);
   }, [deferredSearchTerm, filterFrom, filterTo, filterPayment]);
   const [remoteCompletedSummary, setRemoteCompletedSummary] = useState<{
     totalCount: number | null;
@@ -640,10 +640,10 @@ export function StaffPortalView({ activeSection, onNavigate }: StaffPortalViewPr
   const [stockSearch, setStockSearch] = useState('');
   const deferredStockSearch = useDeferredValue(stockSearch);
   const [expandedStockId, setExpandedStockId] = useState<string | null>(null);
-  const [catalogRenderLimit, setCatalogRenderLimit] = useState(50);
+  const [catalogRenderLimit, setCatalogRenderLimit] = useState(10);
 
   useEffect(() => {
-    setCatalogRenderLimit(50);
+    setCatalogRenderLimit(10);
   }, [deferredStockSearch]);
 
   const catalogMap = useMemo(
@@ -2038,10 +2038,10 @@ export function StaffPortalView({ activeSection, onNavigate }: StaffPortalViewPr
                       <>
                         <button
                           type="button"
-                          onClick={() => setSalesRenderLimit((n) => n + 50)}
+                          onClick={() => setSalesRenderLimit((n) => n + 10)}
                           className="min-h-[34px] px-3 py-1 font-medium text-[var(--cm-text-primary)] cm-surface border hover:bg-[var(--cm-bg-hover)] rounded-lg cursor-pointer"
                         >
-                          Show {Math.min(50, filteredOwnSales.length - visibleOwnSales.length)} more
+                          Show {Math.min(10, filteredOwnSales.length - visibleOwnSales.length)} more
                         </button>
                         <button
                           type="button"
@@ -2183,10 +2183,10 @@ export function StaffPortalView({ activeSection, onNavigate }: StaffPortalViewPr
                 <div className="flex flex-wrap items-center gap-2">
                   <button
                     type="button"
-                    onClick={() => setCatalogRenderLimit((n) => n + 50)}
+                    onClick={() => setCatalogRenderLimit((n) => n + 10)}
                     className="min-h-[34px] px-3 py-1 font-medium text-[var(--cm-text-primary)] cm-surface border hover:bg-[var(--cm-bg-hover)] rounded-lg cursor-pointer"
                   >
-                    Show {Math.min(50, filteredCatalog.length - visibleCatalog.length)} more
+                    Show {Math.min(10, filteredCatalog.length - visibleCatalog.length)} more
                   </button>
                   <button
                     type="button"

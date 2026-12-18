@@ -568,6 +568,8 @@ describe('Duplicate-click protection across CareMart pages and modals', () => {
 
     render(<PurchasesPage />);
 
+    fireEvent.click(screen.getByRole('button', { name: /Purchase History/i }));
+
     // Desktop table: two active POs -> two "Cancel purchase" buttons
     const cancelBtns = screen.getAllByTitle('Cancel purchase') as HTMLButtonElement[];
     expect(cancelBtns).toHaveLength(2);
@@ -643,6 +645,8 @@ describe('Duplicate-click protection across CareMart pages and modals', () => {
 
     render(<PurchasesPage />);
 
+    fireEvent.click(screen.getByRole('button', { name: /Supplier-Wise Balances/i }));
+
     // Open Settle Balance modal for first supplier/PO
     const payDueBtns = screen.getAllByRole('button', { name: /Pay Due/i });
     fireEvent.click(payDueBtns[0]);
@@ -695,6 +699,8 @@ describe('Duplicate-click protection across CareMart pages and modals', () => {
     mockStore.cancelSale.mockReturnValueOnce(cancelDeferred.promise);
 
     render(<SalesPage />);
+
+    fireEvent.click(screen.getByRole('button', { name: /Sales History/i }));
 
     const cancelBtns = screen.getAllByTitle('Cancel sale and restore stock') as HTMLButtonElement[];
     expect(cancelBtns).toHaveLength(2);
@@ -749,6 +755,9 @@ describe('Duplicate-click protection across CareMart pages and modals', () => {
     mockStore.deleteExpense.mockReturnValueOnce(deleteDeferred.promise);
 
     render(<ExpensesPage />);
+
+    fireEvent.click(screen.getByRole('button', { name: /Add Business Expense/i }));
+    fireEvent.click(screen.getByRole('button', { name: /Expense History/i }));
 
     const deleteExp1Btn = screen.getByRole('button', {
       name: 'Delete Electricity Bill',

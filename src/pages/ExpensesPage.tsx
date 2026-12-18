@@ -200,10 +200,10 @@ export function ExpensesPage() {
   const [expandedExpenseId, setExpandedExpenseId] = useState<string | null>(null);
   const [deletingExpenseId, setDeletingExpenseId] = useState<string | null>(null);
   const deletingExpenseIdRef = useRef<string | null>(null);
-  const [renderLimit, setRenderLimit] = useState(50);
+  const [renderLimit, setRenderLimit] = useState(10);
 
   useEffect(() => {
-    setRenderLimit(50);
+    setRenderLimit(10);
   }, [deferredSearch, filterCatId]);
 
   // Edit Modal
@@ -611,7 +611,7 @@ export function ExpensesPage() {
         title="Add Business Expense"
         subtitle="Automatically updates net profit & loss"
         collapsible={true}
-        defaultOpen={true}
+        defaultOpen={false}
         bodyClassName="p-3.5 sm:p-4 space-y-3"
       >
         {error && (
@@ -773,7 +773,7 @@ export function ExpensesPage() {
         title="Expense Analytics Charts"
         subtitle="Category breakdown & 6-month trend"
         collapsible={true}
-        defaultOpen={true}
+        defaultOpen={false}
         bodyClassName="p-3.5 sm:p-4"
       >
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
@@ -826,7 +826,7 @@ export function ExpensesPage() {
         title="Expense History"
         summary={`${filteredExpenses.length} records`}
         collapsible={true}
-        defaultOpen={true}
+        defaultOpen={false}
       >
         <div className="p-3 sm:p-4 border-b border-[var(--cm-border)] grid grid-cols-1 sm:grid-cols-12 gap-2">
           <div className="relative sm:col-span-7">
@@ -912,10 +912,10 @@ export function ExpensesPage() {
                     <>
                       <button
                         type="button"
-                        onClick={() => setRenderLimit((n) => n + 50)}
+                        onClick={() => setRenderLimit((n) => n + 10)}
                         className="min-h-[34px] px-3 py-1 font-medium text-[var(--cm-text-primary)] cm-surface border hover:bg-[var(--cm-bg-hover)] rounded-lg cursor-pointer"
                       >
-                        Show {Math.min(50, filteredExpenses.length - visibleExpenses.length)} more
+                        Show {Math.min(10, filteredExpenses.length - visibleExpenses.length)} more
                       </button>
                       <button
                         type="button"

@@ -155,7 +155,7 @@ describe('InventoryPage on-demand historical batch loading', () => {
     expect(mockState.fetchHistoricalSpy).toHaveBeenCalledTimes(1);
   });
 
-  it('paginates batches beyond 50 rows with Show more / Show all controls', () => {
+  it('paginates batches beyond 10 rows with Show more / Show all controls', () => {
     mockState.inventoryBatches = Array.from({ length: 60 }, (_, idx) => ({
       id: `b_${idx}`,
       ownerUid: 'owner_inv_1',
@@ -176,10 +176,13 @@ describe('InventoryPage on-demand historical batch loading', () => {
     render(<InventoryPage />);
     fireEvent.click(screen.getByRole('button', { name: /FIFO Batches \(60\)/i }));
 
-    expect(screen.getByText('Showing 50 of 60 batches')).toBeTruthy();
+    expect(screen.getByText('Showing 10 of 60 batches')).toBeTruthy();
     expect(screen.queryByText('PO-NUM-059')).toBeNull();
 
     fireEvent.click(screen.getByRole('button', { name: /Show 10 more/i }));
+    expect(screen.getByText('Showing 20 of 60 batches')).toBeTruthy();
+
+    fireEvent.click(screen.getByRole('button', { name: /Show all \(60\)/i }));
     expect(screen.getAllByText('PO-NUM-059').length).toBeGreaterThan(0);
   });
 });

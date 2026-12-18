@@ -126,7 +126,7 @@ function buildSyntheticUiProducts(count: number): Product[] {
   }));
 }
 
-describe('Bounded 50-row UI render pagination tests', () => {
+describe('Bounded 10-row UI render pagination tests', () => {
   beforeEach(() => {
     Object.defineProperty(window, 'matchMedia', {
       writable: true,
@@ -148,32 +148,32 @@ describe('Bounded 50-row UI render pagination tests', () => {
     cleanup();
   });
 
-  it('bounds ProductsPage initial render to 50 rows and expands incrementally via Show more / Show all', () => {
+  it('bounds ProductsPage initial render to 10 rows and expands incrementally via Show more / Show all', () => {
     const { container } = render(<ProductsPage />);
 
     expect(screen.getByText('120 products')).toBeTruthy();
-    expect(screen.getByText('Showing 50 of 120 products')).toBeTruthy();
-    expect(container.querySelectorAll('tbody tr')).toHaveLength(50);
+    expect(screen.getByText('Showing 10 of 120 products')).toBeTruthy();
+    expect(container.querySelectorAll('tbody tr')).toHaveLength(10);
 
-    fireEvent.click(screen.getByRole('button', { name: 'Show 50 more' }));
-    expect(screen.getByText('Showing 100 of 120 products')).toBeTruthy();
-    expect(container.querySelectorAll('tbody tr')).toHaveLength(100);
+    fireEvent.click(screen.getByRole('button', { name: 'Show 10 more' }));
+    expect(screen.getByText('Showing 20 of 120 products')).toBeTruthy();
+    expect(container.querySelectorAll('tbody tr')).toHaveLength(20);
 
     fireEvent.click(screen.getByRole('button', { name: 'Show all (120)' }));
     expect(screen.queryByText(/Showing \d+ of 120 products/)).toBeNull();
     expect(container.querySelectorAll('tbody tr')).toHaveLength(120);
   }, 15000);
 
-  it('bounds InventoryPage Stock Overview to 50 rows while preserving full 120-product KPI totals', () => {
+  it('bounds InventoryPage Stock Overview to 10 rows while preserving full 120-product KPI totals', () => {
     const { container } = render(<InventoryPage />);
 
     // 120 products * 10 stock = 1,200 total stock units; 120 * 10 * 150 = PKR 180,000 retail value
     expect(screen.getByText('1,200')).toBeTruthy();
-    expect(screen.getByText('Showing 50 of 120 products')).toBeTruthy();
-    expect(container.querySelectorAll('tbody tr')).toHaveLength(50);
+    expect(screen.getByText('Showing 10 of 120 products')).toBeTruthy();
+    expect(container.querySelectorAll('tbody tr')).toHaveLength(10);
 
-    fireEvent.click(screen.getByRole('button', { name: 'Show 50 more' }));
-    expect(screen.getByText('Showing 100 of 120 products')).toBeTruthy();
-    expect(container.querySelectorAll('tbody tr')).toHaveLength(100);
+    fireEvent.click(screen.getByRole('button', { name: 'Show 10 more' }));
+    expect(screen.getByText('Showing 20 of 120 products')).toBeTruthy();
+    expect(container.querySelectorAll('tbody tr')).toHaveLength(20);
   });
 });

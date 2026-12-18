@@ -862,7 +862,7 @@ export function StaffManagementPage() {
         subtitle="Sign in on Owner / Admin tab"
         summary={`${adminMembers.length} admins`}
         collapsible
-        defaultOpen
+        defaultOpen={false}
       >
         {adminMembers.length === 0 ? (
           <div className="p-4 text-center text-xs sm:text-sm text-[var(--cm-text-muted)]">
@@ -1008,7 +1008,7 @@ export function StaffManagementPage() {
         subtitle="Manage permissions, status, or reset passwords"
         summary={`${staffMembers.length} staff`}
         collapsible
-        defaultOpen
+        defaultOpen={false}
       >
         {staffMembers.length === 0 ? (
           <div className="p-5 text-center text-xs sm:text-sm text-[var(--cm-text-muted)]">
@@ -1227,7 +1227,7 @@ export function StaffManagementPage() {
             subtitle="Daily, 7-day, monthly & all-time totals"
             summary={`${sortedPerformance.length} staff`}
             collapsible
-            defaultOpen
+            defaultOpen={false}
           >
             {sortedPerformance.length === 0 ? (
               <div className="p-6 text-center text-xs sm:text-sm text-[var(--cm-text-muted)]">No staff performance data yet.</div>

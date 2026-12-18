@@ -250,6 +250,9 @@ describe('Supplier Edit UI in SettingsPage and PurchasesPage', () => {
   it('edits supplier from PurchasesPage Supplier Balances and immediately shows updated supplier name in purchase history', async () => {
     const { rerender } = render(<PurchasesPage />);
 
+    fireEvent.click(screen.getByRole('button', { name: /Supplier-Wise Balances/i }));
+    fireEvent.click(screen.getByRole('button', { name: /Purchase History/i }));
+
     const editBtns = screen.getAllByRole('button', { name: 'Edit Metro Distributors' });
     fireEvent.click(editBtns[0]);
 

@@ -209,7 +209,7 @@ describe('P3 SalesPage Single-Mount Responsive History + Windowed Pagination + U
     vi.restoreAllMocks();
   });
 
-  it('mounts only mobile list on mobile viewport, paginates DOM to 30 rows while summing all 45 sales, and exports all 20 WhatsApp contacts', async () => {
+  it('mounts only mobile list on mobile viewport, expands collapsed Sales History, paginates DOM to 10 rows while summing all 45 sales, and exports all 20 WhatsApp contacts', async () => {
     setViewportMatches(false);
     let capturedCsvText = '';
     const originalCreateObjectURL = URL.createObjectURL;
@@ -228,17 +228,20 @@ describe('P3 SalesPage Single-Mount Responsive History + Windowed Pagination + U
       // Desktop table must NOT be mounted on mobile viewport
       expect(container.querySelector('table')).toBeNull();
 
-      // KPI cards & header badge must reflect all 45 sales (PKR 45,000), not just the 30 visible DOM rows
+      // KPI cards & header badge must reflect all 45 sales (PKR 45,000) even before expanding Sales History
       expect(screen.getByText('45 records')).toBeTruthy();
       expect(screen.getAllByText(formatPKR(45000)).length).toBeGreaterThanOrEqual(3);
 
-      // Initially renders 30 rows
-      expect(screen.getByText('Showing 30 of 45 sales')).toBeTruthy();
-      expect(screen.queryByText('SL-0001')).toBeTruthy();
-      expect(screen.queryByText('SL-0030')).toBeTruthy();
-      expect(screen.queryByText('SL-0031')).toBeNull();
+      // Expand collapsed Sales History section
+      fireEvent.click(screen.getByRole('button', { name: /Sales History/i }));
 
-      // Export CSV exports ALL 20 matching contacts across full filteredSales (beyond the 30 visible rows!)
+      // Initially renders 10 rows
+      expect(screen.getByText('Showing 10 of 45 sales')).toBeTruthy();
+      expect(screen.queryByText('SL-0001')).toBeTruthy();
+      expect(screen.queryByText('SL-0010')).toBeTruthy();
+      expect(screen.queryByText('SL-0011')).toBeNull();
+
+      // Export CSV exports ALL 20 matching contacts across full filteredSales (beyond the 10 visible rows!)
       const exportBtn = screen.getByTitle(
         'Export customer WhatsApp numbers from filtered sales as CSV'
       );
@@ -249,8 +252,11 @@ describe('P3 SalesPage Single-Mount Responsive History + Windowed Pagination + U
       const csvLines = capturedCsvText.trim().split(/\r?\n/);
       expect(csvLines).toHaveLength(21); // 1 header + 20 customer WhatsApp records
 
-      // Clicking "Show 15 more" reveals rows 31..45
-      fireEvent.click(screen.getByRole('button', { name: /Show 15 more/i }));
+      // Clicking "Show 10 more" reveals rows 11..20, then "Show all (45)" reveals all 45
+      fireEvent.click(screen.getByRole('button', { name: /Show 10 more/i }));
+      expect(screen.getByText('Showing 20 of 45 sales')).toBeTruthy();
+      expect(screen.getByText('SL-0020')).toBeTruthy();
+      fireEvent.click(screen.getByRole('button', { name: /Show all \(45\)/i }));
       expect(screen.getByText('SL-0045')).toBeTruthy();
       expect(screen.queryByText(/Showing .* of 45 sales/i)).toBeNull();
     } finally {
@@ -259,14 +265,17 @@ describe('P3 SalesPage Single-Mount Responsive History + Windowed Pagination + U
     }
   });
 
-  it('mounts only desktop table on desktop viewport, paginates tbody rows to 30, and expands all on "Show all (45)"', () => {
+  it('mounts only desktop table on desktop viewport, paginates tbody rows to 10, and expands all on "Show all (45)"', () => {
     setViewportMatches(true);
     const { container } = render(<SalesPage />);
 
+    // Expand collapsed Sales History section
+    fireEvent.click(screen.getByRole('button', { name: /Sales History/i }));
+
     const table = container.querySelector('table');
     expect(table).toBeTruthy();
-    expect(table?.querySelectorAll('tbody tr')).toHaveLength(30);
-    expect(screen.getByText('Showing 30 of 45 sales')).toBeTruthy();
+    expect(table?.querySelectorAll('tbody tr')).toHaveLength(10);
+    expect(screen.getByText('Showing 10 of 45 sales')).toBeTruthy();
     expect(screen.getByText('45 records')).toBeTruthy();
     expect(screen.getAllByText(formatPKR(45000)).length).toBeGreaterThanOrEqual(3);
 

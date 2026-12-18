@@ -104,10 +104,10 @@ export function ReportsPage() {
   const [showFilters, setShowFilters] = useState(false);
   const [showQuickCards, setShowQuickCards] = useState(false);
   const [expandedRowIdx, setExpandedRowIdx] = useState<number | null>(null);
-  const [previewRenderLimit, setPreviewRenderLimit] = useState(50);
+  const [previewRenderLimit, setPreviewRenderLimit] = useState(10);
 
   useEffect(() => {
-    setPreviewRenderLimit(50);
+    setPreviewRenderLimit(10);
   }, [
     reportType,
     fromDate,
@@ -1079,10 +1079,10 @@ export function ReportsPage() {
                 <div className="flex flex-wrap items-center gap-2">
                   <button
                     type="button"
-                    onClick={() => setPreviewRenderLimit((n) => n + 50)}
+                    onClick={() => setPreviewRenderLimit((n) => n + 10)}
                     className="min-h-[34px] px-3 py-1 font-medium text-[var(--cm-text-primary)] cm-surface border hover:bg-[var(--cm-bg-hover)] rounded-lg cursor-pointer"
                   >
-                    Show {Math.min(50, report.rows.length - previewRenderLimit)} more
+                    Show {Math.min(10, report.rows.length - previewRenderLimit)} more
                   </button>
                   <button
                     type="button"

@@ -86,11 +86,11 @@ export function InventoryPage() {
   const [showHistoricalBatches, setShowHistoricalBatches] = useState(false);
   const [loadingHistoricalBatches, setLoadingHistoricalBatches] = useState(false);
   const [historicalBatchesError, setHistoricalBatchesError] = useState<string | null>(null);
-  const [batchRenderLimit, setBatchRenderLimit] = useState(50);
-  const [movementRenderLimit, setMovementRenderLimit] = useState(50);
-  const [stockRenderLimit, setStockRenderLimit] = useState(50);
-  const [alertRenderLimit, setAlertRenderLimit] = useState(50);
-  const [damageRenderLimit, setDamageRenderLimit] = useState(50);
+  const [batchRenderLimit, setBatchRenderLimit] = useState(10);
+  const [movementRenderLimit, setMovementRenderLimit] = useState(10);
+  const [stockRenderLimit, setStockRenderLimit] = useState(10);
+  const [alertRenderLimit, setAlertRenderLimit] = useState(10);
+  const [damageRenderLimit, setDamageRenderLimit] = useState(10);
   const [olderDamageAdjustments, setOlderDamageAdjustments] = useState<StockAdjustment[]>([]);
   const [olderDamageCursor, setOlderDamageCursor] = useState<QueryDocumentSnapshot | null>(null);
   const [olderDamageHasMore, setOlderDamageHasMore] = useState<boolean | null>(null);
@@ -103,9 +103,9 @@ export function InventoryPage() {
   }, [activeShopId]);
 
   useEffect(() => {
-    setStockRenderLimit(50);
-    setAlertRenderLimit(50);
-    setBatchRenderLimit(50);
+    setStockRenderLimit(10);
+    setAlertRenderLimit(10);
+    setBatchRenderLimit(10);
   }, [deferredSearch, filterProductId, filterCat, filterBrand, filterSupplierId]);
 
   const productOptions = useMemo<SearchableSelectOption[]>(
@@ -826,10 +826,10 @@ export function InventoryPage() {
                     <div className="flex flex-wrap items-center gap-2">
                       <button
                         type="button"
-                        onClick={() => setStockRenderLimit((n) => n + 50)}
+                        onClick={() => setStockRenderLimit((n) => n + 10)}
                         className="min-h-[34px] px-3 py-1 font-medium text-[var(--cm-text-primary)] cm-surface border hover:bg-[var(--cm-bg-hover)] rounded-lg cursor-pointer"
                       >
-                        Show {Math.min(50, filteredProducts.length - visibleStockProducts.length)} more
+                        Show {Math.min(10, filteredProducts.length - visibleStockProducts.length)} more
                       </button>
                       <button
                         type="button"
@@ -1014,10 +1014,10 @@ export function InventoryPage() {
                     <div className="flex items-center gap-2">
                       <button
                         type="button"
-                        onClick={() => setBatchRenderLimit((n) => n + 50)}
+                        onClick={() => setBatchRenderLimit((n) => n + 10)}
                         className="min-h-[34px] px-3 py-1 font-medium text-[var(--cm-text-primary)] cm-surface border hover:bg-[var(--cm-bg-hover)] rounded-lg cursor-pointer"
                       >
-                        Show {Math.min(50, filteredBatches.length - visibleBatches.length)} more
+                        Show {Math.min(10, filteredBatches.length - visibleBatches.length)} more
                       </button>
                       <button
                         type="button"
@@ -1134,10 +1134,10 @@ export function InventoryPage() {
                     <div className="flex flex-wrap items-center gap-2">
                       <button
                         type="button"
-                        onClick={() => setAlertRenderLimit((n) => n + 50)}
+                        onClick={() => setAlertRenderLimit((n) => n + 10)}
                         className="min-h-[34px] px-3 py-1 font-medium text-[var(--cm-text-primary)] cm-surface border hover:bg-[var(--cm-bg-hover)] rounded-lg cursor-pointer"
                       >
-                        Show {Math.min(50, alertRows.length - visibleAlertRows.length)} more
+                        Show {Math.min(10, alertRows.length - visibleAlertRows.length)} more
                       </button>
                       <button
                         type="button"
@@ -1245,10 +1245,10 @@ export function InventoryPage() {
                         <>
                           <button
                             type="button"
-                            onClick={() => setMovementRenderLimit((n) => n + 50)}
+                            onClick={() => setMovementRenderLimit((n) => n + 10)}
                             className="min-h-[34px] px-3 py-1 font-medium text-[var(--cm-text-primary)] cm-surface border hover:bg-[var(--cm-bg-hover)] rounded-lg cursor-pointer"
                           >
-                            Show {Math.min(50, stockMovements.length - visibleMovements.length)} more
+                            Show {Math.min(10, stockMovements.length - visibleMovements.length)} more
                           </button>
                           <button
                             type="button"
@@ -1365,10 +1365,10 @@ export function InventoryPage() {
                     <>
                       <button
                         type="button"
-                        onClick={() => setDamageRenderLimit((n) => n + 50)}
+                        onClick={() => setDamageRenderLimit((n) => n + 10)}
                         className="min-h-[34px] px-3 py-1 font-medium text-[var(--cm-text-primary)] cm-surface border hover:bg-[var(--cm-bg-hover)] rounded-lg cursor-pointer"
                       >
-                        Show {Math.min(50, damagedAndExpiredAdjustments.length - visibleDamageAdjustments.length)} more
+                        Show {Math.min(10, damagedAndExpiredAdjustments.length - visibleDamageAdjustments.length)} more
                       </button>
                       <button
                         type="button"

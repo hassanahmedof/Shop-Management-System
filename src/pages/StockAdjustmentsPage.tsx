@@ -104,11 +104,11 @@ export function StockAdjustmentsPage() {
   const [filterType, setFilterType] = useState<'' | AdjustmentType>('');
   const [expandedAdjId, setExpandedAdjId] = useState<string | null>(null);
   const [expandedWithdrawalId, setExpandedWithdrawalId] = useState<string | null>(null);
-  const [renderLimit, setRenderLimit] = useState(50);
-  const [withdrawalRenderLimit, setWithdrawalRenderLimit] = useState(50);
+  const [renderLimit, setRenderLimit] = useState(10);
+  const [withdrawalRenderLimit, setWithdrawalRenderLimit] = useState(10);
 
   useEffect(() => {
-    setRenderLimit(50);
+    setRenderLimit(10);
   }, [search, filterType]);
 
   const [olderAdjustments, setOlderAdjustments] = useState<StockAdjustment[]>([]);
@@ -795,10 +795,10 @@ export function StockAdjustmentsPage() {
                       <>
                         <button
                           type="button"
-                          onClick={() => setWithdrawalRenderLimit((n) => n + 50)}
+                          onClick={() => setWithdrawalRenderLimit((n) => n + 10)}
                           className="min-h-[34px] px-3 py-1 font-medium text-[var(--cm-text-primary)] cm-surface border hover:bg-[var(--cm-bg-hover)] rounded-lg cursor-pointer"
                         >
-                          Show {Math.min(50, ownerWithdrawals.length - visibleOwnerWithdrawals.length)} more
+                          Show {Math.min(10, ownerWithdrawals.length - visibleOwnerWithdrawals.length)} more
                         </button>
                         <button
                           type="button"
@@ -984,10 +984,10 @@ export function StockAdjustmentsPage() {
                       <>
                         <button
                           type="button"
-                          onClick={() => setRenderLimit((n) => n + 50)}
+                          onClick={() => setRenderLimit((n) => n + 10)}
                           className="min-h-[34px] px-3 py-1 font-medium text-[var(--cm-text-primary)] cm-surface border hover:bg-[var(--cm-bg-hover)] rounded-lg cursor-pointer"
                         >
-                          Show {Math.min(50, filteredAdjustments.length - visibleAdjustments.length)} more
+                          Show {Math.min(10, filteredAdjustments.length - visibleAdjustments.length)} more
                         </button>
                         <button
                           type="button"

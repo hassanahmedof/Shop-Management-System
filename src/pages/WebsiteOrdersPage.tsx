@@ -116,10 +116,10 @@ export function WebsiteOrdersView({
   const [statusFilter, setStatusFilter] = useState<StatusFilter>('All');
   const [searchTerm, setSearchTerm] = useState('');
   const [expandedOrderId, setExpandedOrderId] = useState<string | null>(null);
-  const [orderRenderLimit, setOrderRenderLimit] = useState(50);
+  const [orderRenderLimit, setOrderRenderLimit] = useState(10);
 
   useEffect(() => {
-    setOrderRenderLimit(50);
+    setOrderRenderLimit(10);
   }, [statusFilter, searchTerm]);
   const [onDemandItemsByOrderId, setOnDemandItemsByOrderId] = useState<
     Record<string, WebsiteOrderItem[]>
@@ -1174,10 +1174,10 @@ export function WebsiteOrdersView({
                 <>
                   <button
                     type="button"
-                    onClick={() => setOrderRenderLimit((n) => n + 50)}
+                    onClick={() => setOrderRenderLimit((n) => n + 10)}
                     className="min-h-[34px] px-3 py-1 font-medium text-[var(--cm-text-primary)] cm-surface border hover:bg-[var(--cm-bg-hover)] rounded-lg cursor-pointer"
                   >
-                    Show {Math.min(50, filteredOrders.length - visibleOrders.length)} more
+                    Show {Math.min(10, filteredOrders.length - visibleOrders.length)} more
                   </button>
                   <button
                     type="button"

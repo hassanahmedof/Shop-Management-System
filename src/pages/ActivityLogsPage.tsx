@@ -29,7 +29,7 @@ const CATEGORY_TABS: Array<{ id: ActivityCategory; label: string }> = [
   { id: 'settings', label: 'Settings' },
 ];
 
-const PAGE_BATCH = 50;
+const PAGE_BATCH = 10;
 
 function createdAtMs(val: AuditLog['createdAt'] | undefined): number {
   if (!val) return 0;

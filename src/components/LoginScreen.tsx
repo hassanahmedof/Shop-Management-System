@@ -39,7 +39,7 @@ export function LoginScreen() {
   const [ownerMode, setOwnerMode] = useState<OwnerMode>('signin');
 
   // Owner fields
-  const [ownerShopName, setOwnerShopName] = useState('CareMart Hygiene & Baby Care');
+  const [ownerShopName, setOwnerShopName] = useState('Hifazat');
   const [ownerName, setOwnerName] = useState('');
   const [ownerEmail, setOwnerEmail] = useState('');
   const [ownerPassword, setOwnerPassword] = useState('');
@@ -236,7 +236,7 @@ export function LoginScreen() {
             </div>
             <div className="min-w-0">
               <h1 className="text-lg sm:text-xl font-bold text-[var(--cm-text-primary)] tracking-tight font-display truncate">
-                CareMart Shop Manager
+                Hifazat Shop Manager
               </h1>
               <p className="text-xs sm:text-sm text-[var(--cm-text-muted)]">Baby Care, Hygiene &amp; Personal Care Retail</p>
             </div>
@@ -365,7 +365,7 @@ export function LoginScreen() {
                     required
                     value={ownerShopName}
                     onChange={(e) => setOwnerShopName(e.target.value)}
-                    placeholder="e.g. CareMart Hygiene & Baby Care"
+                    placeholder="e.g. Hifazat"
                     className="w-full px-3 py-2 text-sm cm-input border rounded-lg focus:outline-none focus:border-[var(--cm-accent)]"
                   />
                 </div>

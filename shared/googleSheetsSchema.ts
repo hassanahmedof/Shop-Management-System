@@ -56,6 +56,7 @@ export const SHEET_TABS: readonly SheetTabDefinition[] = [
       'Profit Margin',
       'Created Date',
       'Last Updated',
+      'Image URL',
     ],
     syncMode: 'upsert_by_id',
     idColumnIndex: 0,
@@ -76,8 +77,9 @@ export const SHEET_TABS: readonly SheetTabDefinition[] = [
       'percent',
       'date',
       'date',
+      'text',
     ],
-    columnWidths: [170, 220, 140, 130, 125, 125, 125, 110, 115, 115, 90, 150, 115, 115, 120, 145],
+    columnWidths: [170, 220, 140, 130, 125, 125, 125, 110, 115, 115, 90, 150, 115, 115, 120, 145, 260],
   },
   {
     name: 'Sales',

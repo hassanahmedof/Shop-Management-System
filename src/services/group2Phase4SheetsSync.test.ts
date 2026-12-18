@@ -459,7 +459,7 @@ describe('Group 2 Phase 4: Google Sheets delta & chunked sync', () => {
         sheets: [
           { properties: { sheetId: 1, title: 'Daily Summary', gridProperties: { columnCount: 10 } } },
           { properties: { sheetId: 2, title: 'Expenses', gridProperties: { columnCount: 9 } } },
-          { properties: { sheetId: 3, title: 'Products', gridProperties: { columnCount: 16 } } },
+          { properties: { sheetId: 3, title: 'Products', gridProperties: { columnCount: 17 } } },
           { properties: { sheetId: 4, title: 'Categories & Brands', gridProperties: { columnCount: 5 } } },
         ],
       };
@@ -574,7 +574,7 @@ describe('Group 2 Phase 4: Google Sheets delta & chunked sync', () => {
         spreadsheetUrl: 'https://docs.google.com/spreadsheets/d/sheet_retry/edit',
         properties: { title: 'CareMart Shop Manager – Business Records' },
         sheets: [
-          { properties: { sheetId: 1, title: 'Products', gridProperties: { columnCount: 16 } } },
+          { properties: { sheetId: 1, title: 'Products', gridProperties: { columnCount: 17 } } },
         ],
       };
 

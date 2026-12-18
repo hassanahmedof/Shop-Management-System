@@ -149,6 +149,7 @@ export function mapProductsRows(products: Product[]): SheetCellValue[][] {
       roundMoney(p.profitMarginPct),
       formatTsDate(p.createdAt),
       formatTsDateTime(p.updatedAt),
+      p.image || '',
     ]);
 }
 

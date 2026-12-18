@@ -85,6 +85,7 @@ const ProductMobileCard = memo(function ProductMobileCard({
 
   return (
     <CompactExpandableRow
+      wrapTitle
       title={
         <span className="inline-flex items-center gap-1.5 flex-wrap">
           <span className={p.isActive === false ? 'text-[var(--cm-text-muted)]' : ''}>
@@ -733,6 +734,7 @@ export function ProductsPage({ onOpenCatalogSettings }: ProductsPageProps = {}) 
 
   const filteredProducts = useMemo(() => {
     const q = deferredSearch.trim().toLowerCase();
+    const tokens = q ? q.split(/\s+/).filter(Boolean) : [];
     return products.filter((p) => {
       if (filterCat && p.categoryId !== filterCat) return false;
       if (filterBrand && p.brandId !== filterBrand) return false;
@@ -740,7 +742,10 @@ export function ProductsPage({ onOpenCatalogSettings }: ProductsPageProps = {}) 
       if (filterOrigin && (p.originType || '') !== filterOrigin) return false;
       if (filterStatus === 'active' && p.isActive === false) return false;
       if (filterStatus === 'inactive' && p.isActive !== false) return false;
-      if (q && !(productSearchHaystackMap.get(p.id) || '').includes(q)) return false;
+      if (tokens.length > 0) {
+        const haystack = productSearchHaystackMap.get(p.id) || '';
+        if (!tokens.every((token) => haystack.includes(token))) return false;
+      }
       return true;
     });
   }, [products, productSearchHaystackMap, deferredSearch, filterCat, filterBrand, filterSupplier, filterOrigin, filterStatus]);

@@ -112,6 +112,7 @@ interface CompactExpandableRowProps {
   expandedContent: ReactNode;
   dimmed?: boolean;
   rowToneClass?: string;
+  wrapTitle?: boolean;
 }
 
 export const CompactExpandableRow = memo(function CompactExpandableRow({
@@ -124,6 +125,7 @@ export const CompactExpandableRow = memo(function CompactExpandableRow({
   expandedContent,
   dimmed = false,
   rowToneClass = '',
+  wrapTitle = false,
 }: CompactExpandableRowProps) {
   return (
     <div
@@ -144,7 +146,13 @@ export const CompactExpandableRow = memo(function CompactExpandableRow({
             )}
           </span>
           <div className="min-w-0 flex-1">
-            <div className="text-xs sm:text-sm font-medium text-[var(--cm-text-primary)] truncate">{title}</div>
+            <div
+              className={`text-xs sm:text-sm font-medium text-[var(--cm-text-primary)] ${
+                wrapTitle ? 'whitespace-normal break-words leading-snug' : 'truncate'
+              }`}
+            >
+              {title}
+            </div>
             {subtitle && (
               <div className="text-[11px] text-[var(--cm-text-muted)] truncate font-mono-num tabular-nums">
                 {subtitle}

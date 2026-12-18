@@ -9,6 +9,7 @@ import {
   Eye,
   EyeOff,
   FileSpreadsheet,
+  Info,
   KeyRound,
   Link2,
   Loader2,
@@ -251,7 +252,7 @@ export function SettingsPage() {
   const [showResolveModal, setShowResolveModal] = useState(false);
   const [sheetsActionBusy, setSheetsActionBusy] = useState(false);
   const [sheetsActionFeedback, setSheetsActionFeedback] = useState<{
-    tone: 'success' | 'error';
+    tone: 'success' | 'error' | 'info';
     message: string;
   } | null>(null);
   const [confirmAction, setConfirmAction] = useState<
@@ -313,6 +314,7 @@ export function SettingsPage() {
   const exportingBackupLockRef = useRef(false);
   const restoringBackupLockRef = useRef(false);
   const sheetsActionLockRef = useRef(false);
+  const sheetsSyncCancelledRef = useRef(false);
   const checkingServerConfigLockRef = useRef(false);
   const exportingWorkbookLockRef = useRef(false);
   const togglingAutoSyncLockRef = useRef(false);
@@ -679,9 +681,20 @@ export function SettingsPage() {
     }
   };
 
+  const handleCancelSheetsSync = () => {
+    if (!sheetsSync) return;
+    sheetsSyncCancelledRef.current = true;
+    sheetsSync.cancelSync();
+    setSheetsActionFeedback({
+      tone: 'info',
+      message: 'Sync cancelled',
+    });
+  };
+
   const handleConfirmedSheetsAction = async () => {
     if (!sheetsSync || !confirmAction || sheetsActionLockRef.current) return;
     sheetsActionLockRef.current = true;
+    sheetsSyncCancelledRef.current = false;
     const action = confirmAction;
     setConfirmAction(null);
     setSheetsActionBusy(true);
@@ -689,10 +702,12 @@ export function SettingsPage() {
     try {
       if (action === 'retry_failed') {
         await sheetsSync.retryQueuedJobs();
-        setSheetsActionFeedback({
-          tone: 'success',
-          message: 'Queued records successfully synchronized to Google Sheets.',
-        });
+        if (!sheetsSyncCancelledRef.current) {
+          setSheetsActionFeedback({
+            tone: 'success',
+            message: 'Queued records successfully synchronized to Google Sheets.',
+          });
+        }
       } else if (action === 'link_sheet') {
         await sheetsSync.linkSpreadsheet(spreadsheetInput);
         setSpreadsheetInput('');
@@ -716,12 +731,17 @@ export function SettingsPage() {
         }
       } else {
         await sheetsSync.syncNow();
-        setSheetsActionFeedback({
-          tone: 'success',
-          message: 'All 16 worksheets in Google Sheets synchronized with Firebase records.',
-        });
+        if (!sheetsSyncCancelledRef.current) {
+          setSheetsActionFeedback({
+            tone: 'success',
+            message: 'All 16 worksheets in Google Sheets synchronized with Firebase records.',
+          });
+        }
       }
     } catch (err) {
+      if (sheetsSyncCancelledRef.current) {
+        return;
+      }
       if (action === 'remove_sa') {
         setServiceAccountFeedback({
           tone: 'error',
@@ -1575,11 +1595,15 @@ export function SettingsPage() {
                 className={`p-3 rounded-lg text-xs sm:text-sm border flex items-start gap-2 ${
                   sheetsActionFeedback.tone === 'success'
                     ? 'bg-[var(--cm-success-soft)] border-[var(--cm-success-border)] text-[var(--cm-success)]'
-                    : 'bg-[var(--cm-danger-soft)] border-[var(--cm-danger-border)] text-[var(--cm-danger)]'
+                    : sheetsActionFeedback.tone === 'info'
+                      ? 'bg-[var(--cm-info-soft)] border-[var(--cm-info-border)] text-[var(--cm-info)]'
+                      : 'bg-[var(--cm-danger-soft)] border-[var(--cm-danger-border)] text-[var(--cm-danger)]'
                 }`}
               >
                 {sheetsActionFeedback.tone === 'success' ? (
                   <CheckCircle2 className="w-4 h-4 mt-0.5 shrink-0" />
+                ) : sheetsActionFeedback.tone === 'info' ? (
+                  <Info className="w-4 h-4 mt-0.5 shrink-0" />
                 ) : (
                   <AlertCircle className="w-4 h-4 mt-0.5 shrink-0" />
                 )}
@@ -1739,6 +1763,17 @@ export function SettingsPage() {
                         ? `${sheetsSync.syncProgress.phase}...`
                         : 'Syncing...'
                       : 'Sync Now'}
+                  </button>
+                )}
+
+                {sheetsSync.isSyncing && (
+                  <button
+                    type="button"
+                    onClick={handleCancelSheetsSync}
+                    className="inline-flex items-center gap-1 px-2.5 py-2 text-xs font-semibold text-[var(--cm-text-secondary)] cm-surface border border-[var(--cm-border-strong)] hover:bg-[var(--cm-bg-hover)] rounded-lg cursor-pointer"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                    Cancel
                   </button>
                 )}
 

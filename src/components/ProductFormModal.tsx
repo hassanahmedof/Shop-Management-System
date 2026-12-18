@@ -228,6 +228,109 @@ function computeDerivedBasePrices(
   return { purchase, sale, wholesale, sourceUnit, conversionsByKey };
 }
 
+interface BelowCostWarning {
+  key: string;
+  unitLabel: string;
+  priceType: 'Retail' | 'Wholesale';
+  price: number;
+  cost: number;
+  message: string;
+}
+
+function getBelowCostWarnings(
+  baseUnit: string,
+  basePurchaseRaw: string,
+  baseSaleRaw: string,
+  baseWholesaleRaw: string,
+  packagingUnits: PackagingFormRow[],
+  conversionsByKey: Map<string, number>
+): BelowCostWarning[] {
+  const warnings: BelowCostWarning[] = [];
+  const effectiveBase = baseUnit.trim() || 'Piece';
+  const baseCost = Math.max(0, roundMoney(Number(basePurchaseRaw) || 0));
+  const baseSaleTrimmed = baseSaleRaw.trim();
+  const baseSaleNum = Number(baseSaleTrimmed);
+  const baseSale =
+    baseSaleTrimmed !== '' && Number.isFinite(baseSaleNum)
+      ? Math.max(0, roundMoneyUp(baseSaleNum))
+      : null;
+  const baseWholesaleNum = Number(baseWholesaleRaw);
+  const baseWholesale =
+    Number.isFinite(baseWholesaleNum) && baseWholesaleNum > 0
+      ? Math.max(0, roundMoneyUp(baseWholesaleNum))
+      : 0;
+
+  if (baseCost > 0) {
+    if (baseSale !== null && baseSale < baseCost) {
+      warnings.push({
+        key: 'base-retail',
+        unitLabel: effectiveBase,
+        priceType: 'Retail',
+        price: baseSale,
+        cost: baseCost,
+        message: `${effectiveBase}: Retail price (${formatPKR(baseSale, baseSale % 1 !== 0)}) is lower than purchase cost (${formatPKR(baseCost, baseCost % 1 !== 0)}).`,
+      });
+    }
+    if (baseWholesale > 0 && baseWholesale < baseCost) {
+      warnings.push({
+        key: 'base-wholesale',
+        unitLabel: effectiveBase,
+        priceType: 'Wholesale',
+        price: baseWholesale,
+        cost: baseCost,
+        message: `${effectiveBase}: Wholesale price (${formatPKR(baseWholesale, baseWholesale % 1 !== 0)}) is lower than purchase cost (${formatPKR(baseCost, baseCost % 1 !== 0)}).`,
+      });
+    }
+  }
+
+  packagingUnits.forEach((pkg, idx) => {
+    const unitLabel = pkg.unitName.trim() || `Level ${idx + 1}`;
+    const pkgBuyNum = Number(pkg.purchasePrice);
+    const explicitPkgCost =
+      Number.isFinite(pkgBuyNum) && pkgBuyNum > 0 ? Math.max(0, roundMoneyUp(pkgBuyNum)) : 0;
+    const conv = conversionsByKey.get(pkg.key) || 0;
+    const derivedPkgCost =
+      explicitPkgCost === 0 && baseCost > 0 && conv > 0 ? roundMoney(baseCost * conv) : 0;
+    const pkgCost = explicitPkgCost > 0 ? explicitPkgCost : derivedPkgCost;
+    if (pkgCost <= 0) return;
+
+    const pkgSaleTrimmed = pkg.salePrice.trim();
+    const pkgSaleNum = Number(pkgSaleTrimmed);
+    const pkgSale =
+      pkgSaleTrimmed !== '' && Number.isFinite(pkgSaleNum)
+        ? Math.max(0, roundMoneyUp(pkgSaleNum))
+        : null;
+    const pkgWholeNum = Number(pkg.wholesalePrice);
+    const pkgWhole =
+      Number.isFinite(pkgWholeNum) && pkgWholeNum > 0
+        ? Math.max(0, roundMoneyUp(pkgWholeNum))
+        : 0;
+
+    if (pkgSale !== null && pkgSale < pkgCost) {
+      warnings.push({
+        key: `${pkg.key}-retail`,
+        unitLabel,
+        priceType: 'Retail',
+        price: pkgSale,
+        cost: pkgCost,
+        message: `${unitLabel}: Retail price (${formatPKR(pkgSale, pkgSale % 1 !== 0)}) is lower than purchase cost (${formatPKR(pkgCost, pkgCost % 1 !== 0)}).`,
+      });
+    }
+    if (pkgWhole > 0 && pkgWhole < pkgCost) {
+      warnings.push({
+        key: `${pkg.key}-wholesale`,
+        unitLabel,
+        priceType: 'Wholesale',
+        price: pkgWhole,
+        cost: pkgCost,
+        message: `${unitLabel}: Wholesale price (${formatPKR(pkgWhole, pkgWhole % 1 !== 0)}) is lower than purchase cost (${formatPKR(pkgCost, pkgCost % 1 !== 0)}).`,
+      });
+    }
+  });
+
+  return warnings;
+}
+
 function normalizeProductIdentityPart(value?: string | null): string {
   return (value || '').trim().replace(/\s+/g, ' ').toLowerCase();
 }
@@ -597,6 +700,34 @@ export function ProductFormModal({
     [form.purchasePrice, form.salePrice]
   );
 
+  const belowCostWarnings = useMemo(
+    () =>
+      getBelowCostWarnings(
+        form.baseUnit,
+        form.purchasePrice,
+        form.salePrice,
+        form.wholesalePrice,
+        form.packagingUnits,
+        packagingCalc.conversionsByKey
+      ),
+    [
+      form.baseUnit,
+      form.purchasePrice,
+      form.salePrice,
+      form.wholesalePrice,
+      form.packagingUnits,
+      packagingCalc.conversionsByKey,
+    ]
+  );
+
+  const belowCostWarningByKey = useMemo(() => {
+    const map = new Map<string, BelowCostWarning>();
+    for (const w of belowCostWarnings) {
+      map.set(w.key, w);
+    }
+    return map;
+  }, [belowCostWarnings]);
+
   const applyAutoPricesToForm = (
     nextForm: ProductFormState,
     overrides: ManualBaseOverrides
@@ -961,6 +1092,16 @@ export function ProductFormModal({
     if (baseMoqErr) {
       setError(baseMoqErr);
       return;
+    }
+
+    if (belowCostWarnings.length > 0) {
+      const details = belowCostWarnings.map((w) => `• ${w.message}`).join('\n');
+      const confirmed = window.confirm(
+        `Warning: One or more selling prices are below purchase cost:\n\n${details}\n\nDo you want to save anyway (e.g., for an intentional clearance sale)?`
+      );
+      if (!confirmed) {
+        return;
+      }
     }
 
     const fallbackOtherCat = categories.find(
@@ -1893,7 +2034,11 @@ export function ProductFormModal({
                     </p>
                   </div>
                 </div>
-                <div className="text-xs font-mono-num font-semibold text-[var(--cm-success)]">
+                <div
+                  className={`text-xs font-mono-num font-semibold ${
+                    liveMarginPct < 0 ? 'text-[var(--cm-danger)]' : 'text-[var(--cm-success)]'
+                  }`}
+                >
                   Margin: {liveMarginPct}%
                 </div>
               </div>
@@ -2195,7 +2340,11 @@ export function ProductFormModal({
                                       });
                                     }
                                   }}
-                                  className="cm-input w-full px-2 py-1.5 text-xs border rounded-md font-mono-num"
+                                  className={`cm-input w-full px-2 py-1.5 text-xs border rounded-md font-mono-num ${
+                                    belowCostWarningByKey.has(`${pkg.key}-retail`)
+                                      ? 'border-[var(--cm-danger)]'
+                                      : ''
+                                  }`}
                                 />
                                 {perBaseSale > 0 && (
                                   <div className="text-[10px] text-[var(--cm-accent-text)] font-mono-num mt-0.5 truncate">
@@ -2231,7 +2380,11 @@ export function ProductFormModal({
                                       });
                                     }
                                   }}
-                                  className="cm-input w-full px-2 py-1.5 text-xs border rounded-md font-mono-num"
+                                  className={`cm-input w-full px-2 py-1.5 text-xs border rounded-md font-mono-num ${
+                                    belowCostWarningByKey.has(`${pkg.key}-wholesale`)
+                                      ? 'border-[var(--cm-danger)]'
+                                      : ''
+                                  }`}
                                 />
                                 {perBaseWhole > 0 && (
                                   <div className="text-[10px] text-[var(--cm-text-muted)] font-mono-num mt-0.5 truncate">
@@ -2241,6 +2394,26 @@ export function ProductFormModal({
                               </div>
                             </div>
                           </div>
+
+                          {(belowCostWarningByKey.has(`${pkg.key}-retail`) ||
+                            belowCostWarningByKey.has(`${pkg.key}-wholesale`)) && (
+                            <div
+                              role="alert"
+                              className="p-2 rounded-lg bg-[var(--cm-danger-soft)] border border-[var(--cm-danger-border)] text-[11px] text-[var(--cm-danger)] space-y-0.5"
+                            >
+                              {[
+                                belowCostWarningByKey.get(`${pkg.key}-retail`),
+                                belowCostWarningByKey.get(`${pkg.key}-wholesale`),
+                              ]
+                                .filter((w): w is BelowCostWarning => Boolean(w))
+                                .map((w) => (
+                                  <div key={w.key} className="flex items-start gap-1.5">
+                                    <AlertTriangle className="w-3.5 h-3.5 shrink-0 mt-0.5" />
+                                    <span>{w.message}</span>
+                                  </div>
+                                ))}
+                            </div>
+                          )}
 
                           {pkg.allowSale && (
                             <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 pt-1 border-t border-[var(--cm-border)]">
@@ -2444,7 +2617,11 @@ export function ProductFormModal({
                           }));
                         }
                       }}
-                      className="cm-input w-full px-2.5 py-2 text-sm border rounded-lg font-mono-num"
+                      className={`cm-input w-full px-2.5 py-2 text-sm border rounded-lg font-mono-num ${
+                        belowCostWarningByKey.has('base-retail')
+                          ? 'border-[var(--cm-danger)]'
+                          : ''
+                      }`}
                     />
                     {packagingCalc.sourceUnit.sale && !manualBaseOverrides.sale && (
                       <div className="text-[10px] text-[var(--cm-success)] mt-0.5">
@@ -2493,9 +2670,33 @@ export function ProductFormModal({
                           }));
                         }
                       }}
-                      className="cm-input w-full px-2.5 py-2 text-sm border rounded-lg font-mono-num"
+                      className={`cm-input w-full px-2.5 py-2 text-sm border rounded-lg font-mono-num ${
+                        belowCostWarningByKey.has('base-wholesale')
+                          ? 'border-[var(--cm-danger)]'
+                          : ''
+                      }`}
                     />
                   </div>
+
+                  {(belowCostWarningByKey.has('base-retail') ||
+                    belowCostWarningByKey.has('base-wholesale')) && (
+                    <div
+                      role="alert"
+                      className="col-span-2 sm:col-span-3 p-2.5 rounded-lg bg-[var(--cm-danger-soft)] border border-[var(--cm-danger-border)] text-xs text-[var(--cm-danger)] space-y-1"
+                    >
+                      {[
+                        belowCostWarningByKey.get('base-retail'),
+                        belowCostWarningByKey.get('base-wholesale'),
+                      ]
+                        .filter((w): w is BelowCostWarning => Boolean(w))
+                        .map((w) => (
+                          <div key={w.key} className="flex items-start gap-1.5">
+                            <AlertTriangle className="w-3.5 h-3.5 shrink-0 mt-0.5" />
+                            <span>{w.message}</span>
+                          </div>
+                        ))}
+                    </div>
+                  )}
 
                   <div>
                     <label className="block text-[11px] font-medium text-[var(--cm-text-secondary)] mb-1">
@@ -2755,21 +2956,41 @@ export function ProductFormModal({
             </div>
           </div>
 
-          <div className="px-4 py-3 sm:px-5 border-t border-[var(--cm-border)] cm-surface flex justify-end gap-2 shrink-0 rounded-b-xl">
-            <button
-              type="button"
-              onClick={onClose}
-              className="min-h-[42px] px-4 py-2 text-sm font-medium text-[var(--cm-text-secondary)] cm-surface border hover:bg-[var(--cm-bg-hover)] rounded-lg cursor-pointer"
-            >
-              Cancel
-            </button>
-            <button
-              type="submit"
-              disabled={saving}
-              className="min-h-[42px] px-5 py-2 text-sm font-semibold text-white bg-[var(--cm-accent)] hover:bg-[var(--cm-accent-hover)] rounded-lg disabled:opacity-50 cursor-pointer"
-            >
-              {saving ? 'Saving...' : activeEditing ? 'Save Changes' : 'Add Product'}
-            </button>
+          <div className="px-4 py-3 sm:px-5 border-t border-[var(--cm-border)] cm-surface shrink-0 rounded-b-xl space-y-2.5">
+            {belowCostWarnings.length > 0 && (
+              <div
+                role="alert"
+                className="p-2.5 rounded-lg bg-[var(--cm-danger-soft)] border border-[var(--cm-danger-border)] text-xs text-[var(--cm-danger)] space-y-1"
+              >
+                <div className="flex items-start gap-1.5 font-semibold">
+                  <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
+                  <span>
+                    Below-cost pricing detected — you will be asked to confirm before saving.
+                  </span>
+                </div>
+                <ul className="pl-5 list-disc space-y-0.5 text-[11px]">
+                  {belowCostWarnings.map((w) => (
+                    <li key={w.key}>{w.message}</li>
+                  ))}
+                </ul>
+              </div>
+            )}
+            <div className="flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={onClose}
+                className="min-h-[42px] px-4 py-2 text-sm font-medium text-[var(--cm-text-secondary)] cm-surface border hover:bg-[var(--cm-bg-hover)] rounded-lg cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                disabled={saving}
+                className="min-h-[42px] px-5 py-2 text-sm font-semibold text-white bg-[var(--cm-accent)] hover:bg-[var(--cm-accent-hover)] rounded-lg disabled:opacity-50 cursor-pointer"
+              >
+                {saving ? 'Saving...' : activeEditing ? 'Save Changes' : 'Add Product'}
+              </button>
+            </div>
           </div>
         </form>
       </div>

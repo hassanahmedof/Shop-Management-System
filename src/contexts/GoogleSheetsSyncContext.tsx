@@ -816,6 +816,7 @@ export interface GoogleSheetsSyncContextValue {
     explicitToken?: string,
     options?: { fullResync?: boolean }
   ) => Promise<void>;
+  cancelSync: () => void;
   retryQueuedJobs: () => Promise<void>;
   refreshCapabilities: () => Promise<void>;
   saveServiceAccountJson: (rawJson: string) => Promise<SaveServiceAccountResult>;
@@ -948,6 +949,8 @@ export function GoogleSheetsSyncProvider({
   const debounceTimerRef = useRef<number | null>(null);
   const retryTimerRef = useRef<number | null>(null);
   const syncInFlightRef = useRef(false);
+  const syncAbortControllerRef = useRef<AbortController | null>(null);
+  const syncCancelledRef = useRef(false);
   const initialEnsureTriggeredRef = useRef<string>('');
   const initialQueueDrainRef = useRef<string>('');
   const consecutiveFailuresRef = useRef(0);
@@ -1264,6 +1267,9 @@ export function GoogleSheetsSyncProvider({
         return;
       }
 
+      const abortController = new AbortController();
+      syncAbortControllerRef.current = abortController;
+      syncCancelledRef.current = false;
       syncInFlightRef.current = true;
       setIsSyncing(true);
       setLocalError(null);
@@ -1782,6 +1788,7 @@ export function GoogleSheetsSyncProvider({
           const res = await fetch('/api/admin/sheets/sync', {
             method: 'POST',
             headers: reqHeaders,
+            signal: abortController.signal,
             body: JSON.stringify({
               spreadsheetId: targetSpreadsheetId,
               syncMode: 'delta' satisfies SheetsSyncExecutionMode,
@@ -1832,6 +1839,7 @@ export function GoogleSheetsSyncProvider({
                 {
                   pageSize: EXPORT_PAGINATION_SIZE,
                   onProgress: (p) => {
+                    if (syncCancelledRef.current || abortController.signal.aborted) return;
                     setSyncProgress({
                       phase: `Loading ${p.collection}`,
                       current: p.step,
@@ -1913,6 +1921,9 @@ export function GoogleSheetsSyncProvider({
           const chunks = chunkFullSheetSyncPayload(fullPayload, SHEETS_CHUNK_MAX_ROWS);
 
           for (const chunk of chunks) {
+            if (syncCancelledRef.current || abortController.signal.aborted) {
+              throw new DOMException('Sync cancelled', 'AbortError');
+            }
             setSyncProgress({
               phase: `Uploading chunk ${chunk.chunkIndex + 1} of ${chunk.totalChunks}`,
               current: chunk.chunkIndex + 1,
@@ -1921,6 +1932,7 @@ export function GoogleSheetsSyncProvider({
             const res = await fetch('/api/admin/sheets/sync', {
               method: 'POST',
               headers: reqHeaders,
+              signal: abortController.signal,
               body: JSON.stringify({
                 spreadsheetId: lastBody.spreadsheetId || targetSpreadsheetId,
                 syncMode: 'full_chunked' satisfies SheetsSyncExecutionMode,
@@ -1940,6 +1952,10 @@ export function GoogleSheetsSyncProvider({
               throw { httpStatus: res.status, body: lastBody };
             }
           }
+        }
+
+        if (syncCancelledRef.current || abortController.signal.aborted) {
+          throw new DOMException('Sync cancelled', 'AbortError');
         }
 
         // Sync succeeded — mark covered persisted background tasks completed & clear Firestore queue
@@ -1993,11 +2009,22 @@ export function GoogleSheetsSyncProvider({
           integrationLoadedRef.current ? { knownIntegration: integrationRef.current } : undefined
         ).catch(() => undefined);
       } catch (err) {
-        // Preserve un-synced delta hints on failure so the next retry doesn't lose dirty IDs/dates
+        // Preserve un-synced delta hints on failure/cancel so the next retry doesn't lose dirty IDs/dates
         pendingAutoDeltaRef.current = mergeDeltaTrackers(
           pendingAutoDeltaRef.current,
           capturedAutoDelta
         );
+
+        const isCancelled =
+          syncCancelledRef.current ||
+          abortController.signal.aborted ||
+          (err instanceof Error && err.name === 'AbortError');
+        if (isCancelled) {
+          // Leave pending background queue untouched so the user can cleanly re-sync later.
+          setLocalError(null);
+          setLocalErrorResolution(null);
+          return;
+        }
 
         if (err instanceof SheetsOAuthError) {
           recordSyncFailure();
@@ -2158,12 +2185,18 @@ export function GoogleSheetsSyncProvider({
           throw new SheetsOAuthError(resolution);
         }
       } finally {
+        const wasCancelled = syncCancelledRef.current || abortController.signal.aborted;
+        if (syncAbortControllerRef.current === abortController) {
+          syncAbortControllerRef.current = null;
+        }
+        syncCancelledRef.current = false;
         syncInFlightRef.current = false;
         setIsSyncing(false);
         setSyncProgress(null);
 
-        // Drain any changes that accumulated while this sync was in flight
+        // Drain any changes that accumulated while this sync was in flight (unless cancelled)
         if (
+          !wasCancelled &&
           dirtyTabsRef.current.size > 0 &&
           (tokenRef.current || capabilitiesRef.current.serviceAccountConfigured) &&
           navigator.onLine
@@ -2346,6 +2379,28 @@ export function GoogleSheetsSyncProvider({
     },
     [executeSync]
   );
+
+  const cancelSync = useCallback(() => {
+    if (!syncInFlightRef.current && !syncAbortControllerRef.current) return;
+    syncCancelledRef.current = true;
+    syncAbortControllerRef.current?.abort();
+    syncAbortControllerRef.current = null;
+    if (retryTimerRef.current !== null) {
+      window.clearTimeout(retryTimerRef.current);
+      retryTimerRef.current = null;
+    }
+    setSyncProgress(null);
+    setIsSyncing(false);
+    setLocalError(null);
+    setLocalErrorResolution(null);
+    showToast({
+      id: 'sheets-sync-cancelled',
+      title: 'Sync cancelled',
+      message: 'Sync cancelled. Pending items remain queued to re-sync later.',
+      tone: 'info',
+      durationMs: 4500,
+    });
+  }, [showToast]);
 
   const retryQueuedJobs = useCallback(async () => {
     if (shopId) {
@@ -2879,6 +2934,7 @@ export function GoogleSheetsSyncProvider({
       connectAndInitializeSheets,
       linkSpreadsheet,
       syncNow,
+      cancelSync,
       retryQueuedJobs,
       refreshCapabilities: fetchCapabilities,
       saveServiceAccountJson,
@@ -2912,6 +2968,7 @@ export function GoogleSheetsSyncProvider({
       connectAndInitializeSheets,
       linkSpreadsheet,
       syncNow,
+      cancelSync,
       retryQueuedJobs,
       fetchCapabilities,
       saveServiceAccountJson,

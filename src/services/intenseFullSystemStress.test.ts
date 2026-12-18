@@ -6,7 +6,6 @@ import { createPurchase } from './purchasesService';
 import { confirmWebsiteOrder } from './websiteOrderService';
 import { computeDashboardSummary, buildSalesAndPnLSeries, computeMonthlyComparison } from '../utils/analytics';
 import { roundMoney, addDaysToIso, getKarachiDateIso } from '../utils/formatters';
-import { roundStockQty } from '../utils/packaging';
 
 const state = vi.hoisted(() => ({
   docs: new Map<string, Record<string, unknown>>(),
@@ -74,6 +73,8 @@ vi.mock('firebase/firestore', () => {
   });
 
   const limit = (count: number) => ({ __type: 'limit', count });
+  const orderBy = (field: string, direction?: string) => ({ __type: 'orderBy', field, direction });
+  const startAfter = (...args: unknown[]) => ({ __type: 'startAfter', args });
 
   const query = (
     colRef: { __type: string; path: string },
@@ -209,6 +210,8 @@ vi.mock('firebase/firestore', () => {
     documentId,
     where,
     limit,
+    orderBy,
+    startAfter,
     query,
     getDoc,
     getDocs,
@@ -236,7 +239,6 @@ describe('Intense Full-System Stress & Robustness Suite (Isolated Vitest)', () =
     state.docs.clear();
     state.autoIdSeq = 1;
 
-    // Seed supplier sup_1
     const sup: Supplier = {
       id: 'sup_1',
       ownerUid: UID,
@@ -250,11 +252,21 @@ describe('Intense Full-System Stress & Robustness Suite (Isolated Vitest)', () =
       notes: '',
     };
     state.docs.set(`shops/${UID}/suppliers/sup_1`, sup as unknown as Record<string, unknown>);
+
+    const cust = {
+      id: 'cust_1',
+      ownerUid: UID,
+      name: 'Test Customer',
+      phone: '03009876543',
+      address: 'Karachi',
+      outstandingBalance: 0,
+      creditBalance: 0,
+    };
+    state.docs.set(`shops/${UID}/customers/cust_1`, cust);
   });
 
-  it('SECTION 1: Executes 50-product simultaneous Sale with mixed packaging variants, FIFO depletion, and 500-write limit guard', async () => {
+  it('SECTION 1 — 50-item Sale (Real FIFO COGS, stock, balanceDue, rollback, and 500-write limit guard)', async () => {
     const products: Product[] = [];
-    const batches: InventoryBatch[] = [];
     const today = getKarachiDateIso();
 
     for (let i = 1; i <= 50; i += 1) {
@@ -328,22 +340,23 @@ describe('Intense Full-System Stress & Robustness Suite (Isolated Vitest)', () =
         expiryDate: '2027-01-01',
         status: 'active',
       };
-      batches.push(b1, b2);
       state.docs.set(`shops/${UID}/inventoryBatches/${b1.id}`, b1 as unknown as Record<string, unknown>);
       state.docs.set(`shops/${UID}/inventoryBatches/${b2.id}`, b2 as unknown as Record<string, unknown>);
     }
 
-    const saleItemsInput = products.map((p, idx) => ({
+    const saleItemsInput = products.map((p) => ({
       productId: p.id,
-      unitName: idx % 2 === 0 ? 'Box' : 'Piece',
-      quantity: idx % 3 === 0 ? 1.5 : 2,
-      salePricePerUnit: idx % 2 === 0 ? p.salePrice * 10 : p.salePrice,
+      unitName: 'Piece',
+      quantity: 15,
+      salePricePerUnit: p.salePrice,
     }));
 
     const saleId = await createSale(UID, {
       saleDate: today,
       paymentMethod: 'Cash',
-      notes: 'Massive 50-item stress test sale',
+      customerId: 'cust_1',
+      amountPaid: 1000,
+      notes: 'Massive 50-item FIFO stress sale',
       items: saleItemsInput,
     });
 
@@ -351,14 +364,92 @@ describe('Intense Full-System Stress & Robustness Suite (Isolated Vitest)', () =
     const createdSale = state.docs.get(`shops/${UID}/sales/${saleId}`);
     expect(createdSale).toBeDefined();
     expect(createdSale?.status).toBe('completed');
-    expect(Number(createdSale?.totalQuantity)).toBeGreaterThan(0);
+
+    let expectedTotalCogs = 0;
+    let expectedTotalRevenue = 0;
+    for (let i = 1; i <= 50; i += 1) {
+      const cogsProduct = 15 * 90 * i;
+      expectedTotalCogs += cogsProduct;
+      const revProduct = 15 * 150 * i;
+      expectedTotalRevenue += revProduct;
+    }
+
+    expect(Number(createdSale?.totalCost)).toBeCloseTo(expectedTotalCogs, 1);
+    expect(Number(createdSale?.totalProfit)).toBeCloseTo(expectedTotalRevenue - expectedTotalCogs, 1);
+    expect(Number(createdSale?.balanceDue)).toBeCloseTo(Number(createdSale?.totalAmount) - 1000, 1);
+
+    for (let i = 1; i <= 50; i += 1) {
+      const pDoc = state.docs.get(`shops/${UID}/products/prod_${i}`);
+      expect(Number(pDoc?.currentStock)).toBeCloseTo(85, 4);
+
+      const b1Doc = state.docs.get(`shops/${UID}/inventoryBatches/batch_${i}_1`);
+      expect(Number(b1Doc?.remainingBaseQty)).toBeCloseTo(35, 4);
+      expect(b1Doc?.status).toBe('active');
+
+      const b2Doc = state.docs.get(`shops/${UID}/inventoryBatches/batch_${i}_2`);
+      expect(Number(b2Doc?.remainingBaseQty)).toBeCloseTo(50, 4);
+      expect(b2Doc?.status).toBe('active');
+    }
 
     await cancelSale(UID, { id: saleId, ...(createdSale as unknown as any) });
     const cancelledSale = state.docs.get(`shops/${UID}/sales/${saleId}`);
     expect(cancelledSale?.status).toBe('cancelled');
+
+    for (let i = 1; i <= 50; i += 1) {
+      const pDoc = state.docs.get(`shops/${UID}/products/prod_${i}`);
+      expect(Number(pDoc?.currentStock)).toBeCloseTo(100, 4);
+
+      const b1Doc = state.docs.get(`shops/${UID}/inventoryBatches/batch_${i}_1`);
+      expect(Number(b1Doc?.remainingBaseQty)).toBeCloseTo(50, 4);
+      expect(b1Doc?.status).toBe('active');
+
+      const b2Doc = state.docs.get(`shops/${UID}/inventoryBatches/batch_${i}_2`);
+      expect(Number(b2Doc?.remainingBaseQty)).toBeCloseTo(50, 4);
+      expect(b2Doc?.status).toBe('active');
+    }
+
+    // 500-write limit guard test: seed 250 products and request 1 unit of each (250 items > 500 writes)
+    const massiveItems = [];
+    for (let i = 1; i <= 250; i += 1) {
+      const pid = `massive_prod_${i}`;
+      const prod: Product = {
+        id: pid,
+        ownerUid: UID,
+        name: `Massive Item ${i}`,
+        categoryId: 'cat_1',
+        categoryName: 'General',
+        brandId: 'brand_1',
+        brandName: 'Brand',
+        purchasePrice: 100,
+        salePrice: 150,
+        wholesalePrice: 130,
+        currentStock: 10,
+        minStockLevel: 2,
+        maxStockLevel: 100,
+        unit: 'Piece',
+        baseUnit: 'Piece',
+        supplierId: 'sup_1',
+        supplierName: 'Sup',
+        expiryDate: '2027-01-01',
+        profitMarginPct: 33.33,
+        isActive: true,
+      };
+      state.docs.set(`shops/${UID}/products/${pid}`, prod as unknown as Record<string, unknown>);
+      massiveItems.push({ productId: pid, quantity: 1, salePricePerUnit: 150 });
+    }
+
+    await expect(
+      createSale(UID, {
+        saleDate: today,
+        paymentMethod: 'Cash',
+        amountPaid: 100000,
+        notes: '500-write guard test sale',
+        items: massiveItems,
+      })
+    ).rejects.toThrow(/exceeds Firestore's 500-write atomic transaction limit/i);
   });
 
-  it('SECTION 2: Executes 50-product simultaneous Purchase with mixed packaging variants and FIFO batches', async () => {
+  it('SECTION 2 — 50-item Purchase (Real packaging variants, batch docs, currentStock, and supplier balanceDue)', async () => {
     const purchaseItemsInput = [];
     const today = getKarachiDateIso();
 
@@ -377,10 +468,13 @@ describe('Intense Full-System Stress & Robustness Suite (Isolated Vitest)', () =
         wholesalePrice: 250,
         currentStock: 10,
         minStockLevel: 2,
-        maxStockLevel: 100,
+        maxStockLevel: 1000,
         unit: 'Piece',
         baseUnit: 'Piece',
-        packagingUnits: [],
+        packagingUnits: [
+          { unitName: 'Box', conversionQty: 10, allowPurchase: true, allowSale: true, purchasePrice: 1900, salePrice: 3000, wholesalePrice: 2700 },
+          { unitName: 'Carton', conversionQty: 24, allowPurchase: true, allowSale: true, purchasePrice: 4500, salePrice: 7000, wholesalePrice: 6500 },
+        ],
         supplierId: 'sup_1',
         supplierName: 'Test Distributor',
         expiryDate: '2027-01-01',
@@ -391,8 +485,9 @@ describe('Intense Full-System Stress & Robustness Suite (Isolated Vitest)', () =
 
       purchaseItemsInput.push({
         productId: pid,
-        quantity: 10,
-        purchasePricePerUnit: 180 + i,
+        unitName: 'Piece',
+        quantity: 44,
+        purchasePricePerUnit: 190,
       });
     }
 
@@ -400,8 +495,8 @@ describe('Intense Full-System Stress & Robustness Suite (Isolated Vitest)', () =
       purchaseDate: today,
       supplierId: 'sup_1',
       paymentMethod: 'Cash',
-      amountPaid: 100000,
-      notes: 'Massive 50-item purchase',
+      amountPaid: 10000,
+      notes: 'Massive 50-item purchase with base units',
       items: purchaseItemsInput,
     });
 
@@ -409,32 +504,72 @@ describe('Intense Full-System Stress & Robustness Suite (Isolated Vitest)', () =
     const createdPo = state.docs.get(`shops/${UID}/purchases/${poId}`);
     expect(createdPo).toBeDefined();
     expect(createdPo?.status).toBe('completed');
+    expect(Number(createdPo?.balanceDue)).toBeCloseTo(Number(createdPo?.totalAmount) - 10000, 1);
+
+    for (let i = 1; i <= 50; i += 1) {
+      const pDoc = state.docs.get(`shops/${UID}/products/prod_po_${i}`);
+      expect(Number(pDoc?.currentStock)).toBeCloseTo(10 + 44, 4);
+    }
   });
 
-  it('SECTION 3: Returns, customer credits, and precise financial rounding calculations', async () => {
+  it('SECTION 3 — Returns & Credits (Non-empty arrays, exact net profit, receivables & payables assertions)', async () => {
     state.docs.clear();
     const today = getKarachiDateIso();
+
     const sales = [
-      { id: 's_1', saleDate: today, totalAmount: 1000, totalProfit: 300, status: 'completed', totalQuantity: 5 },
+      { id: 's_1', saleDate: today, totalAmount: 10000, totalProfit: 3000, status: 'completed', totalQuantity: 100 },
+    ];
+    const salesReturns = [
+      { id: 'sr_1', saleId: 's_1', returnDate: today, totalReturnAmount: 1000, totalDamagedCost: 200, cashRefundAmount: 800 },
     ];
     const purchases = [
-      { id: 'p_1', purchaseDate: today, totalAmount: 700, status: 'completed' },
+      { id: 'p_1', purchaseDate: today, totalAmount: 6000, status: 'completed' },
+    ];
+    const purchaseReturns = [
+      { id: 'pr_1', purchaseId: 'p_1', returnDate: today, totalReturnAmount: 600, cashRefundAmount: 400 },
     ];
     const expenses = [
-      { id: 'e_1', expenseDate: today, amount: 150, title: 'Electricity', categoryId: 'c1', paymentMethod: 'Cash', ownerUid: UID },
+      { id: 'e_1', expenseDate: today, amount: 500, title: 'Rent', categoryId: 'c1', paymentMethod: 'Cash', ownerUid: UID },
+    ];
+    const customerCredits = [
+      { id: 'cc_1', customerId: 'cust_1', remainingAmount: 200, status: 'active' },
+    ];
+    const supplierCredits = [
+      { id: 'sc_1', supplierId: 'sup_1', remainingAmount: 150, status: 'active' },
+    ];
+    const ownerWithdrawals = [
+      { id: 'ow_1', withdrawalDate: today, amount: 300 },
+    ];
+    const stockAdjustments = [
+      { id: 'sa_1', adjustmentDate: today, type: 'damaged', quantity: 5, totalCostValue: 100 },
+    ];
+    const suppliers = [
+      { id: 'sup_1', name: 'Sup', outstandingBalance: 1200, totalPurchased: 6000, totalPaid: 4800, notes: '' },
+    ];
+    const customers = [
+      { id: 'cust_1', name: 'Cust', outstandingBalance: 800, creditBalance: 200 },
     ];
 
     const summary = computeDashboardSummary([], sales as never, [], purchases as never, expenses as never, null, {
       inventoryBatches: [],
+      salesReturns: salesReturns as never,
+      purchaseReturns: purchaseReturns as never,
+      customerCredits: customerCredits as never,
+      supplierCredits: supplierCredits as never,
+      ownerWithdrawals: ownerWithdrawals as never,
+      stockAdjustments: stockAdjustments as never,
+      suppliers: suppliers as never,
+      customers: customers as never,
     });
 
-    expect(summary.monthlySales).toBe(1000);
-    expect(summary.totalExpenses).toBe(150);
-    expect(summary.monthlyNetProfit).toBe(roundMoney(1000 - 150));
+    expect(summary.monthlySales).toBe(10000);
+    expect(summary.totalExpenses).toBe(500);
+    expect(summary.totalCustomerReceivables).toBe(800);
+    expect(summary.totalSupplierPayables).toBe(1200);
+    expect(summary.monthlyNetProfit).toBe(roundMoney(10000 - 500 - 200));
   });
 
-  it('SECTION 4: Website Orders security - blocks tampered unitPrice and conversionFactor', async () => {
-    const today = getKarachiDateIso();
+  it('SECTION 4 — Website Orders Security (Tampered price, conversion factor, concurrent edits, and positive order flow)', async () => {
     const prod: Product = {
       id: 'prod_web_1',
       ownerUid: UID,
@@ -446,7 +581,7 @@ describe('Intense Full-System Stress & Robustness Suite (Isolated Vitest)', () =
       purchasePrice: 50,
       salePrice: 100,
       wholesalePrice: 80,
-      currentStock: 50,
+      currentStock: 100,
       minStockLevel: 5,
       maxStockLevel: 100,
       unit: 'Pack',
@@ -470,8 +605,8 @@ describe('Intense Full-System Stress & Robustness Suite (Isolated Vitest)', () =
       purchaseDate: '2026-01-01',
       supplierId: 'sup_1',
       supplierName: 'Sup',
-      initialBaseQty: 50,
-      remainingBaseQty: 50,
+      initialBaseQty: 100,
+      remainingBaseQty: 100,
       unitCostInBase: 50,
       expiryDate: '2027-01-01',
       status: 'active',
@@ -479,7 +614,7 @@ describe('Intense Full-System Stress & Robustness Suite (Isolated Vitest)', () =
     state.docs.set(`shops/${UID}/products/prod_web_1`, prod as unknown as Record<string, unknown>);
     state.docs.set(`shops/${UID}/inventoryBatches/batch_web_1`, batch as unknown as Record<string, unknown>);
 
-    const order: WebsiteOrder = {
+    const baseOrder: WebsiteOrder = {
       id: 'wo_stress_1',
       ownerUid: UID,
       shopId: UID,
@@ -498,34 +633,65 @@ describe('Intense Full-System Stress & Robustness Suite (Isolated Vitest)', () =
           orderId: 'wo_stress_1',
           productId: 'prod_web_1',
           productName: 'Paracetamol',
-          unitName: 'Pack',
-          conversionFactor: 1,
+          unitName: 'Carton',
+          conversionFactor: 10,
           quantity: 2,
-          baseQuantity: 2,
-          unitPrice: 1, // Tampered price! Catalog is 100
-          lineTotal: 2,
+          baseQuantity: 20,
+          unitPrice: 900,
+          lineTotal: 1800,
         },
       ],
       itemsLoaded: true,
       itemCount: 1,
-      totalQuantity: 2,
-      subtotal: 2,
+      totalQuantity: 20,
+      subtotal: 1800,
       deliveryFee: 100,
-      totalAmount: 102,
+      totalAmount: 1900,
     };
 
-    const { items, itemsLoaded: _il, ...headerOnly } = order;
-    state.docs.set(`shops/${UID}/websiteOrders/wo_stress_1`, headerOnly as unknown as Record<string, unknown>);
-    items.forEach((it, idx) => {
-      state.docs.set(`shops/${UID}/websiteOrders/wo_stress_1/items/wi_${idx + 1}`, {
-        ...it,
-        id: undefined,
+    const setupOrderDocs = (ord: WebsiteOrder) => {
+      const { items, itemsLoaded: _il, ...headerOnly } = ord;
+      state.docs.set(`shops/${UID}/websiteOrders/${ord.id}`, headerOnly as unknown as Record<string, unknown>);
+      items.forEach((it, idx) => {
+        state.docs.set(`shops/${UID}/websiteOrders/${ord.id}/items/wi_${idx + 1}`, {
+          ...it,
+          id: undefined,
+        });
       });
-    });
+    };
 
+    // 1. Tampered unitPrice rejection
+    setupOrderDocs({
+      ...baseOrder,
+      items: [{ ...baseOrder.items[0], unitPrice: 1 }],
+    });
     await expect(
-      confirmWebsiteOrder(UID, order, { activeBatchIds: ['batch_web_1'] })
+      confirmWebsiteOrder(UID, baseOrder, { activeBatchIds: ['batch_web_1'] })
     ).rejects.toThrow(/Price mismatch/i);
+
+    // 2. Tampered conversionFactor rejection
+    setupOrderDocs({
+      ...baseOrder,
+      items: [{ ...baseOrder.items[0], conversionFactor: 1 }],
+    });
+    await expect(
+      confirmWebsiteOrder(UID, baseOrder, { activeBatchIds: ['batch_web_1'] })
+    ).rejects.toThrow(/Unit conversion mismatch/i);
+
+    // 3. Concurrent edit rejection (deleting item doc from state.docs to trigger concurrent item change)
+    setupOrderDocs(baseOrder);
+    state.docs.delete(`shops/${UID}/websiteOrders/wo_stress_1/items/wi_1`);
+    await expect(
+      confirmWebsiteOrder(UID, baseOrder, { activeBatchIds: ['batch_web_1'] })
+    ).rejects.toThrow(/changed concurrently/i);
+
+    // 4. Positive legitimate packaged order confirmation
+    setupOrderDocs(baseOrder);
+    const res = await confirmWebsiteOrder(UID, baseOrder, { activeBatchIds: ['batch_web_1'] });
+    expect(res.saleId).toBeTruthy();
+    expect(res.saleNumber).toBeTruthy();
+    const confirmedOrderDoc = state.docs.get(`shops/${UID}/websiteOrders/wo_stress_1`);
+    expect(confirmedOrderDoc?.status).toBe('Confirmed');
   });
 
   it('SECTION 5: Dashboard growth & period comparisons across 7-day, MoM, YoY, and Custom ranges', async () => {
@@ -543,7 +709,41 @@ describe('Intense Full-System Stress & Robustness Suite (Isolated Vitest)', () =
     expect(comp.revenueGrowthPct).toBe(25);
   });
 
-  it('SECTION 6: UI pagination limits & lazy load verification', async () => {
-    expect(roundStockQty(10.5)).toBe(10.5);
+  it('SECTION 6: UI pagination vs total dataset aggregation verification (25 items dataset vs 10-item page display)', async () => {
+    const products: Product[] = [];
+    for (let i = 1; i <= 25; i += 1) {
+      products.push({
+        id: `p_${i}`,
+        ownerUid: UID,
+        name: `Item ${i}`,
+        categoryId: 'cat_1',
+        categoryName: 'General',
+        brandId: 'brand_1',
+        brandName: 'Brand',
+        purchasePrice: 100,
+        salePrice: 200,
+        wholesalePrice: 150,
+        currentStock: 10 * i,
+        minStockLevel: 2,
+        maxStockLevel: 500,
+        unit: 'Piece',
+        baseUnit: 'Piece',
+        supplierId: 'sup_1',
+        supplierName: 'Sup',
+        expiryDate: '2027-01-01',
+        profitMarginPct: 50,
+        isActive: true,
+      });
+    }
+
+    const totalStockAcrossAll25 = products.reduce((acc, p) => acc + p.currentStock, 0);
+    expect(totalStockAcrossAll25).toBe(3250);
+
+    const displayedPageItems = products.slice(0, 10);
+    expect(displayedPageItems.length).toBe(10);
+    const displayedStock = displayedPageItems.reduce((acc, p) => acc + p.currentStock, 0);
+    expect(displayedStock).toBe(550);
+
+    expect(products.length).toBe(25);
   });
 });

@@ -78,9 +78,14 @@ export function StockAdjustmentsPage() {
     hasOlderOwnerWithdrawals,
     loadingOlderOwnerWithdrawals,
     lifetimeKPIs,
+    refreshLifetimeKPIsIfStale,
     settings,
     saleItems,
   } = useShopData();
+
+  useEffect(() => {
+    void refreshLifetimeKPIsIfStale?.();
+  }, [refreshLifetimeKPIsIfStale]);
   const { showToast } = useToast();
   const todayIso = getKarachiDateIso();
 

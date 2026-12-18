@@ -791,6 +791,7 @@ export function SalesPage() {
     inventoryBatches,
     hotWindowCutoffIso,
     lifetimeKPIs,
+    refreshLifetimeKPIsIfStale,
     ensureDateRangeLoaded,
     loadOlderSales,
     hasOlderSales,
@@ -800,6 +801,10 @@ export function SalesPage() {
     loadingOlderCustomerPayments,
     syncHistoricalSaleRecord,
   } = useShopData();
+
+  useEffect(() => {
+    void refreshLifetimeKPIsIfStale?.();
+  }, [refreshLifetimeKPIsIfStale]);
   const { showToast } = useToast();
   const sheetsSync = useGoogleSheetsSync();
   const todayIso = getKarachiDateIso();

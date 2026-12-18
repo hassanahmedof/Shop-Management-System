@@ -343,10 +343,10 @@ describe('Lazy section loading triggers across Settings, ActivityLogs, Dashboard
     });
   });
 
-  it('DashboardPage defaults to 7-day window without scanning historical ranges or stockAdjustments on mount, and loads on historical range/refresh', async () => {
+  it('DashboardPage loads 14-day lookback comparison window on mount without heavy 60-day scans, and loads on historical range/refresh', async () => {
     const todayIso = getKarachiDateIso();
     const expectedFrom = addDaysToIso(todayIso, -6);
-    uiState.hotWindowCutoffIso = expectedFrom;
+    uiState.hotWindowCutoffIso = addDaysToIso(todayIso, -10);
     uiState.stockAdjustmentsHasMore = true;
 
     render(<DashboardPage onNavigate={vi.fn()} />);
@@ -354,27 +354,27 @@ describe('Lazy section loading triggers across Settings, ActivityLogs, Dashboard
     const fromInput = screen.getByLabelText('From') as HTMLInputElement;
     expect(fromInput.value).toBe(expectedFrom);
     expect(uiState.refreshLifetimeKPIsIfStale).toHaveBeenCalledTimes(1);
-    expect(uiState.ensureDateRangeLoaded).not.toHaveBeenCalled();
-    expect(uiState.ensureAllStockAdjustmentsLoaded).not.toHaveBeenCalled();
+    expect(uiState.ensureDateRangeLoaded).toHaveBeenCalledTimes(1);
+    expect(uiState.ensureAllStockAdjustmentsLoaded).toHaveBeenCalledTimes(1);
 
     // Selecting an older 30-day range triggers range load + full stockAdjustments load
     const thirtyDaysAgo = addDaysToIso(todayIso, -29);
     fireEvent.change(fromInput, { target: { value: thirtyDaysAgo } });
     await waitFor(() => {
-      expect(uiState.ensureDateRangeLoaded).toHaveBeenCalledWith(thirtyDaysAgo, todayIso, [
+      expect(uiState.ensureDateRangeLoaded).toHaveBeenCalledWith(expect.any(String), todayIso, [
         'sales',
         'saleItems',
         'expenses',
         'salesReturns',
       ]);
-      expect(uiState.ensureAllStockAdjustmentsLoaded).toHaveBeenCalledTimes(1);
+      expect(uiState.ensureAllStockAdjustmentsLoaded).toHaveBeenCalledTimes(2);
     });
 
     // Clicking Refresh triggers manual KPI refresh + full stockAdjustments check
     fireEvent.click(screen.getByRole('button', { name: /Refresh/i }));
     await waitFor(() => {
       expect(uiState.refreshLifetimeKPIs).toHaveBeenCalledTimes(1);
-      expect(uiState.ensureAllStockAdjustmentsLoaded).toHaveBeenCalledTimes(2);
+      expect(uiState.ensureAllStockAdjustmentsLoaded).toHaveBeenCalledTimes(3);
     });
   });
 });

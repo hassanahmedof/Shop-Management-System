@@ -144,8 +144,17 @@ export function DashboardPage({ onNavigate }: DashboardPageProps) {
 
   useEffect(() => {
     if (!fromDate || !toDate) return;
-    if (fromDate < hotWindowCutoffIso) {
-      void ensureDateRangeLoaded(fromDate, toDate, ['sales', 'saleItems', 'expenses', 'salesReturns']);
+    const startMs = Date.parse(`${fromDate}T00:00:00Z`);
+    const endMs = Date.parse(`${toDate}T00:00:00Z`);
+    const spanDays =
+      Number.isFinite(startMs) && Number.isFinite(endMs)
+        ? Math.max(1, Math.round((endMs - startMs) / 86_400_000) + 1)
+        : 7;
+    const prevTo = addDaysToIso(fromDate, -1);
+    const prevFrom = addDaysToIso(prevTo, -(spanDays - 1));
+    const minStart = prevFrom < fromDate ? prevFrom : fromDate;
+    if (minStart < hotWindowCutoffIso) {
+      void ensureDateRangeLoaded(minStart, toDate, ['sales', 'saleItems', 'expenses', 'salesReturns']);
       if (stockAdjustmentsHasMore) {
         void ensureAllStockAdjustmentsLoaded().catch((err) => {
           console.warn('Full stockAdjustments load skipped:', err);

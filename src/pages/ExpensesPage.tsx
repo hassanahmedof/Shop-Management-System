@@ -166,6 +166,7 @@ export function ExpensesPage() {
     ensureExpenseCategoriesLoaded,
     hotWindowCutoffIso,
     lifetimeKPIs,
+    refreshLifetimeKPIsIfStale,
     ensureDateRangeLoaded,
     loadOlderExpenses,
     hasOlderExpenses,
@@ -176,6 +177,10 @@ export function ExpensesPage() {
   useEffect(() => {
     void ensureExpenseCategoriesLoaded?.();
   }, [ensureExpenseCategoriesLoaded]);
+
+  useEffect(() => {
+    void refreshLifetimeKPIsIfStale?.();
+  }, [refreshLifetimeKPIsIfStale]);
   const { showToast } = useToast();
   const todayIso = getKarachiDateIso();
   const [serverCategoryBreakdown, setServerCategoryBreakdown] = useState<

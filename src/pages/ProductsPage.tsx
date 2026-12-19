@@ -503,8 +503,17 @@ const ProductDesktopRow = memo(function ProductDesktopRow({
 export function ProductsPage({ onOpenCatalogSettings }: ProductsPageProps = {}) {
   const { user, shopId } = useAuth();
   const activeShopId = shopId || user?.uid || '';
-  const { products, categories, brands, productTemplates, suppliers, settings, saleItems, purchaseItems } =
-    useShopData();
+  const {
+    products,
+    categories,
+    brands,
+    productTemplates,
+    ensureProductTemplatesLoaded,
+    suppliers,
+    settings,
+    saleItems,
+    purchaseItems,
+  } = useShopData();
   const { showToast } = useToast();
 
   const [search, setSearch] = useState('');
@@ -652,6 +661,11 @@ export function ProductsPage({ onOpenCatalogSettings }: ProductsPageProps = {}) 
   });
   const [deletingProductId, setDeletingProductId] = useState<string | null>(null);
   const deletingProductIdRef = useRef<string | null>(null);
+
+  useEffect(() => {
+    if (!modalState.open) return;
+    void ensureProductTemplatesLoaded?.();
+  }, [modalState.open, ensureProductTemplatesLoaded]);
 
   const todayIso = getKarachiDateIso();
   const alertDays = settings?.expiryAlertDays ?? 30;

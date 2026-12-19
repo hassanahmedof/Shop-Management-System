@@ -3,6 +3,7 @@ import {
   Check,
   ClipboardCheck,
   Edit3,
+  Loader2,
   Plus,
   Power,
   RefreshCw,
@@ -45,6 +46,11 @@ interface CatalogTemplateManagerSectionProps {
   categories: Category[];
   brands: Brand[];
   products?: Product[];
+  open?: boolean;
+  onToggle?: () => void;
+  loading?: boolean;
+  error?: string | null;
+  onRefreshTemplates?: () => Promise<ProductTemplate[] | void> | void;
 }
 
 interface TemplatePkgRow {
@@ -139,6 +145,11 @@ export function CatalogTemplateManagerSection({
   categories,
   brands,
   products = [],
+  open,
+  onToggle,
+  loading = false,
+  error = null,
+  onRefreshTemplates,
 }: CatalogTemplateManagerSectionProps) {
   const { showToast } = useToast();
 
@@ -444,6 +455,7 @@ export function CatalogTemplateManagerSection({
         });
       }
       closeEditor();
+      void onRefreshTemplates?.();
     } catch (err) {
       showToast({
         title: 'Save Failed',
@@ -471,6 +483,7 @@ export function CatalogTemplateManagerSection({
         tone: 'info',
         durationMs: 3000,
       });
+      void onRefreshTemplates?.();
     } catch (err) {
       showToast({
         title: 'Status Update Failed',
@@ -497,6 +510,7 @@ export function CatalogTemplateManagerSection({
         tone: 'info',
         durationMs: 3000,
       });
+      void onRefreshTemplates?.();
     } catch (err) {
       showToast({
         title: 'Delete Failed',
@@ -523,6 +537,7 @@ export function CatalogTemplateManagerSection({
         tone: 'success',
         durationMs: 4500,
       });
+      void onRefreshTemplates?.();
     } catch (err) {
       showToast({
         title: 'Audit Failed',
@@ -542,15 +557,55 @@ export function CatalogTemplateManagerSection({
     <CompactSection
       title="Product Suggestion Catalog"
       subtitle="Preloaded & custom Category → Brand → Product templates for one-tap setup"
-      summary={`${activeCount} active · ${productTemplates.length} templates${
-        unconfirmedCount > 0 ? ` · ${unconfirmedCount} confirm pack` : ''
-      }`}
+      summary={
+        loading && productTemplates.length === 0
+          ? 'Loading...'
+          : `${activeCount} active · ${productTemplates.length} templates${
+              unconfirmedCount > 0 ? ` · ${unconfirmedCount} confirm pack` : ''
+            }`
+      }
       collapsible
       defaultOpen={false}
+      open={open}
+      onToggle={onToggle}
       bodyClassName="p-3.5 sm:p-4 space-y-3"
     >
-      {/* Search, Category Filter, Brand Filter & Actions */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-[1fr_175px_165px_145px_auto_auto] gap-2">
+      {loading && productTemplates.length === 0 ? (
+        <div className="py-4 flex items-center gap-2 text-xs text-[var(--cm-text-muted)]">
+          <Loader2 className="w-4 h-4 animate-spin text-[var(--cm-accent)]" />
+          <span>Loading catalog templates...</span>
+        </div>
+      ) : error && productTemplates.length === 0 ? (
+        <div className="py-3 flex flex-wrap items-center justify-between gap-2 text-xs text-[var(--cm-danger)]">
+          <span>{error}</span>
+          {onRefreshTemplates && (
+            <button
+              type="button"
+              onClick={() => void onRefreshTemplates()}
+              className="px-2.5 py-1 font-semibold text-[var(--cm-accent-text)] border border-[var(--cm-border)] rounded hover:bg-[var(--cm-bg-hover)] cursor-pointer shrink-0"
+            >
+              Retry
+            </button>
+          )}
+        </div>
+      ) : (
+        <>
+          {error && (
+            <div className="px-3 py-2 flex flex-wrap items-center justify-between gap-2 text-xs text-[var(--cm-danger)] border border-[var(--cm-danger)]/30 rounded-lg">
+              <span>{error}</span>
+              {onRefreshTemplates && (
+                <button
+                  type="button"
+                  onClick={() => void onRefreshTemplates()}
+                  className="px-2 py-0.5 font-semibold text-[var(--cm-accent-text)] border border-[var(--cm-border)] rounded hover:bg-[var(--cm-bg-hover)] cursor-pointer shrink-0"
+                >
+                  Retry
+                </button>
+              )}
+            </div>
+          )}
+          {/* Search, Category Filter, Brand Filter & Actions */}
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-[1fr_175px_165px_145px_auto_auto] gap-2">
         <div className="relative min-w-0">
           <Search className="w-3.5 h-3.5 text-[var(--cm-text-muted)] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
           <input
@@ -1350,6 +1405,8 @@ export function CatalogTemplateManagerSection({
             </button>
           </div>
         </div>
+      )}
+        </>
       )}
     </CompactSection>
   );

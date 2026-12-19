@@ -413,12 +413,22 @@ export function saveCachedOwnerCatalog(
     categories: Category[];
     brands: Brand[];
     products: Product[];
-    productTemplates: ProductTemplate[];
+    productTemplates?: ProductTemplate[];
   }
 ): void {
   if (!shopId) return;
   // Persist compact presence metadata only (~160 bytes) rather than multi-MB catalog arrays
   // so 10,000+ product catalogs never hit browser localStorage ~5MB QuotaExceededError.
+  const prevMeta =
+    snapshot.productTemplates === undefined ? loadCachedOwnerCatalog(shopId) : null;
+  const hasTemplates =
+    snapshot.productTemplates !== undefined
+      ? snapshot.productTemplates.length > 0
+      : Boolean(prevMeta?.hasTemplates);
+  const templatesCount =
+    snapshot.productTemplates !== undefined
+      ? snapshot.productTemplates.length
+      : (prevMeta?.templatesCount ?? 0);
   const compactMeta = {
     version: 2,
     shopId,
@@ -426,11 +436,11 @@ export function saveCachedOwnerCatalog(
     hasCategories: snapshot.categories.length > 0,
     hasBrands: snapshot.brands.length > 0,
     hasProducts: snapshot.products.length > 0,
-    hasTemplates: snapshot.productTemplates.length > 0,
+    hasTemplates,
     categoriesCount: snapshot.categories.length,
     brandsCount: snapshot.brands.length,
     productsCount: snapshot.products.length,
-    templatesCount: snapshot.productTemplates.length,
+    templatesCount,
   };
   writeJson(ownerCatalogCacheKey(shopId), compactMeta);
 }

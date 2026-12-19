@@ -1,7 +1,7 @@
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import type { ReactNode } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { AuditLog, BackupRecord, ExpenseCategory } from '../types/shop';
+import type { AuditLog, BackupRecord, ExpenseCategory, ProductTemplate } from '../types/shop';
 import { addDaysToIso, getKarachiDateIso } from '../utils/formatters';
 
 const uiState = vi.hoisted(() => ({
@@ -17,6 +17,10 @@ const uiState = vi.hoisted(() => ({
   expenseCategoriesLoading: false,
   expenseCategoriesLoaded: false,
   expenseCategoriesError: null as string | null,
+  productTemplates: [] as ProductTemplate[],
+  productTemplatesLoading: false,
+  productTemplatesLoaded: false,
+  productTemplatesError: null as string | null,
   stockAdjustmentsHasMore: false,
   hotWindowCutoffIso: '2026-12-10',
   ensureDateRangeLoaded: vi.fn(async () => undefined),
@@ -26,14 +30,27 @@ const uiState = vi.hoisted(() => ({
   ensureAuditLogsLoaded: vi.fn(async (_force?: boolean) => uiState.auditLogs),
   ensureBackupsLoaded: vi.fn(async (_force?: boolean) => uiState.backups),
   ensureExpenseCategoriesLoaded: vi.fn(async (_force?: boolean) => uiState.expenseCategories),
+  ensureProductTemplatesLoaded: vi.fn(async (_force?: boolean) => uiState.productTemplates),
   fetchBackupsCount: vi.fn(async () => 2),
-  buildPaginatedManualBackupPayload: vi.fn(async (_shopId: string, input: { expenseCategories: ExpenseCategory[] }) => ({
-    payload: { expenseCategories: input.expenseCategories },
-    recordCount: 1,
-    totalDocuments: input.expenseCategories.length,
-    verification: {},
-  })),
+  buildPaginatedManualBackupPayload: vi.fn(
+    async (
+      _shopId: string,
+      input: { expenseCategories: ExpenseCategory[]; productTemplates: ProductTemplate[] }
+    ) => ({
+      payload: {
+        expenseCategories: input.expenseCategories,
+        productTemplates: input.productTemplates,
+      },
+      recordCount: 1,
+      totalDocuments: input.expenseCategories.length + input.productTemplates.length,
+      verification: {},
+    })
+  ),
   createExpenseCategory: vi.fn(async () => 'cat_custom_1'),
+  toggleProductTemplateStatus: vi.fn(
+    async (_shopId: string, _templateId: string, _isActive: boolean) => undefined
+  ),
+  deleteProductTemplate: vi.fn(async (_shopId: string, _templateId: string) => undefined),
 }));
 
 vi.mock('../lib/firebase', () => ({
@@ -109,7 +126,11 @@ vi.mock('../contexts/ShopDataContext', () => ({
     },
     categories: [],
     brands: [],
-    productTemplates: [],
+    productTemplates: uiState.productTemplates,
+    productTemplatesLoading: uiState.productTemplatesLoading,
+    productTemplatesLoaded: uiState.productTemplatesLoaded,
+    productTemplatesError: uiState.productTemplatesError,
+    ensureProductTemplatesLoaded: uiState.ensureProductTemplatesLoaded,
     suppliers: [],
     customers: [],
     customerPayments: [],
@@ -199,13 +220,30 @@ vi.mock('../services/expensesService', () => ({
   updateExpense: vi.fn(async () => undefined),
 }));
 
+vi.mock('../services/catalogTemplateService', () => ({
+  createProductTemplate: vi.fn(async () => 'tpl_new'),
+  updateProductTemplate: vi.fn(async () => undefined),
+  toggleProductTemplateStatus: (shopId: string, templateId: string, isActive: boolean) =>
+    uiState.toggleProductTemplateStatus(shopId, templateId, isActive),
+  deleteProductTemplate: (shopId: string, templateId: string) =>
+    uiState.deleteProductTemplate(shopId, templateId),
+  runLiveCatalogAuditAndSync: vi.fn(async () => ({
+    totalLiveCategories: 0,
+    brandsAdded: 0,
+    templatesAdded: 0,
+    templatesSkippedExisting: 0,
+    missingCategories: [],
+  })),
+}));
+
 vi.mock('../utils/sheetsWorkbookExport', () => ({
   buildPaginatedManualBackupPayload: (
     shopId: string,
-    input: { expenseCategories: ExpenseCategory[] }
+    input: { expenseCategories: ExpenseCategory[]; productTemplates: ProductTemplate[] }
   ) => uiState.buildPaginatedManualBackupPayload(shopId, input),
 }));
 
+import { CatalogTemplateManagerSection } from '../components/CatalogTemplateManagerSection';
 import { ActivityLogsPage } from './ActivityLogsPage';
 import { DashboardPage } from './DashboardPage';
 import { ExpensesPage } from './ExpensesPage';
@@ -253,6 +291,23 @@ describe('Lazy section loading triggers across Settings, ActivityLogs, Dashboard
     uiState.expenseCategoriesLoading = false;
     uiState.expenseCategoriesLoaded = true;
     uiState.expenseCategoriesError = null;
+    uiState.productTemplates = [
+      {
+        id: 'tpl_1',
+        ownerUid: 'owner_1',
+        name: 'Dalda Oil 1L',
+        categoryId: 'cat_oil',
+        categoryName: 'Cooking Oil',
+        brandId: 'brand_dalda',
+        brandName: 'Dalda',
+        variant: '1L',
+        baseUnit: 'pouch',
+        isActive: true,
+      },
+    ];
+    uiState.productTemplatesLoading = false;
+    uiState.productTemplatesLoaded = true;
+    uiState.productTemplatesError = null;
     uiState.stockAdjustmentsHasMore = false;
     uiState.hotWindowCutoffIso = addDaysToIso(getKarachiDateIso(), -6);
   });
@@ -261,7 +316,7 @@ describe('Lazy section loading triggers across Settings, ActivityLogs, Dashboard
     cleanup();
   });
 
-  it('SettingsPage loads expenseCategories on open, defers backups & auditLogs until their sections expand, and passes loaded expenseCategories to Export JSON', async () => {
+  it('SettingsPage loads expenseCategories on open, defers backups, auditLogs, & productTemplates until their sections expand, and passes loaded templates to Export JSON', async () => {
     render(<SettingsPage />);
 
     await waitFor(() => {
@@ -270,6 +325,13 @@ describe('Lazy section loading triggers across Settings, ActivityLogs, Dashboard
     expect(uiState.ensureBackupsLoaded).not.toHaveBeenCalled();
     expect(uiState.fetchBackupsCount).not.toHaveBeenCalled();
     expect(uiState.ensureAuditLogsLoaded).not.toHaveBeenCalled();
+    expect(uiState.ensureProductTemplatesLoaded).not.toHaveBeenCalled();
+
+    // Expand Product Suggestion Catalog -> triggers productTemplates fetch
+    fireEvent.click(screen.getByRole('button', { name: /Product Suggestion Catalog/i }));
+    await waitFor(() => {
+      expect(uiState.ensureProductTemplatesLoaded).toHaveBeenCalledTimes(1);
+    });
 
     // Expand Data Backups -> triggers backups + count fetch
     fireEvent.click(screen.getByRole('button', { name: /Data Backups/i }));
@@ -285,7 +347,7 @@ describe('Lazy section loading triggers across Settings, ActivityLogs, Dashboard
       expect(uiState.ensureAuditLogsLoaded).toHaveBeenCalledTimes(1);
     });
 
-    // Export JSON awaits ensureExpenseCategoriesLoaded and forwards loaded expenseCategories
+    // Export JSON awaits ensureExpenseCategoriesLoaded & ensureProductTemplatesLoaded and forwards both
     const exportBtn = screen.getByRole('button', { name: /Export JSON/i });
     await act(async () => {
       fireEvent.click(exportBtn);
@@ -295,6 +357,7 @@ describe('Lazy section loading triggers across Settings, ActivityLogs, Dashboard
     });
     const passedInput = uiState.buildPaginatedManualBackupPayload.mock.calls[0][1];
     expect(passedInput.expenseCategories).toEqual(uiState.expenseCategories);
+    expect(passedInput.productTemplates).toEqual(uiState.productTemplates);
   });
 
   it('DashboardPage does NOT fetch auditLogs while Activity Logs is collapsed, and fetches when expanded', async () => {
@@ -375,6 +438,65 @@ describe('Lazy section loading triggers across Settings, ActivityLogs, Dashboard
     await waitFor(() => {
       expect(uiState.refreshLifetimeKPIs).toHaveBeenCalledTimes(1);
       expect(uiState.ensureAllStockAdjustmentsLoaded).toHaveBeenCalledTimes(3);
+    });
+  });
+
+  it('CatalogTemplateManagerSection shows loading/error states with Retry and refreshes templates after mutation', async () => {
+    const onRefresh = vi.fn(async () => undefined);
+    const { rerender } = render(
+      <CatalogTemplateManagerSection
+        shopId="owner_1"
+        productTemplates={[]}
+        categories={[]}
+        brands={[]}
+        open
+        onToggle={vi.fn()}
+        loading
+        error={null}
+        onRefreshTemplates={onRefresh}
+      />
+    );
+    expect(screen.getByText(/Loading catalog templates.../i)).toBeTruthy();
+
+    rerender(
+      <CatalogTemplateManagerSection
+        shopId="owner_1"
+        productTemplates={[]}
+        categories={[]}
+        brands={[]}
+        open
+        onToggle={vi.fn()}
+        loading={false}
+        error="Could not load catalog templates."
+        onRefreshTemplates={onRefresh}
+      />
+    );
+    expect(screen.getByText(/Could not load catalog templates./i)).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: /Retry/i }));
+    expect(onRefresh).toHaveBeenCalledTimes(1);
+
+    rerender(
+      <CatalogTemplateManagerSection
+        shopId="owner_1"
+        productTemplates={uiState.productTemplates}
+        categories={[{ id: 'cat_oil', ownerUid: 'owner_1', name: 'Cooking Oil', description: 'Oil & Ghee' }]}
+        brands={[]}
+        open
+        onToggle={vi.fn()}
+        loading={false}
+        error="Stale refresh warning."
+        onRefreshTemplates={onRefresh}
+      />
+    );
+    expect(screen.getByText(/Stale refresh warning./i)).toBeTruthy();
+    expect(screen.getByText(/Dalda Oil 1L/i)).toBeTruthy();
+
+    await act(async () => {
+      fireEvent.click(screen.getByTitle('Hide from suggestions'));
+    });
+    await waitFor(() => {
+      expect(uiState.toggleProductTemplateStatus).toHaveBeenCalledWith('owner_1', 'tpl_1', false);
+      expect(onRefresh).toHaveBeenCalledTimes(2);
     });
   });
 });

@@ -41,7 +41,6 @@ import {
 import {
   ensureDefaultBrands,
   ensureDefaultCategories,
-  ensureDefaultProductTemplates,
 } from '../services/catalogBackfillService';
 import {
   ensureUsernameStaffLookupIndexes,
@@ -254,6 +253,10 @@ interface ShopDataContextValue {
   expenseCategoriesLoaded?: boolean;
   expenseCategoriesError?: string | null;
   ensureExpenseCategoriesLoaded?: (force?: boolean) => Promise<ExpenseCategory[]>;
+  productTemplatesLoading?: boolean;
+  productTemplatesLoaded?: boolean;
+  productTemplatesError?: string | null;
+  ensureProductTemplatesLoaded?: (force?: boolean) => Promise<ProductTemplate[]>;
   stockAdjustmentsHasMore?: boolean;
   stockAdjustmentsLastDoc?: QueryDocumentSnapshot | null;
   staffSalesHasMore?: boolean;
@@ -347,6 +350,9 @@ export function ShopDataProvider({ children }: { children: ReactNode }) {
   const [expenseCategoriesLoading, setExpenseCategoriesLoading] = useState(false);
   const [expenseCategoriesLoaded, setExpenseCategoriesLoaded] = useState(false);
   const [expenseCategoriesError, setExpenseCategoriesError] = useState<string | null>(null);
+  const [productTemplatesLoading, setProductTemplatesLoading] = useState(false);
+  const [productTemplatesLoaded, setProductTemplatesLoaded] = useState(false);
+  const [productTemplatesError, setProductTemplatesError] = useState<string | null>(null);
   const [stockAdjustmentsHasMore, setStockAdjustmentsHasMore] = useState(false);
   const [stockAdjustmentsLastDoc, setStockAdjustmentsLastDoc] =
     useState<QueryDocumentSnapshot | null>(null);
@@ -677,6 +683,17 @@ function isStaffCatalogSameForIntelligence(
   } | null>(null);
   const expenseCategoriesRef = useRef<ExpenseCategory[]>(expenseCategories);
   expenseCategoriesRef.current = expenseCategories;
+  const productTemplatesLoadedScopeRef = useRef<string>('');
+  const productTemplatesRequestSeqRef = useRef<number>(0);
+  const productTemplatesInFlightRef = useRef<{
+    shopId: string;
+    generation: number;
+    force: boolean;
+    seq: number;
+    promise: Promise<ProductTemplate[]>;
+  } | null>(null);
+  const productTemplatesRef = useRef<ProductTemplate[]>(productTemplates);
+  productTemplatesRef.current = productTemplates;
   const auditLogsLoadedScopeRef = useRef<string>('');
   const auditLogsRequestSeqRef = useRef<number>(0);
   const auditLogsInFlightRef = useRef<{
@@ -817,6 +834,13 @@ function isStaffCatalogSameForIntelligence(
     expenseCategoriesLoadedScopeRef.current = '';
     expenseCategoriesInFlightRef.current = null;
     expenseCategoriesRequestSeqRef.current += 1;
+    setProductTemplates([]);
+    setProductTemplatesLoading(false);
+    setProductTemplatesLoaded(false);
+    setProductTemplatesError(null);
+    productTemplatesLoadedScopeRef.current = '';
+    productTemplatesInFlightRef.current = null;
+    productTemplatesRequestSeqRef.current += 1;
     setAuditLogs([]);
     setAuditLogsHasMore(false);
     setAuditLogsLastDoc(null);
@@ -1154,7 +1178,7 @@ function isStaffCatalogSameForIntelligence(
     }
 
     let settledCount = 0;
-    const totalListeners = ENABLE_GROUP2_WINDOWING ? 27 : 25;
+    const totalListeners = ENABLE_GROUP2_WINDOWING ? 26 : 24;
     const markSettled = () => {
       settledCount += 1;
       if (settledCount >= totalListeners) {
@@ -1266,9 +1290,6 @@ function isStaffCatalogSameForIntelligence(
       listenList<Customer>('customers', setCustomers),
       listenList<Product>('products', setProducts, {
         protectEmptyOfflineCache: Boolean(cachedOwnerCatalogRef.current?.hasProducts),
-      }),
-      listenList<ProductTemplate>('productTemplates', setProductTemplates, {
-        protectEmptyOfflineCache: Boolean(cachedOwnerCatalogRef.current?.hasTemplates),
       }),
       listenList<Sale>('sales', setLiveSales, {
         transitionOnUpdates: true,
@@ -1918,6 +1939,108 @@ function isStaffCatalogSameForIntelligence(
 
       flightEntry.promise = task;
       expenseCategoriesInFlightRef.current = flightEntry;
+      return task;
+    },
+    [user, sessionRole, shopId, initializingShop, shopReady]
+  );
+
+  const ensureProductTemplatesLoaded = useCallback(
+    async (force = false): Promise<ProductTemplate[]> => {
+      if (!user || sessionRole !== 'owner' || !shopId || initializingShop || !shopReady) {
+        return [];
+      }
+      const targetShopId = shopId;
+      const requestGen = activeOwnerScopeRef.current.generation;
+      const isCurrentScope = () =>
+        activeOwnerScopeRef.current.shopId === targetShopId &&
+        activeOwnerScopeRef.current.sessionRole === 'owner' &&
+        activeOwnerScopeRef.current.generation === requestGen;
+
+      if (!force && productTemplatesLoadedScopeRef.current === targetShopId) {
+        return productTemplatesRef.current;
+      }
+
+      const activeFlight = productTemplatesInFlightRef.current;
+      if (
+        activeFlight &&
+        activeFlight.shopId === targetShopId &&
+        activeFlight.generation === requestGen &&
+        (!force || activeFlight.force)
+      ) {
+        return activeFlight.promise;
+      }
+
+      const path = `shops/${targetShopId}/productTemplates`;
+      const mySeq = ++productTemplatesRequestSeqRef.current;
+      setProductTemplatesLoading(true);
+      setProductTemplatesError(null);
+
+      const flightEntry: {
+        shopId: string;
+        generation: number;
+        force: boolean;
+        seq: number;
+        promise: Promise<ProductTemplate[]>;
+      } = {
+        shopId: targetShopId,
+        generation: requestGen,
+        force,
+        seq: mySeq,
+        promise: Promise.resolve([]),
+      };
+
+      const task = (async (): Promise<ProductTemplate[]> => {
+        try {
+          const q = query(
+            collection(db, 'shops', targetShopId, 'productTemplates'),
+            where('ownerUid', '==', targetShopId)
+          );
+          const snap = await getDocs(q);
+          if (!isCurrentScope() || productTemplatesRequestSeqRef.current !== mySeq) {
+            return productTemplatesRef.current;
+          }
+          const list = snap.docs.map(
+            (d) => ({ ...(d.data() as Omit<ProductTemplate, 'id'>), id: d.id }) as ProductTemplate
+          );
+          setProductTemplates(list);
+          setProductTemplatesLoaded(true);
+          setProductTemplatesError(null);
+          productTemplatesLoadedScopeRef.current = targetShopId;
+          return list;
+        } catch (err) {
+          if (!isCurrentScope() || productTemplatesRequestSeqRef.current !== mySeq) {
+            return productTemplatesRef.current;
+          }
+          if (isNetworkOrOfflineError(err)) {
+            console.warn('Lazy productTemplates load skipped while offline/unavailable:', err);
+            setProductTemplatesError(
+              'Connection issue while loading catalog templates. Please retry.'
+            );
+            return productTemplatesRef.current;
+          }
+          if (isFirestorePermissionOrAuthError(err)) {
+            resetShopInitializationCache(user?.uid, targetShopId);
+          }
+          try {
+            handleFirestoreError(err, OperationType.LIST, path);
+          } catch (safeErr) {
+            setProductTemplatesError(
+              safeErr instanceof Error ? safeErr.message : 'Unable to load catalog templates.'
+            );
+          }
+          return productTemplatesRef.current;
+        } finally {
+          if (productTemplatesInFlightRef.current === flightEntry) {
+            productTemplatesInFlightRef.current = null;
+          }
+          if (isCurrentScope() && productTemplatesRequestSeqRef.current === mySeq) {
+            setProductTemplatesLoading(false);
+          }
+        }
+      })();
+
+      flightEntry.promise = task;
+      productTemplatesInFlightRef.current = flightEntry;
       return task;
     },
     [user, sessionRole, shopId, initializingShop, shopReady]
@@ -3367,7 +3490,7 @@ function isStaffCatalogSameForIntelligence(
           categories,
           brands,
           products,
-          productTemplates,
+          ...(productTemplatesLoadedScopeRef.current === shopId ? { productTemplates } : {}),
         });
       };
       if (typeof winWithIdle.requestIdleCallback === 'function') {
@@ -3391,26 +3514,19 @@ function isStaffCatalogSameForIntelligence(
     };
   }, [sessionRole, shopId, liveListenersSettled, categories, brands, products, productTemplates]);
 
-  // Owner: consolidate legacy/overlapping categories, backfill preloaded brand library, product templates, and legacy product isActive
+  // Owner: consolidate legacy/overlapping categories, backfill preloaded brand library, and legacy product isActive
+  // (productTemplates are lazy-loaded on demand; seeding stays in shopInitService / manual catalog audit sync)
   useEffect(() => {
     if (sessionRole !== 'owner' || !shopId || !liveListenersSettled) return;
     if (defaultCatsCheckedRef.current === shopId) return;
     defaultCatsCheckedRef.current = shopId;
     void ensureDefaultCategories(shopId, categories, products)
-      .then((syncedCats) =>
-        ensureDefaultBrands(shopId, brands, syncedCats).then((syncedBrands) => ({
-          syncedCats,
-          syncedBrands,
-        }))
-      )
-      .then(({ syncedCats, syncedBrands }) =>
-        ensureDefaultProductTemplates(shopId, productTemplates, syncedCats, syncedBrands)
-      )
+      .then((syncedCats) => ensureDefaultBrands(shopId, brands, syncedCats))
       .then(() => ensureProductsActiveStatus(shopId, products))
       .catch((err) => {
-        console.warn('Category/brand/template/product backfill skipped:', err);
+        console.warn('Category/brand/product backfill skipped:', err);
       });
-  }, [sessionRole, shopId, liveListenersSettled, categories, brands, products, productTemplates]);
+  }, [sessionRole, shopId, liveListenersSettled, categories, brands, products]);
 
   // Owner: maintain write-through projection context cache (no live listeners on staffCatalog/storefrontCatalog)
   useEffect(() => {
@@ -4003,6 +4119,10 @@ function isStaffCatalogSameForIntelligence(
       expenseCategoriesLoaded,
       expenseCategoriesError,
       ensureExpenseCategoriesLoaded,
+      productTemplatesLoading,
+      productTemplatesLoaded,
+      productTemplatesError,
+      ensureProductTemplatesLoaded,
       stockAdjustmentsHasMore,
       stockAdjustmentsLastDoc,
       staffSalesHasMore,
@@ -4099,6 +4219,10 @@ function isStaffCatalogSameForIntelligence(
       expenseCategoriesLoaded,
       expenseCategoriesError,
       ensureExpenseCategoriesLoaded,
+      productTemplatesLoading,
+      productTemplatesLoaded,
+      productTemplatesError,
+      ensureProductTemplatesLoaded,
       stockAdjustmentsHasMore,
       stockAdjustmentsLastDoc,
       staffSalesHasMore,

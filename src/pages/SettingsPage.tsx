@@ -145,10 +145,14 @@ export function SettingsPage() {
     expenseCategoriesLoading,
     expenseCategoriesError,
     ensureExpenseCategoriesLoaded,
+    productTemplatesLoading,
+    productTemplatesError,
+    ensureProductTemplatesLoaded,
   } = useShopData();
 
   const [backupsSectionOpen, setBackupsSectionOpen] = useState(false);
   const [auditLogsSectionOpen, setAuditLogsSectionOpen] = useState(false);
+  const [catalogTemplatesSectionOpen, setCatalogTemplatesSectionOpen] = useState(false);
   const [olderBackups, setOlderBackups] = useState<BackupRecord[]>([]);
   const [olderBackupsCursor, setOlderBackupsCursor] = useState<QueryDocumentSnapshot | null>(null);
   const [olderBackupsHasMore, setOlderBackupsHasMore] = useState<boolean | null>(null);
@@ -158,6 +162,11 @@ export function SettingsPage() {
   useEffect(() => {
     void ensureExpenseCategoriesLoaded?.();
   }, [ensureExpenseCategoriesLoaded]);
+
+  useEffect(() => {
+    if (!catalogTemplatesSectionOpen) return;
+    void ensureProductTemplatesLoaded?.();
+  }, [catalogTemplatesSectionOpen, ensureProductTemplatesLoaded]);
 
   useEffect(() => {
     setOlderBackups([]);
@@ -431,13 +440,15 @@ export function SettingsPage() {
     try {
       const ensuredExpenseCategories =
         (await ensureExpenseCategoriesLoaded?.()) ?? expenseCategories;
+      const ensuredProductTemplates =
+        (await ensureProductTemplatesLoaded?.()) ?? productTemplates;
       const { payload, recordCount, totalDocuments } = await buildPaginatedManualBackupPayload(
         activeShopId,
         {
           settings,
           categories,
           brands,
-          productTemplates,
+          productTemplates: ensuredProductTemplates,
           suppliers,
           customers,
           customerPayments,
@@ -2104,6 +2115,11 @@ export function SettingsPage() {
             categories={categories}
             brands={brands}
             products={products}
+            open={catalogTemplatesSectionOpen}
+            onToggle={() => setCatalogTemplatesSectionOpen((v) => !v)}
+            loading={Boolean(productTemplatesLoading)}
+            error={productTemplatesError ?? null}
+            onRefreshTemplates={() => ensureProductTemplatesLoaded?.(true)}
           />
         </div>
 

@@ -2844,8 +2844,8 @@ export function SalesPage() {
 
         <form onSubmit={handleSaveSale} className="space-y-4">
           {/* Sale Type (Retail vs Wholesale) + Compact Sale Metadata */}
-          <div className="grid grid-cols-2 lg:grid-cols-5 gap-2.5 sm:gap-3">
-            <div className="col-span-2 sm:col-span-1">
+          <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5 sm:gap-3">
+            <div className="col-span-2 sm:col-span-1 min-w-0">
               <span className="block text-[11px] font-medium text-[var(--cm-text-secondary)] mb-1">
                 Sale Type
               </span>
@@ -2872,7 +2872,7 @@ export function SalesPage() {
               </div>
             </div>
 
-            <div>
+            <div className="min-w-0">
               <label htmlFor="sale-date" className="block text-[11px] font-medium text-[var(--cm-text-secondary)] mb-1">
                 Sale Date
               </label>
@@ -2886,7 +2886,7 @@ export function SalesPage() {
               />
             </div>
 
-            <div>
+            <div className="min-w-0">
               <span className="block text-[11px] font-medium text-[var(--cm-text-secondary)] mb-1">
                 Method
               </span>
@@ -2906,52 +2906,6 @@ export function SalesPage() {
                   </button>
                 ))}
               </div>
-            </div>
-
-            <div className="col-span-2 sm:col-span-1">
-              <label htmlFor="sale-customer-whatsapp" className="block text-[11px] font-medium text-[var(--cm-text-secondary)] mb-1">
-                Customer WhatsApp{' '}
-                {draftTotals.balanceDue > 0 && !selectedCustomerSavedPhone ? '*' : '(Optional)'}
-              </label>
-              <input
-                id="sale-customer-whatsapp"
-                type="tel"
-                inputMode="tel"
-                autoComplete="tel"
-                maxLength={32}
-                readOnly={Boolean(selectedCustomerSavedPhone)}
-                placeholder="+92 3XX XXXXXXX"
-                value={selectedCustomerSavedPhone || customerWhatsapp}
-                onChange={(e) => {
-                  if (selectedCustomerSavedPhone) return;
-                  saleRequestIdRef.current = null;
-                  setFormError(null);
-                  setCustomerWhatsapp(e.target.value);
-                }}
-                className={`w-full min-h-[42px] px-3 py-1.5 text-sm border cm-input rounded-lg font-mono-num focus:outline-none focus:border-[var(--cm-accent)] ${
-                  selectedCustomerSavedPhone ? 'opacity-80 bg-[var(--cm-bg-subtle)] cursor-not-allowed' : ''
-                }`}
-              />
-              {selectedCustomerSavedPhone && (
-                <p className="mt-0.5 text-[10px] text-[var(--cm-text-muted)]">
-                  Saved customer WhatsApp reused
-                </p>
-              )}
-            </div>
-
-            <div className="col-span-2 sm:col-span-1">
-              <label htmlFor="sale-notes" className="block text-[11px] font-medium text-[var(--cm-text-secondary)] mb-1">
-                Notes (Optional)
-              </label>
-              <input
-                id="sale-notes"
-                type="text"
-                maxLength={500}
-                placeholder="Reference note"
-                value={notes}
-                onChange={(e) => setNotes(e.target.value)}
-                className="w-full min-h-[42px] px-3 py-1.5 text-sm border cm-input rounded-lg focus:outline-none focus:border-[var(--cm-accent)]"
-              />
             </div>
           </div>
 
@@ -3178,6 +3132,54 @@ export function SalesPage() {
                 </div>
               </div>
             )}
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+              <div className="min-w-0">
+                <label htmlFor="sale-customer-whatsapp" className="block text-[11px] font-medium text-[var(--cm-text-secondary)] mb-1">
+                  Customer WhatsApp{' '}
+                  {draftTotals.balanceDue > 0 && !selectedCustomerSavedPhone ? '*' : '(Optional)'}
+                </label>
+                <input
+                  id="sale-customer-whatsapp"
+                  type="tel"
+                  inputMode="tel"
+                  autoComplete="tel"
+                  maxLength={32}
+                  readOnly={Boolean(selectedCustomerSavedPhone)}
+                  placeholder="+92 3XX XXXXXXX"
+                  value={selectedCustomerSavedPhone || customerWhatsapp}
+                  onChange={(e) => {
+                    if (selectedCustomerSavedPhone) return;
+                    saleRequestIdRef.current = null;
+                    setFormError(null);
+                    setCustomerWhatsapp(e.target.value);
+                  }}
+                  className={`w-full min-h-[42px] px-3 py-1.5 text-sm border cm-input rounded-lg font-mono-num focus:outline-none focus:border-[var(--cm-accent)] ${
+                    selectedCustomerSavedPhone ? 'opacity-80 bg-[var(--cm-bg-subtle)] cursor-not-allowed' : ''
+                  }`}
+                />
+                {selectedCustomerSavedPhone && (
+                  <p className="mt-0.5 text-[10px] text-[var(--cm-text-muted)]">
+                    Saved customer WhatsApp reused
+                  </p>
+                )}
+              </div>
+
+              <div className="min-w-0">
+                <label htmlFor="sale-notes" className="block text-[11px] font-medium text-[var(--cm-text-secondary)] mb-1">
+                  Notes (Optional)
+                </label>
+                <input
+                  id="sale-notes"
+                  type="text"
+                  maxLength={500}
+                  placeholder="Reference note"
+                  value={notes}
+                  onChange={(e) => setNotes(e.target.value)}
+                  className="w-full min-h-[42px] px-3 py-1.5 text-sm border cm-input rounded-lg focus:outline-none focus:border-[var(--cm-accent)]"
+                />
+              </div>
+            </div>
           </div>
 
           {/* Searchable Quick Product Picker (Voice Search EXCLUSIVE to Sales Entry) */}

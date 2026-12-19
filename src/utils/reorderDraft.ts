@@ -55,8 +55,9 @@ export function buildReorderDraftPayload(input: {
   const qtyByProductId = new Map<string, number>();
   for (const item of input.items) {
     if (!item.productId) continue;
-    const safeQty = Math.max(0.001, Number(item.suggestedBaseQty) || 0);
-    if (!Number.isFinite(safeQty) || safeQty <= 0) continue;
+    const rawQty = Number(item.suggestedBaseQty);
+    if (!Number.isFinite(rawQty) || rawQty <= 0) continue;
+    const safeQty = Math.max(0.001, rawQty);
     const prev = qtyByProductId.get(item.productId) || 0;
     qtyByProductId.set(item.productId, roundStockQty(Math.max(prev, safeQty)));
   }
@@ -194,7 +195,7 @@ export function resolveReorderDraftLine(
   return {
     productId: product.id,
     unitName: defUnit.unitName,
-    conversionFactor: defUnit.conversionQty || 1,
+    conversionFactor,
     quantity,
     purchasePricePerUnit,
     salePricePerUnit,

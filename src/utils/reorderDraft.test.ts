@@ -1,5 +1,6 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import type { Product, Supplier } from '../types/shop';
+import * as packaging from './packaging';
 import {
   buildReorderDraftPayload,
   groupReorderCandidatesBySupplier,
@@ -107,7 +108,7 @@ describe('reorderDraft utils', () => {
     });
   });
 
-  it('deduplicates product IDs in buildReorderDraftPayload keeping max suggested qty', () => {
+  it('deduplicates product IDs in buildReorderDraftPayload keeping max suggested qty and skipping invalid values', () => {
     const draft = buildReorderDraftPayload({
       supplierId: 'sup_alpha',
       supplierName: 'Alpha Distributors',
@@ -115,6 +116,10 @@ describe('reorderDraft utils', () => {
         { productId: 'p1', suggestedBaseQty: 5 },
         { productId: 'p1', suggestedBaseQty: 12 },
         { productId: 'p2', suggestedBaseQty: 8 },
+        { productId: 'p_zero', suggestedBaseQty: 0 },
+        { productId: 'p_neg', suggestedBaseQty: -4 },
+        { productId: 'p_nan', suggestedBaseQty: Number.NaN },
+        { productId: 'p_inf', suggestedBaseQty: Number.POSITIVE_INFINITY },
       ],
     });
 
@@ -186,5 +191,32 @@ describe('reorderDraft utils', () => {
     expect(
       resolveSupplierIdForDraft({ supplierId: 'sup_alpha' }, suppliers)
     ).toBe('sup_alpha');
+  });
+
+  it('returns clamped conversionFactor when packaging unit conversionQty is below 0.001', () => {
+    const spy = vi.spyOn(packaging, 'getDefaultPurchaseUnit').mockReturnValueOnce({
+      unitName: 'Pack',
+      conversionQty: 0.0001,
+      purchasePrice: 50,
+      salePrice: 70,
+      isBase: false,
+      isDefaultPurchase: true,
+    });
+    const tinyFactorProduct = makeProduct({
+      id: 'p_tiny',
+      name: 'Sample Pack',
+      unit: 'Piece',
+      baseUnit: 'Piece',
+      purchasePrice: 50,
+      salePrice: 70,
+    });
+
+    try {
+      const line = resolveReorderDraftLine(tinyFactorProduct, 2);
+      expect(line.conversionFactor).toBe(0.001);
+      expect(line.quantity).toBe(2000);
+    } finally {
+      spy.mockRestore();
+    }
   });
 });

@@ -821,8 +821,20 @@ export function PurchasesPage({
   const [selectedCreditIds, setSelectedCreditIds] = useState<string[]>([]);
   const [notes, setNotes] = useState('');
   const [rows, setRows] = useState<PurchaseRowDraft[]>([]);
-  const rowsRef = useRef<PurchaseRowDraft[]>([]);
-  rowsRef.current = rows;
+  const draftStateRef = useRef({
+    rows,
+    supplierId,
+    selectedCreditIds,
+    amountPaid,
+    notes,
+  });
+  draftStateRef.current = {
+    rows,
+    supplierId,
+    selectedCreditIds,
+    amountPaid,
+    notes,
+  };
   const entrySectionRef = useRef<HTMLElement | null>(null);
   const lastAppliedDraftIdRef = useRef<string | null>(null);
   const [reorderDraftInfo, setReorderDraftInfo] = useState<{
@@ -1029,9 +1041,15 @@ export function PurchasesPage({
     if (lastAppliedDraftIdRef.current === pendingReorderDraft.id) return;
     if (loading && activeProductsList.length === 0) return;
 
-    const hasExistingFilledRows = rowsRef.current.some((r) => Boolean(r.productId));
+    const currentDraft = draftStateRef.current;
+    const hasExistingDraftContent =
+      currentDraft.rows.some((r) => Boolean(r.productId)) ||
+      Boolean(currentDraft.supplierId) ||
+      currentDraft.selectedCreditIds.length > 0 ||
+      Boolean(currentDraft.amountPaid.trim()) ||
+      Boolean(currentDraft.notes.trim());
     if (
-      hasExistingFilledRows &&
+      hasExistingDraftContent &&
       typeof window !== 'undefined' &&
       !window.confirm('Replace your current purchase draft with the low-stock reorder items?')
     ) {

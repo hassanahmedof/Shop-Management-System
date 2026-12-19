@@ -186,4 +186,34 @@ describe('PurchasesPage pendingReorderDraft', () => {
     expect(screen.getByText(/2 Carton × PKR 3,300/i)).toBeTruthy();
     expect(mockState.toastCalls[0]?.title).toBe('Reorder draft ready');
   });
+
+  it('asks for confirmation before overwriting partially entered notes or amount paid', async () => {
+    const { fireEvent } = await import('@testing-library/react');
+    const confirmSpy = vi.spyOn(window, 'confirm').mockReturnValue(false);
+    const onConsume = vi.fn();
+    const { rerender } = render(
+      <PurchasesPage pendingReorderDraft={null} onConsumeReorderDraft={onConsume} />
+    );
+
+    const notesInput = screen.getByPlaceholderText(
+      /Invoice reference or delivery details/i
+    ) as HTMLInputElement;
+    fireEvent.change(notesInput, { target: { value: 'Partial PO note' } });
+
+    const draft = buildReorderDraftPayload({
+      supplierId: 'sup_1',
+      supplierName: 'Metro Traders',
+      notes: 'Draft note',
+      items: [{ productId: 'prod_1', suggestedBaseQty: 12 }],
+    });
+
+    rerender(<PurchasesPage pendingReorderDraft={draft} onConsumeReorderDraft={onConsume} />);
+
+    await waitFor(() => {
+      expect(confirmSpy).toHaveBeenCalledTimes(1);
+      expect(onConsume).toHaveBeenCalledTimes(1);
+    });
+    expect(notesInput.value).toBe('Partial PO note');
+    expect(screen.queryByText(/Reorder draft pre-filled/i)).toBeNull();
+  });
 });

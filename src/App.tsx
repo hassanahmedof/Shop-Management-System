@@ -1,4 +1,4 @@
-import { lazy, Suspense, useEffect, useRef, useState } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { Layout } from './components/Layout';
 import { LoginScreen } from './components/LoginScreen';
@@ -11,6 +11,7 @@ import { ToastProvider, useToast } from './contexts/ToastContext';
 import { initializeDiscordQueueWorker } from './services/discordNotificationService';
 import type { NavSection, StaffPortalSection } from './types/shop';
 import { createLazyPageLoader, preloadPageById } from './utils/pagePreload';
+import type { ReorderDraftPayload } from './utils/reorderDraft';
 
 export { preloadPageById };
 
@@ -250,6 +251,16 @@ function MainApp() {
   const [activeSection, setActiveSection] = useState<NavSection>('dashboard');
   const [staffSection, setStaffSection] = useState<StaffPortalSection>('dashboard');
   const [currentPath, setCurrentPath] = useState(() => window.location.pathname);
+  const [pendingReorderDraft, setPendingReorderDraft] = useState<ReorderDraftPayload | null>(null);
+
+  const handleCreateReorderDraft = useCallback((draft: ReorderDraftPayload) => {
+    setPendingReorderDraft(draft);
+    setActiveSection('purchases');
+  }, []);
+
+  const handleConsumeReorderDraft = useCallback(() => {
+    setPendingReorderDraft(null);
+  }, []);
 
   useEffect(() => {
     const onPopState = () => setCurrentPath(window.location.pathname);
@@ -370,7 +381,12 @@ function MainApp() {
   const renderOwnerPage = () => {
     switch (activeSection) {
       case 'dashboard':
-        return <DashboardPage onNavigate={setActiveSection} />;
+        return (
+          <DashboardPage
+            onNavigate={setActiveSection}
+            onCreateReorderDraft={handleCreateReorderDraft}
+          />
+        );
       case 'sales':
         return <SalesPage />;
       case 'website_orders':
@@ -382,7 +398,12 @@ function MainApp() {
       case 'inventory':
         return <InventoryPage />;
       case 'purchases':
-        return <PurchasesPage />;
+        return (
+          <PurchasesPage
+            pendingReorderDraft={pendingReorderDraft}
+            onConsumeReorderDraft={handleConsumeReorderDraft}
+          />
+        );
       case 'expenses':
         return <ExpensesPage />;
       case 'adjustments':

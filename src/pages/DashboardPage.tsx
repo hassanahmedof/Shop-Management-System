@@ -52,10 +52,17 @@ import {
   roundMoney,
 } from '../utils/formatters';
 import { formatStockBreakdown, getEffectiveBaseUnit } from '../utils/packaging';
+import {
+  buildReorderDraftPayload,
+  groupReorderCandidatesBySupplier,
+  resolveSupplierIdForProduct,
+  type ReorderDraftPayload,
+} from '../utils/reorderDraft';
 import { formatSaleSellerLabel } from '../utils/sellerAttribution';
 
 interface DashboardPageProps {
   onNavigate: (section: NavSection) => void;
+  onCreateReorderDraft?: (draft: ReorderDraftPayload) => void;
 }
 
 const CATEGORY_BAR_COLORS = [
@@ -67,7 +74,7 @@ const CATEGORY_BAR_COLORS = [
   '#22c55e',
 ];
 
-export function DashboardPage({ onNavigate }: DashboardPageProps) {
+export function DashboardPage({ onNavigate, onCreateReorderDraft }: DashboardPageProps) {
   const {
     products,
     sales,
@@ -436,6 +443,42 @@ export function DashboardPage({ onNavigate }: DashboardPageProps) {
     const totalEstimatedCost = rows.reduce((acc, r) => roundMoney(acc + r.estimatedCost), 0);
     return { rows, totalEstimatedCost };
   }, [products, reorderMode, safeThreshold]);
+
+  const supplierReorderGroups = useMemo(
+    () => groupReorderCandidatesBySupplier(reorderCandidates.rows, suppliers),
+    [reorderCandidates.rows, suppliers]
+  );
+
+  const openReorderDraft = (draft: ReorderDraftPayload) => {
+    if (onCreateReorderDraft) {
+      onCreateReorderDraft(draft);
+      return;
+    }
+    onNavigate('purchases');
+  };
+
+  const handleDraftAllLowStock = () => {
+    if (reorderCandidates.rows.length === 0) {
+      onNavigate('purchases');
+      return;
+    }
+    const assignedGroups = supplierReorderGroups.filter((g) => g.supplierId);
+    const singleSupplier =
+      supplierReorderGroups.length === 1 && assignedGroups.length === 1 ? assignedGroups[0] : null;
+    openReorderDraft(
+      buildReorderDraftPayload({
+        supplierId: singleSupplier?.supplierId,
+        supplierName: singleSupplier?.supplierName,
+        notes: singleSupplier
+          ? `Low-stock reorder draft for ${singleSupplier.supplierName}`
+          : `Low-stock reorder draft (${reorderCandidates.rows.length} items)`,
+        items: reorderCandidates.rows.map((r) => ({
+          productId: r.product.id,
+          suggestedBaseQty: r.suggestedOrderQty,
+        })),
+      })
+    );
+  };
 
   const totalLowStockAlerts = summary.lowStockProducts.length + summary.outOfStockProducts.length;
 
@@ -1552,11 +1595,11 @@ export function DashboardPage({ onNavigate }: DashboardPageProps) {
         actions={
           <button
             type="button"
-            onClick={() => onNavigate('purchases')}
-            className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-semibold text-white bg-[var(--cm-accent)] hover:bg-[var(--cm-accent-hover)] rounded-xl transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+            onClick={handleDraftAllLowStock}
+            className="inline-flex items-center gap-1 min-h-[36px] px-3 py-1.5 text-xs font-semibold text-white bg-[var(--cm-accent)] hover:bg-[var(--cm-accent-hover)] rounded-xl transition-colors whitespace-nowrap shrink-0 cursor-pointer"
           >
             <Plus className="w-3.5 h-3.5" />
-            Create PO
+            {reorderCandidates.rows.length > 0 ? 'Draft All' : 'Create PO'}
           </button>
         }
       >
@@ -1642,6 +1685,53 @@ export function DashboardPage({ onNavigate }: DashboardPageProps) {
           </div>
         ) : (
           <>
+            {supplierReorderGroups.length > 0 && (
+              <div className="px-3.5 py-2.5 border-b border-[var(--cm-border)] bg-[var(--cm-bg-app)]/50 space-y-2">
+                <div className="text-[11px] font-semibold uppercase tracking-wide text-[var(--cm-text-muted)]">
+                  One-Tap Supplier Reorder Drafts
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2">
+                  {supplierReorderGroups.map((group) => (
+                    <button
+                      key={group.key}
+                      type="button"
+                      onClick={() =>
+                        openReorderDraft(
+                          buildReorderDraftPayload({
+                            supplierId: group.supplierId,
+                            supplierName: group.supplierId ? group.supplierName : undefined,
+                            notes: `Low-stock reorder draft for ${group.supplierName}`,
+                            items: group.rows.map((r) => ({
+                              productId: r.product.id,
+                              suggestedBaseQty: r.suggestedOrderQty,
+                            })),
+                          })
+                        )
+                      }
+                      className="min-h-[48px] w-full px-3 py-2 rounded-xl border border-[var(--cm-border)] bg-[var(--cm-bg-surface)] hover:border-[var(--cm-accent-border)] hover:bg-[var(--cm-accent-soft)]/50 active:scale-[0.99] transition-colors flex items-center justify-between gap-3 text-left cursor-pointer"
+                    >
+                      <div className="min-w-0">
+                        <div className="text-xs sm:text-sm font-semibold text-[var(--cm-text-primary)] break-words leading-snug">
+                          {group.supplierName}
+                        </div>
+                        <div className="text-[11px] text-[var(--cm-text-muted)] font-mono-num tabular-nums">
+                          {group.itemCount} {group.itemCount === 1 ? 'item' : 'items'}
+                          {group.outOfStockCount > 0 ? (
+                            <span className="text-[var(--cm-danger)] font-semibold">
+                              {' '}· {group.outOfStockCount} out
+                            </span>
+                          ) : null}{' '}
+                          · {formatPKR(group.totalEstimatedCost)}
+                        </div>
+                      </div>
+                      <span className="text-xs font-semibold text-[var(--cm-accent-text)] whitespace-nowrap shrink-0">
+                        Draft PO →
+                      </span>
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
             <div className="hidden md:block overflow-x-auto">
               <table className="w-full text-left border-collapse">
                 <thead>
@@ -1704,7 +1794,22 @@ export function DashboardPage({ onNavigate }: DashboardPageProps) {
                           <td className="py-2 px-3 text-right">
                             <button
                               type="button"
-                              onClick={() => onNavigate('purchases')}
+                              onClick={() => {
+                                const resolved = resolveSupplierIdForProduct(product, suppliers);
+                                openReorderDraft(
+                                  buildReorderDraftPayload({
+                                    supplierId: resolved.supplierId,
+                                    supplierName: resolved.supplierName,
+                                    notes: `Low-stock reorder for ${product.name}`,
+                                    items: [
+                                      {
+                                        productId: product.id,
+                                        suggestedBaseQty: suggestedOrderQty,
+                                      },
+                                    ],
+                                  })
+                                );
+                              }}
                               className="text-xs font-semibold text-[var(--cm-accent-text)] hover:underline whitespace-nowrap cursor-pointer"
                             >
                               Reorder →
@@ -1777,8 +1882,23 @@ export function DashboardPage({ onNavigate }: DashboardPageProps) {
                             </span>
                             <button
                               type="button"
-                              onClick={() => onNavigate('purchases')}
-                              className="px-3 py-1.5 text-xs font-semibold text-[var(--cm-accent-text)] bg-[var(--cm-bg-surface)] border border-[var(--cm-accent-border)] rounded-xl cursor-pointer"
+                              onClick={() => {
+                                const resolved = resolveSupplierIdForProduct(product, suppliers);
+                                openReorderDraft(
+                                  buildReorderDraftPayload({
+                                    supplierId: resolved.supplierId,
+                                    supplierName: resolved.supplierName,
+                                    notes: `Low-stock reorder for ${product.name}`,
+                                    items: [
+                                      {
+                                        productId: product.id,
+                                        suggestedBaseQty: suggestedOrderQty,
+                                      },
+                                    ],
+                                  })
+                                );
+                              }}
+                              className="min-h-[40px] px-3.5 py-2 text-xs font-semibold text-[var(--cm-accent-text)] bg-[var(--cm-bg-surface)] border border-[var(--cm-accent-border)] rounded-xl cursor-pointer"
                             >
                               Reorder →
                             </button>

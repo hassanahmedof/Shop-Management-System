@@ -41,6 +41,11 @@ import {
   roundStockQty,
 } from '../utils/packaging';
 import {
+  resolveReorderDraftLine,
+  resolveSupplierIdForDraft,
+  type ReorderDraftPayload,
+} from '../utils/reorderDraft';
+import {
   getSafeUserErrorMessage,
   isPermissionDeniedError,
   isQuotaExhaustedError,
@@ -770,7 +775,15 @@ const PurchaseHistoryDesktopRow = memo(function PurchaseHistoryDesktopRow({
   );
 });
 
-export function PurchasesPage() {
+export interface PurchasesPageProps {
+  pendingReorderDraft?: ReorderDraftPayload | null;
+  onConsumeReorderDraft?: () => void;
+}
+
+export function PurchasesPage({
+  pendingReorderDraft = null,
+  onConsumeReorderDraft,
+}: PurchasesPageProps = {}) {
   const { user, shopId } = useAuth();
   const activeShopId = shopId || user?.uid || '';
   const {
@@ -781,6 +794,7 @@ export function PurchasesPage() {
     purchaseReturns = [],
     supplierCredits = [],
     inventoryBatches = [],
+    loading = false,
     hotWindowCutoffIso,
     ensureDateRangeLoaded,
     loadOlderPurchases,
@@ -807,6 +821,16 @@ export function PurchasesPage() {
   const [selectedCreditIds, setSelectedCreditIds] = useState<string[]>([]);
   const [notes, setNotes] = useState('');
   const [rows, setRows] = useState<PurchaseRowDraft[]>([]);
+  const rowsRef = useRef<PurchaseRowDraft[]>([]);
+  rowsRef.current = rows;
+  const entrySectionRef = useRef<HTMLElement | null>(null);
+  const lastAppliedDraftIdRef = useRef<string | null>(null);
+  const [reorderDraftInfo, setReorderDraftInfo] = useState<{
+    supplierName?: string;
+    itemCount: number;
+    missingCostCount: number;
+    skippedCount: number;
+  } | null>(null);
   const [expandedRowKey, setExpandedRowKey] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
   const submitLockRef = useRef(false);
@@ -999,6 +1023,107 @@ export function PurchasesPage() {
       ]);
     }
   }, [filterFrom, filterTo, todayIso, hotWindowCutoffIso, ensureDateRangeLoaded]);
+
+  useEffect(() => {
+    if (!pendingReorderDraft) return;
+    if (lastAppliedDraftIdRef.current === pendingReorderDraft.id) return;
+    if (loading && activeProductsList.length === 0) return;
+
+    const hasExistingFilledRows = rowsRef.current.some((r) => Boolean(r.productId));
+    if (
+      hasExistingFilledRows &&
+      typeof window !== 'undefined' &&
+      !window.confirm('Replace your current purchase draft with the low-stock reorder items?')
+    ) {
+      lastAppliedDraftIdRef.current = pendingReorderDraft.id;
+      onConsumeReorderDraft?.();
+      return;
+    }
+
+    const baseStamp = Date.now();
+    const nextRows: PurchaseRowDraft[] = [];
+    let skippedCount = 0;
+    pendingReorderDraft.items.forEach((item, index) => {
+      const prod = productMap.get(item.productId);
+      if (!prod || prod.isActive === false) {
+        skippedCount += 1;
+        return;
+      }
+      const line = resolveReorderDraftLine(prod, item.suggestedBaseQty);
+      nextRows.push({
+        key: `reorder-${baseStamp}-${index}-${prod.id}`,
+        productId: line.productId,
+        unitName: line.unitName,
+        conversionFactor: line.conversionFactor,
+        quantity: String(line.quantity),
+        purchasePricePerUnit:
+          line.purchasePricePerUnit > 0 ? String(line.purchasePricePerUnit) : '',
+        salePricePerUnit: String(line.salePricePerUnit),
+        initialSalePricePerUnit: line.initialSalePricePerUnit,
+        expiryDate: line.expiryDate,
+      });
+    });
+
+    lastAppliedDraftIdRef.current = pendingReorderDraft.id;
+    onConsumeReorderDraft?.();
+
+    if (nextRows.length === 0) {
+      setError('No active low-stock products were available to add to this reorder draft.');
+      return;
+    }
+
+    const matchedSupplierId = resolveSupplierIdForDraft(pendingReorderDraft, activeSuppliersList);
+    const matchedSupplierName = matchedSupplierId
+      ? supplierMap.get(matchedSupplierId)?.name
+      : pendingReorderDraft.supplierName;
+    const missingCostCount = nextRows.filter((r) => !r.purchasePricePerUnit).length;
+
+    setSupplierId(matchedSupplierId);
+    setSelectedCreditIds([]);
+    setAmountPaid('');
+    setError(null);
+    setSuccess(null);
+    setNotes(pendingReorderDraft.notes || 'Drafted from low-stock reorder watchlist');
+    setRows(nextRows);
+
+    const firstRowNeedingCost = nextRows.find((r) => !r.purchasePricePerUnit);
+    setExpandedRowKey(
+      firstRowNeedingCost
+        ? firstRowNeedingCost.key
+        : nextRows.length === 1
+          ? nextRows[0].key
+          : null
+    );
+    setReorderDraftInfo({
+      supplierName: matchedSupplierName,
+      itemCount: nextRows.length,
+      missingCostCount,
+      skippedCount,
+    });
+
+    showToast({
+      id: 'reorder-draft-loaded',
+      title: 'Reorder draft ready',
+      message: matchedSupplierName
+        ? `${nextRows.length} low-stock ${nextRows.length === 1 ? 'item' : 'items'} loaded for ${matchedSupplierName}.`
+        : `${nextRows.length} low-stock ${nextRows.length === 1 ? 'item' : 'items'} loaded. Select a supplier to save.`,
+      tone: 'success',
+      durationMs: 3500,
+    });
+
+    if (typeof entrySectionRef.current?.scrollIntoView === 'function') {
+      entrySectionRef.current.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    }
+  }, [
+    pendingReorderDraft,
+    loading,
+    activeProductsList.length,
+    activeSuppliersList,
+    productMap,
+    supplierMap,
+    onConsumeReorderDraft,
+    showToast,
+  ]);
 
   const ensurePurchaseItemsLoaded = useCallback(
     async (purchase: Purchase) => {
@@ -1360,6 +1485,7 @@ export function PurchasesPage() {
       });
       setRows([]);
       setExpandedRowKey(null);
+      setReorderDraftInfo(null);
       setAmountPaid('');
       setSelectedCreditIds([]);
       setNotes('');
@@ -1907,7 +2033,7 @@ export function PurchasesPage() {
       </CompactSection>
 
       {/* Purchase Entry Form */}
-      <section className="cm-surface border rounded-xl p-3.5 sm:p-4 space-y-3.5">
+      <section ref={entrySectionRef} className="cm-surface border rounded-xl p-3.5 sm:p-4 space-y-3.5">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div>
             <h2 className="text-sm sm:text-base font-semibold text-[var(--cm-text-primary)]">
@@ -1923,6 +2049,7 @@ export function PurchasesPage() {
               onClick={() => {
                 setRows([]);
                 setExpandedRowKey(null);
+                setReorderDraftInfo(null);
               }}
               className="text-xs font-medium text-[var(--cm-text-muted)] hover:text-[var(--cm-danger)] cursor-pointer"
             >
@@ -1930,6 +2057,40 @@ export function PurchasesPage() {
             </button>
           )}
         </div>
+
+        {reorderDraftInfo && (
+          <div
+            role="status"
+            className="p-3 bg-[var(--cm-accent-soft)] border border-[var(--cm-accent-border)] rounded-lg text-xs text-[var(--cm-text-primary)] flex items-start justify-between gap-2"
+          >
+            <div className="space-y-0.5 min-w-0">
+              <div className="font-semibold text-[var(--cm-accent-text)]">
+                Reorder draft pre-filled ({reorderDraftInfo.itemCount}{' '}
+                {reorderDraftInfo.itemCount === 1 ? 'item' : 'items'}
+                {reorderDraftInfo.supplierName ? ` · ${reorderDraftInfo.supplierName}` : ''})
+              </div>
+              <div className="text-[11px] text-[var(--cm-text-secondary)]">
+                {reorderDraftInfo.supplierName
+                  ? 'Review quantities and costs in each row, then tap Save Purchase.'
+                  : 'Select a supplier, review quantities and costs, then tap Save Purchase.'}
+                {reorderDraftInfo.missingCostCount > 0
+                  ? ` ${reorderDraftInfo.missingCostCount} ${reorderDraftInfo.missingCostCount === 1 ? 'item needs' : 'items need'} purchase cost.`
+                  : ''}
+                {reorderDraftInfo.skippedCount > 0
+                  ? ` ${reorderDraftInfo.skippedCount} inactive ${reorderDraftInfo.skippedCount === 1 ? 'item was' : 'items were'} skipped.`
+                  : ''}
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={() => setReorderDraftInfo(null)}
+              aria-label="Dismiss reorder draft notice"
+              className="p-1 text-[var(--cm-text-muted)] hover:text-[var(--cm-text-primary)] rounded cursor-pointer shrink-0"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        )}
 
         {error && (
           <div className="p-3 bg-[var(--cm-danger-soft)] border border-[var(--cm-danger-border)] rounded-lg text-xs sm:text-sm text-[var(--cm-danger)]">

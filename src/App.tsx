@@ -248,7 +248,7 @@ export function OwnerLowStockLoginNotifier({ onNavigate }: { onNavigate: (sectio
 
 function MainApp() {
   const { user, sessionRole, loading, initializingShop, shopReady, signingOut, authError, retryInitialization, logout } = useAuth();
-  const [activeSection, setActiveSection] = useState<NavSection>('dashboard');
+  const [activeSection, setActiveSection] = useState<NavSection>('sales');
   const [staffSection, setStaffSection] = useState<StaffPortalSection>('dashboard');
   const [currentPath, setCurrentPath] = useState(() => window.location.pathname);
   const [pendingReorderDraft, setPendingReorderDraft] = useState<ReorderDraftPayload | null>(null);

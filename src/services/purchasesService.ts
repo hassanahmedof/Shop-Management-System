@@ -110,7 +110,7 @@ export async function createPurchase(
     if (exp && !/^\d{4}-\d{2}-\d{2}$/.test(exp)) {
       throw new Error('Expiry date must be a valid YYYY-MM-DD date.');
     }
-    const key = `${row.productId}::${cleanUnit.toLowerCase() || '__base__'}::${exp}`;
+    const key = `${row.productId}::${cleanUnit.toLowerCase() || '__base__'}::${conv}::${exp}::${unitCost}`;
     involvedProductIds.add(row.productId);
 
     const cur = merged.get(key);

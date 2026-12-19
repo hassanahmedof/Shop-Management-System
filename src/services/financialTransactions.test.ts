@@ -1228,4 +1228,128 @@ describe('financialTransactions safety regressions', () => {
     });
     expect(state.docs.get(`shops/${UID}/expenses/${expId}`)?.amount).toBe(206);
   });
+
+  it('keeps duplicate purchase rows with different rates or conversion factors separate while merging identical rows', async () => {
+    state.docs.set(`shops/${UID}/suppliers/sup_1`, {
+      ownerUid: UID,
+      name: 'ABC Traders',
+      totalPurchased: 0,
+      totalPaid: 0,
+      outstandingBalance: 0,
+    });
+    state.docs.set(
+      `shops/${UID}/products/prod_rate_split`,
+      makeProductDoc({
+        id: 'prod_rate_split',
+        name: 'Rate Split Item',
+        currentStock: 0,
+        purchasePrice: 0,
+        salePrice: 200,
+        unit: 'Piece',
+        baseUnit: 'Piece',
+      }) as unknown as Record<string, unknown>
+    );
+
+    const purchaseId = await createPurchase(UID, {
+      purchaseDate: '2026-03-12',
+      supplierId: 'sup_1',
+      paymentMethod: 'Cash',
+      amountPaid: 500,
+      notes: 'Mixed rate lots',
+      items: [
+        // Two identical rows (same product/unit/conv/expiry/rate) -> should merge to qty 5 @ 100 = 500
+        {
+          productId: 'prod_rate_split',
+          unitName: 'Piece',
+          conversionFactor: 1,
+          expiryDate: '2027-01-01',
+          quantity: 2,
+          purchasePricePerUnit: 100,
+        },
+        {
+          productId: 'prod_rate_split',
+          unitName: 'Piece',
+          conversionFactor: 1,
+          expiryDate: '2027-01-01',
+          quantity: 3,
+          purchasePricePerUnit: 100,
+        },
+        // Same product/unit/expiry, different purchase rate -> must remain separate: qty 4 @ 150 = 600
+        {
+          productId: 'prod_rate_split',
+          unitName: 'Piece',
+          conversionFactor: 1,
+          expiryDate: '2027-01-01',
+          quantity: 4,
+          purchasePricePerUnit: 150,
+        },
+        // Same product/unit/expiry/rate (150), different conversionFactor (6) -> must remain separate: qty 1 * 6 = 6 @ 25/base
+        {
+          productId: 'prod_rate_split',
+          unitName: 'Piece',
+          conversionFactor: 6,
+          expiryDate: '2027-01-01',
+          quantity: 1,
+          purchasePricePerUnit: 150,
+        },
+      ],
+    });
+
+    // Expected total: (5 * 100) + (4 * 150) + (1 * 150) = 500 + 600 + 150 = 1250
+    // Expected balanceDue: 1250 - 500 = 750
+    // Expected totalQuantity (base units): 5 + 4 + 6 = 15
+    const savedPurchase = state.docs.get(`shops/${UID}/purchases/${purchaseId}`);
+    expect(savedPurchase?.totalAmount).toBe(1250);
+    expect(savedPurchase?.amountPaid).toBe(500);
+    expect(savedPurchase?.balanceDue).toBe(750);
+    expect(savedPurchase?.totalQuantity).toBe(15);
+    expect(savedPurchase?.itemCount).toBe(3);
+
+    const savedSupplier = state.docs.get(`shops/${UID}/suppliers/sup_1`);
+    expect(savedSupplier?.totalPurchased).toBe(1250);
+    expect(savedSupplier?.totalPaid).toBe(500);
+    expect(savedSupplier?.outstandingBalance).toBe(750);
+
+    const purchaseItems = Array.from(state.docs.entries())
+      .filter(([k, v]) => k.startsWith(`shops/${UID}/purchaseItems/`) && v.purchaseId === purchaseId)
+      .map(([, v]) => v);
+    expect(purchaseItems).toHaveLength(3);
+    expect(
+      purchaseItems
+        .map((it) => ({
+          conv: it.conversionFactor,
+          qty: it.unitQuantity,
+          baseQty: it.baseQuantity,
+          rate: it.purchasePricePerUnit,
+          lineTotal: it.lineTotal,
+        }))
+        .sort((a, b) => Number(a.lineTotal) - Number(b.lineTotal))
+    ).toEqual([
+      { conv: 6, qty: 1, baseQty: 6, rate: 150, lineTotal: 150 },
+      { conv: 1, qty: 5, baseQty: 5, rate: 100, lineTotal: 500 },
+      { conv: 1, qty: 4, baseQty: 4, rate: 150, lineTotal: 600 },
+    ]);
+
+    const batches = Array.from(state.docs.entries())
+      .filter(([k, v]) => k.startsWith(`shops/${UID}/inventoryBatches/`) && v.purchaseId === purchaseId)
+      .map(([, v]) => v);
+    expect(batches).toHaveLength(3);
+    expect(
+      batches
+        .map((b) => ({
+          qty: b.initialBaseQty,
+          unitCostInBase: b.unitCostInBase,
+        }))
+        .sort((a, b) => Number(a.unitCostInBase) - Number(b.unitCostInBase))
+    ).toEqual([
+      { qty: 6, unitCostInBase: 25 },
+      { qty: 5, unitCostInBase: 100 },
+      { qty: 4, unitCostInBase: 150 },
+    ]);
+
+    const updatedProd = state.docs.get(`shops/${UID}/products/prod_rate_split`) as unknown as Product;
+    expect(updatedProd.currentStock).toBe(15);
+    // Weighted avg cost: 1250 / 15 = 83.33
+    expect(updatedProd.purchasePrice).toBe(83.33);
+  });
 });

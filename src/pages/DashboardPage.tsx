@@ -50,10 +50,12 @@ import {
   formatPKR,
   getKarachiDateIso,
   roundMoney,
+  roundMoneyUp,
 } from '../utils/formatters';
 import { formatStockBreakdown, getEffectiveBaseUnit } from '../utils/packaging';
 import {
   buildReorderDraftPayload,
+  estimateReorderLineCost,
   groupReorderCandidatesBySupplier,
   resolveSupplierIdForProduct,
   type ReorderDraftPayload,
@@ -425,7 +427,7 @@ export function DashboardPage({ onNavigate, onCreateReorderDraft }: DashboardPag
         const threshold = reorderMode === 'custom' ? safeThreshold : p.minStockLevel;
         const targetStock = Math.max(p.maxStockLevel || 0, threshold * 2, threshold + 5);
         const suggestedOrderQty = Math.max(1, targetStock - p.currentStock);
-        const estimatedCost = roundMoney(suggestedOrderQty * p.purchasePrice);
+        const { estimatedCost } = estimateReorderLineCost(p, suggestedOrderQty);
         return {
           product: p,
           threshold,
@@ -440,7 +442,7 @@ export function DashboardPage({ onNavigate, onCreateReorderDraft }: DashboardPag
         return b.threshold - b.product.currentStock - (a.threshold - a.product.currentStock);
       });
 
-    const totalEstimatedCost = rows.reduce((acc, r) => roundMoney(acc + r.estimatedCost), 0);
+    const totalEstimatedCost = rows.reduce((acc, r) => roundMoneyUp(acc + r.estimatedCost), 0);
     return { rows, totalEstimatedCost };
   }, [products, reorderMode, safeThreshold]);
 
@@ -465,13 +467,17 @@ export function DashboardPage({ onNavigate, onCreateReorderDraft }: DashboardPag
     const assignedGroups = supplierReorderGroups.filter((g) => g.supplierId);
     const singleSupplier =
       supplierReorderGroups.length === 1 && assignedGroups.length === 1 ? assignedGroups[0] : null;
+    const isMixedSuppliers = supplierReorderGroups.length > 1;
     openReorderDraft(
       buildReorderDraftPayload({
         supplierId: singleSupplier?.supplierId,
         supplierName: singleSupplier?.supplierName,
+        isMixedSuppliers,
         notes: singleSupplier
           ? `Low-stock reorder draft for ${singleSupplier.supplierName}`
-          : `Low-stock reorder draft (${reorderCandidates.rows.length} items)`,
+          : isMixedSuppliers
+            ? `Low-stock reorder draft (${reorderCandidates.rows.length} items · multiple suppliers)`
+            : `Low-stock reorder draft (${reorderCandidates.rows.length} items)`,
         items: reorderCandidates.rows.map((r) => ({
           productId: r.product.id,
           suggestedBaseQty: r.suggestedOrderQty,

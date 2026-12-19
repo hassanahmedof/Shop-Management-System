@@ -3,6 +3,7 @@ import type { Product, Supplier } from '../types/shop';
 import * as packaging from './packaging';
 import {
   buildReorderDraftPayload,
+  estimateReorderLineCost,
   groupReorderCandidatesBySupplier,
   resolveReorderDraftLine,
   resolveSupplierIdForDraft,
@@ -167,6 +168,10 @@ describe('reorderDraft utils', () => {
       initialSalePricePerUnit: 2900,
       expiryDate: '2027-06-15',
     });
+
+    const estimate = estimateReorderLineCost(cartonProduct, 15);
+    expect(estimate.estimatedCost).toBe(4600);
+    expect(estimate.line).toEqual(line);
   });
 
   it('preserves fractional quantities for loose weight units and matches supplier by name', () => {
@@ -218,5 +223,20 @@ describe('reorderDraft utils', () => {
     } finally {
       spy.mockRestore();
     }
+  });
+
+  it('preserves isMixedSuppliers flag when building a merged Draft All payload', () => {
+    const mixed = buildReorderDraftPayload({
+      isMixedSuppliers: true,
+      items: [{ productId: 'p1', suggestedBaseQty: 5 }],
+    });
+    expect(mixed.isMixedSuppliers).toBe(true);
+
+    const single = buildReorderDraftPayload({
+      supplierId: 'sup_alpha',
+      supplierName: 'Alpha Distributors',
+      items: [{ productId: 'p1', suggestedBaseQty: 5 }],
+    });
+    expect(single.isMixedSuppliers).toBeUndefined();
   });
 });

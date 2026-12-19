@@ -1,4 +1,4 @@
-import { collection, doc, onSnapshot, query, type Timestamp, where } from 'firebase/firestore';
+import { collection, doc, limit, onSnapshot, query, type Timestamp, where } from 'firebase/firestore';
 import type { ReactNode } from 'react';
 import {
   createContext,
@@ -1031,7 +1031,8 @@ export function GoogleSheetsSyncProvider({
     const queuePath = `shops/${shopId}/sheetsSyncQueue`;
     const queueQ = query(
       collection(db, 'shops', shopId, 'sheetsSyncQueue'),
-      where('ownerUid', '==', shopId)
+      where('ownerUid', '==', shopId),
+      limit(50)
     );
     const unsubQueue = onSnapshot(
       queueQ,

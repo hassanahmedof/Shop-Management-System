@@ -216,4 +216,25 @@ describe('PurchasesPage pendingReorderDraft', () => {
     expect(notesInput.value).toBe('Partial PO note');
     expect(screen.queryByText(/Reorder draft pre-filled/i)).toBeNull();
   });
+
+  it('shows a multi-supplier warning notice when Draft All merges items from multiple suppliers', async () => {
+    const onConsume = vi.fn();
+    const draft = buildReorderDraftPayload({
+      isMixedSuppliers: true,
+      items: [{ productId: 'prod_1', suggestedBaseQty: 12 }],
+    });
+
+    render(<PurchasesPage pendingReorderDraft={draft} onConsumeReorderDraft={onConsume} />);
+
+    await waitFor(() => {
+      expect(onConsume).toHaveBeenCalledTimes(1);
+    });
+
+    expect(
+      screen.getByText(/combines items from multiple suppliers/i)
+    ).toBeTruthy();
+    expect(
+      screen.getByText(/per-supplier Draft PO buttons/i)
+    ).toBeTruthy();
+  });
 });

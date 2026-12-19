@@ -1,5 +1,5 @@
 import type { Product, Supplier } from '../types/shop';
-import { roundMoney, roundMoneyUp } from './formatters';
+import { roundMoneyUp } from './formatters';
 import { getDefaultPurchaseUnit, isFractionalUnit, roundStockQty } from './packaging';
 
 export interface ReorderDraftItem {
@@ -12,6 +12,7 @@ export interface ReorderDraftPayload {
   supplierId?: string;
   supplierName?: string;
   notes?: string;
+  isMixedSuppliers?: boolean;
   items: ReorderDraftItem[];
 }
 
@@ -50,6 +51,7 @@ export function buildReorderDraftPayload(input: {
   supplierId?: string;
   supplierName?: string;
   notes?: string;
+  isMixedSuppliers?: boolean;
   items: ReorderDraftItem[];
 }): ReorderDraftPayload {
   const qtyByProductId = new Map<string, number>();
@@ -67,6 +69,7 @@ export function buildReorderDraftPayload(input: {
     supplierId: input.supplierId?.trim() || undefined,
     supplierName: input.supplierName?.trim() || undefined,
     notes: input.notes?.trim() || undefined,
+    ...(input.isMixedSuppliers ? { isMixedSuppliers: true } : {}),
     items: Array.from(qtyByProductId.entries()).map(([productId, suggestedBaseQty]) => ({
       productId,
       suggestedBaseQty,
@@ -121,14 +124,61 @@ export function resolveSupplierIdForDraft(
   return '';
 }
 
+interface SupplierLookup {
+  byId: Map<string, Supplier>;
+  byName: Map<string, Supplier>;
+}
+
+function buildSupplierLookup(suppliers: readonly Supplier[]): SupplierLookup {
+  const byId = new Map<string, Supplier>();
+  const byName = new Map<string, Supplier>();
+  for (const supplier of suppliers) {
+    byId.set(supplier.id, supplier);
+    const normalizedName = supplier.name.trim().toLowerCase();
+    if (normalizedName && !byName.has(normalizedName)) {
+      byName.set(normalizedName, supplier);
+    }
+  }
+  return { byId, byName };
+}
+
+function resolveSupplierWithLookup(
+  product: Pick<Product, 'supplierId' | 'supplierName'>,
+  lookup: SupplierLookup
+): { supplierId?: string; supplierName?: string } {
+  const rawId = product.supplierId?.trim() || '';
+  if (rawId) {
+    const byId = lookup.byId.get(rawId);
+    if (byId) {
+      return { supplierId: byId.id, supplierName: byId.name };
+    }
+    return {
+      supplierId: rawId,
+      supplierName: product.supplierName?.trim() || undefined,
+    };
+  }
+
+  const rawName = product.supplierName?.trim() || '';
+  if (rawName) {
+    const byName = lookup.byName.get(rawName.toLowerCase());
+    if (byName) {
+      return { supplierId: byName.id, supplierName: byName.name };
+    }
+    return { supplierName: rawName };
+  }
+
+  return {};
+}
+
 export function groupReorderCandidatesBySupplier(
   rows: readonly ReorderCandidateRow[],
   suppliers: readonly Supplier[]
 ): SupplierReorderGroup[] {
+  const lookup = buildSupplierLookup(suppliers);
   const groupMap = new Map<string, SupplierReorderGroup>();
 
   for (const row of rows) {
-    const resolved = resolveSupplierIdForProduct(row.product, suppliers);
+    const resolved = resolveSupplierWithLookup(row.product, lookup);
     const key = resolved.supplierId
       ? `id:${resolved.supplierId}`
       : resolved.supplierName
@@ -155,7 +205,7 @@ export function groupReorderCandidatesBySupplier(
     if (row.product.currentStock <= 0) {
       group.outOfStockCount += 1;
     }
-    group.totalEstimatedCost = roundMoney(group.totalEstimatedCost + row.estimatedCost);
+    group.totalEstimatedCost = roundMoneyUp(group.totalEstimatedCost + row.estimatedCost);
   }
 
   return Array.from(groupMap.values()).sort((a, b) => {
@@ -201,5 +251,16 @@ export function resolveReorderDraftLine(
     salePricePerUnit,
     initialSalePricePerUnit: salePricePerUnit,
     expiryDate,
+  };
+}
+
+export function estimateReorderLineCost(
+  product: Product,
+  suggestedBaseQty: number
+): { line: ResolvedReorderDraftLine; estimatedCost: number } {
+  const line = resolveReorderDraftLine(product, suggestedBaseQty);
+  return {
+    line,
+    estimatedCost: roundMoneyUp(line.quantity * Math.max(0, line.purchasePricePerUnit)),
   };
 }

@@ -842,6 +842,7 @@ export function PurchasesPage({
     itemCount: number;
     missingCostCount: number;
     skippedCount: number;
+    isMixedSuppliers?: boolean;
   } | null>(null);
   const [expandedRowKey, setExpandedRowKey] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
@@ -1117,6 +1118,7 @@ export function PurchasesPage({
       itemCount: nextRows.length,
       missingCostCount,
       skippedCount,
+      isMixedSuppliers: Boolean(pendingReorderDraft.isMixedSuppliers),
     });
 
     showToast({
@@ -2079,14 +2081,29 @@ export function PurchasesPage({
         {reorderDraftInfo && (
           <div
             role="status"
-            className="p-3 bg-[var(--cm-accent-soft)] border border-[var(--cm-accent-border)] rounded-lg text-xs text-[var(--cm-text-primary)] flex items-start justify-between gap-2"
+            className={`p-3 rounded-lg border text-xs text-[var(--cm-text-primary)] flex items-start justify-between gap-2 ${
+              reorderDraftInfo.isMixedSuppliers
+                ? 'bg-[var(--cm-warning-soft,var(--cm-accent-soft))] border-[var(--cm-warning-border,var(--cm-accent-border))]'
+                : 'bg-[var(--cm-accent-soft)] border-[var(--cm-accent-border)]'
+            }`}
           >
             <div className="space-y-0.5 min-w-0">
-              <div className="font-semibold text-[var(--cm-accent-text)]">
+              <div
+                className={`font-semibold ${
+                  reorderDraftInfo.isMixedSuppliers
+                    ? 'text-[var(--cm-warning)]'
+                    : 'text-[var(--cm-accent-text)]'
+                }`}
+              >
                 Reorder draft pre-filled ({reorderDraftInfo.itemCount}{' '}
                 {reorderDraftInfo.itemCount === 1 ? 'item' : 'items'}
                 {reorderDraftInfo.supplierName ? ` · ${reorderDraftInfo.supplierName}` : ''})
               </div>
+              {reorderDraftInfo.isMixedSuppliers && (
+                <div className="text-[11px] font-medium text-[var(--cm-warning)]">
+                  This draft combines items from multiple suppliers. Select the right supplier for this PO before saving, or use the per-supplier Draft PO buttons on Dashboard.
+                </div>
+              )}
               <div className="text-[11px] text-[var(--cm-text-secondary)]">
                 {reorderDraftInfo.supplierName
                   ? 'Review quantities and costs in each row, then tap Save Purchase.'

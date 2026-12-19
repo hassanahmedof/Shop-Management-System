@@ -20,6 +20,7 @@ import type {
   SupplierCredit,
 } from '../types/shop';
 import {
+  buildSaleIdsWithReturnDocs,
   computeProductPerformance,
   getNetSaleAmount,
   getNetSaleCost,
@@ -755,25 +756,33 @@ export function buildReportData(
               0
             );
 
-      const useSalesReturnDocs = salesReturns.length > 0;
-      const salesReturnsTotalPeriod = useSalesReturnDocs
-        ? periodSalesReturns.reduce(
-            (acc, r) => roundMoney(acc + Math.max(0, Number(r.totalReturnAmount) || 0)),
+      const saleIdsWithReturnDocs = buildSaleIdsWithReturnDocs(salesReturns);
+      const salesReturnsTotalPeriod = roundMoney(
+        periodSalesReturns.reduce(
+          (acc, r) => roundMoney(acc + Math.max(0, Number(r.totalReturnAmount) || 0)),
+          0
+        ) +
+          activeSales.reduce(
+            (acc, s) =>
+              saleIdsWithReturnDocs.has(s.id)
+                ? acc
+                : roundMoney(acc + Math.max(0, Number(s.returnedAmount) || 0)),
             0
           )
-        : activeSales.reduce(
-            (acc, s) => roundMoney(acc + Math.max(0, Number(s.returnedAmount) || 0)),
-            0
-          );
-      const customerCashRefundsPeriod = useSalesReturnDocs
-        ? periodSalesReturns.reduce(
-            (acc, r) => roundMoney(acc + Math.max(0, Number(r.cashRefundAmount) || 0)),
+      );
+      const customerCashRefundsPeriod = roundMoney(
+        periodSalesReturns.reduce(
+          (acc, r) => roundMoney(acc + Math.max(0, Number(r.cashRefundAmount) || 0)),
+          0
+        ) +
+          activeSales.reduce(
+            (acc, s) =>
+              saleIdsWithReturnDocs.has(s.id)
+                ? acc
+                : roundMoney(acc + Math.max(0, Number(s.cashRefunded) || 0)),
             0
           )
-        : activeSales.reduce(
-            (acc, s) => roundMoney(acc + Math.max(0, Number(s.cashRefunded) || 0)),
-            0
-          );
+      );
       const customerCreditsIssuedPeriod = periodCustomerCredits.reduce(
         (acc, c) => roundMoney(acc + (Number(c.originalAmount) || 0)),
         0
@@ -789,15 +798,19 @@ export function buildReportData(
               (acc, c) => roundMoney(acc + Math.max(0, Number(c.creditBalance) || 0)),
               0
             );
-      const damagedSalesReturnLoss = useSalesReturnDocs
-        ? periodSalesReturns.reduce(
-            (acc, r) => roundMoney(acc + Math.max(0, Number(r.totalDamagedCost) || 0)),
+      const damagedSalesReturnLoss = roundMoney(
+        periodSalesReturns.reduce(
+          (acc, r) => roundMoney(acc + Math.max(0, Number(r.totalDamagedCost) || 0)),
+          0
+        ) +
+          activeSales.reduce(
+            (acc, s) =>
+              saleIdsWithReturnDocs.has(s.id)
+                ? acc
+                : roundMoney(acc + getNetSaleDamagedWriteOffCost(s)),
             0
           )
-        : activeSales.reduce(
-            (acc, s) => roundMoney(acc + getNetSaleDamagedWriteOffCost(s)),
-            0
-          );
+      );
 
       const grossPurchases = periodPurchases.reduce(
         (acc, p) => roundMoney(acc + p.totalAmount),
@@ -950,7 +963,7 @@ export function buildReportData(
         }
         return monthBuckets.get(mk)!;
       };
-      const useSalesReturnDocs = salesReturns.length > 0;
+      const saleIdsWithReturnDocs = buildSaleIdsWithReturnDocs(salesReturns);
 
       for (const s of sales) {
         if (s.status === 'cancelled' || !inRange(s.saleDate)) continue;
@@ -958,19 +971,17 @@ export function buildReportData(
         b.sales = roundMoney(b.sales + getNetSaleAmount(s));
         b.cogs = roundMoney(b.cogs + getNetSaleCost(s));
         b.units = roundStockQty(b.units + getNetSaleQuantity(s));
-        if (!useSalesReturnDocs) {
+        if (!saleIdsWithReturnDocs.has(s.id)) {
           const dmgCost = getNetSaleDamagedWriteOffCost(s);
           if (dmgCost > 0) b.writeOffs = roundMoney(b.writeOffs + dmgCost);
         }
       }
-      if (useSalesReturnDocs) {
-        for (const sr of salesReturns) {
-          if (!inRange(sr.returnDate)) continue;
-          const cost = roundMoney(Math.max(0, Number(sr.totalDamagedCost) || 0));
-          if (cost <= 0) continue;
-          const b = ensure(getMonthKey(sr.returnDate));
-          b.writeOffs = roundMoney(b.writeOffs + cost);
-        }
+      for (const sr of salesReturns) {
+        if (!inRange(sr.returnDate)) continue;
+        const cost = roundMoney(Math.max(0, Number(sr.totalDamagedCost) || 0));
+        if (cost <= 0) continue;
+        const b = ensure(getMonthKey(sr.returnDate));
+        b.writeOffs = roundMoney(b.writeOffs + cost);
       }
       for (const e of expenses) {
         if (!inRange(e.expenseDate)) continue;
@@ -1025,7 +1036,7 @@ export function buildReportData(
         }
         return yearBuckets.get(yr)!;
       };
-      const useSalesReturnDocs = salesReturns.length > 0;
+      const saleIdsWithReturnDocs = buildSaleIdsWithReturnDocs(salesReturns);
 
       for (const s of sales) {
         if (s.status === 'cancelled') continue;
@@ -1033,18 +1044,16 @@ export function buildReportData(
         b.sales = roundMoney(b.sales + getNetSaleAmount(s));
         b.cogs = roundMoney(b.cogs + getNetSaleCost(s));
         b.units = roundStockQty(b.units + getNetSaleQuantity(s));
-        if (!useSalesReturnDocs) {
+        if (!saleIdsWithReturnDocs.has(s.id)) {
           const dmgCost = getNetSaleDamagedWriteOffCost(s);
           if (dmgCost > 0) b.writeOffs = roundMoney(b.writeOffs + dmgCost);
         }
       }
-      if (useSalesReturnDocs) {
-        for (const sr of salesReturns) {
-          const cost = roundMoney(Math.max(0, Number(sr.totalDamagedCost) || 0));
-          if (cost <= 0) continue;
-          const b = ensure(sr.returnDate.slice(0, 4));
-          b.writeOffs = roundMoney(b.writeOffs + cost);
-        }
+      for (const sr of salesReturns) {
+        const cost = roundMoney(Math.max(0, Number(sr.totalDamagedCost) || 0));
+        if (cost <= 0) continue;
+        const b = ensure(sr.returnDate.slice(0, 4));
+        b.writeOffs = roundMoney(b.writeOffs + cost);
       }
       for (const e of expenses) {
         const b = ensure(e.expenseDate.slice(0, 4));

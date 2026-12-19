@@ -23,7 +23,8 @@ import {
   computeMonthlyComparison,
   computeYearlyComparison,
 } from './analytics';
-import { getKarachiDateIso } from './formatters';
+import { formatPKR, getKarachiDateIso } from './formatters';
+import { buildReportData } from './reports';
 
 const mockGetAggregateFromServer = vi.fn();
 const mockGetCountFromServer = vi.fn();
@@ -994,5 +995,269 @@ describe('Financial Reporting Audit — Server Aggregate Helpers', () => {
     expect(kpis.overallCogs).toBe(5100);
     expect(kpis.overallGrossProfit).toBe(3400);
     expect(kpis.overallNetProfit).toBe(3000);
+  });
+
+  it('reconciles mixed legacy and new sales returns per sale across P&L, monthly, and yearly reports with no double-counting', () => {
+    const mixedSales: Sale[] = [
+      {
+        id: 'sale_legacy',
+        ownerUid: 'shop_1',
+        saleNumber: 'SL-L1',
+        saleDate: '2026-03-10',
+        saleDateTime: '10-03-2026 10:00',
+        paymentMethod: 'Cash',
+        totalAmount: 1000,
+        totalCost: 600,
+        totalProfit: 400,
+        totalQuantity: 10,
+        itemCount: 1,
+        notes: '',
+        status: 'completed',
+        returnedAmount: 200,
+        returnedCost: 120,
+        returnedProfit: 80,
+        returnedQuantity: 2,
+        returnedDamagedCost: 80,
+        cashRefunded: 150,
+      },
+      {
+        id: 'sale_new',
+        ownerUid: 'shop_1',
+        saleNumber: 'SL-N1',
+        saleDate: '2026-03-15',
+        saleDateTime: '15-03-2026 11:00',
+        paymentMethod: 'Cash',
+        totalAmount: 2000,
+        totalCost: 1200,
+        totalProfit: 800,
+        totalQuantity: 20,
+        itemCount: 1,
+        notes: '',
+        status: 'completed',
+        returnedAmount: 500,
+        returnedCost: 300,
+        returnedProfit: 200,
+        returnedQuantity: 5,
+        returnedDamagedCost: 150,
+        cashRefunded: 400,
+      },
+      {
+        id: 'sale_cross',
+        ownerUid: 'shop_1',
+        saleNumber: 'SL-C1',
+        saleDate: '2026-03-20',
+        saleDateTime: '20-03-2026 12:00',
+        paymentMethod: 'Cash',
+        totalAmount: 1500,
+        totalCost: 900,
+        totalProfit: 600,
+        totalQuantity: 15,
+        itemCount: 1,
+        notes: '',
+        status: 'completed',
+        returnedAmount: 300,
+        returnedCost: 180,
+        returnedProfit: 120,
+        returnedQuantity: 3,
+        returnedDamagedCost: 90,
+        cashRefunded: 250,
+      },
+    ];
+
+    const mixedSaleItems: SaleItem[] = [
+      {
+        id: 'si_legacy',
+        ownerUid: 'shop_1',
+        saleId: 'sale_legacy',
+        productId: 'p1',
+        productName: 'Item 1',
+        categoryId: 'c1',
+        categoryName: 'Cat',
+        brandId: 'b1',
+        brandName: 'Brand',
+        quantity: 10,
+        returnedBaseQty: 2,
+        salePricePerUnit: 100,
+        purchasePriceAtSale: 60,
+        lineTotal: 1000,
+        returnedAmount: 200,
+        lineCost: 600,
+        lineProfit: 400,
+        saleDate: '2026-03-10',
+        status: 'completed',
+      },
+      {
+        id: 'si_new',
+        ownerUid: 'shop_1',
+        saleId: 'sale_new',
+        productId: 'p1',
+        productName: 'Item 1',
+        categoryId: 'c1',
+        categoryName: 'Cat',
+        brandId: 'b1',
+        brandName: 'Brand',
+        quantity: 20,
+        returnedBaseQty: 5,
+        salePricePerUnit: 100,
+        purchasePriceAtSale: 60,
+        lineTotal: 2000,
+        returnedAmount: 500,
+        lineCost: 1200,
+        lineProfit: 800,
+        saleDate: '2026-03-15',
+        status: 'completed',
+      },
+      {
+        id: 'si_cross',
+        ownerUid: 'shop_1',
+        saleId: 'sale_cross',
+        productId: 'p1',
+        productName: 'Item 1',
+        categoryId: 'c1',
+        categoryName: 'Cat',
+        brandId: 'b1',
+        brandName: 'Brand',
+        quantity: 15,
+        returnedBaseQty: 3,
+        salePricePerUnit: 100,
+        purchasePriceAtSale: 60,
+        lineTotal: 1500,
+        returnedAmount: 300,
+        lineCost: 900,
+        lineProfit: 600,
+        saleDate: '2026-03-20',
+        status: 'completed',
+      },
+    ];
+
+    const mixedReturns: SaleReturn[] = [
+      {
+        id: 'sr_new',
+        ownerUid: 'shop_1',
+        returnNumber: 'SR-1',
+        returnDate: '2026-03-16',
+        saleId: 'sale_new',
+        saleNumber: 'SL-N1',
+        saleDate: '2026-03-15',
+        refundMethod: 'cash_refund',
+        paymentMethod: 'Cash',
+        totalReturnAmount: 500,
+        dueReductionAmount: 0,
+        cashRefundAmount: 400,
+        customerCreditAmount: 0,
+        totalBaseQuantity: 5,
+        saleableBaseQuantity: 0,
+        damagedBaseQuantity: 5,
+        totalCostRestored: 150,
+        totalDamagedCost: 150,
+        itemCount: 1,
+        items: [],
+        notes: 'Damaged',
+        status: 'completed',
+      },
+      {
+        id: 'sr_cross',
+        ownerUid: 'shop_1',
+        returnNumber: 'SR-2',
+        returnDate: '2026-04-05',
+        saleId: 'sale_cross',
+        saleNumber: 'SL-C1',
+        saleDate: '2026-03-20',
+        refundMethod: 'cash_refund',
+        paymentMethod: 'Cash',
+        totalReturnAmount: 300,
+        dueReductionAmount: 0,
+        cashRefundAmount: 250,
+        customerCreditAmount: 0,
+        totalBaseQuantity: 3,
+        saleableBaseQuantity: 0,
+        damagedBaseQuantity: 3,
+        totalCostRestored: 90,
+        totalDamagedCost: 90,
+        itemCount: 1,
+        items: [],
+        notes: 'Damaged',
+        status: 'completed',
+      },
+    ];
+
+    const findRowValue = (rows: (string | number)[][], label: string) =>
+      rows.find((r) => r[0] === label)?.[1];
+
+    // 1. P&L for March only: legacy (sale_legacy) included + sr_new included; sale_cross excluded (doc is in April)
+    const marPnl = buildReportData('profit_loss', {
+      fromDate: '2026-03-01',
+      toDate: '2026-03-31',
+      settings: null,
+      products: [],
+      sales: mixedSales,
+      saleItems: mixedSaleItems,
+      purchases: [],
+      expenses: [],
+      stockMovements: [],
+      salesReturns: mixedReturns,
+    });
+    expect(findRowValue(marPnl.rows, 'Sales Returns Recorded (Period)')).toBe(formatPKR(700));
+    expect(findRowValue(marPnl.rows, 'Customer Cash Refunds Issued (Period)')).toBe(formatPKR(550));
+    expect(findRowValue(marPnl.rows, 'Less: Damaged Sales Return Write-Off Loss (FIFO Cost)')).toBe(
+      formatPKR(230)
+    );
+    expect(findRowValue(marPnl.rows, 'Net Profit / (Loss)')).toBe(formatPKR(1170));
+
+    // 2. P&L for March-April: legacy + sr_new + sr_cross, zero double-counting
+    const fullPnl = buildReportData('profit_loss', {
+      fromDate: '2026-03-01',
+      toDate: '2026-04-30',
+      settings: null,
+      products: [],
+      sales: mixedSales,
+      saleItems: mixedSaleItems,
+      purchases: [],
+      expenses: [],
+      stockMovements: [],
+      salesReturns: mixedReturns,
+    });
+    expect(findRowValue(fullPnl.rows, 'Sales Returns Recorded (Period)')).toBe(formatPKR(1000));
+    expect(findRowValue(fullPnl.rows, 'Customer Cash Refunds Issued (Period)')).toBe(formatPKR(800));
+    expect(findRowValue(fullPnl.rows, 'Less: Damaged Sales Return Write-Off Loss (FIFO Cost)')).toBe(
+      formatPKR(320)
+    );
+    expect(findRowValue(fullPnl.rows, 'Net Profit / (Loss)')).toBe(formatPKR(1080));
+
+    // 3. Monthly business summary (March + April)
+    const monthly = buildReportData('monthly_business', {
+      fromDate: '2026-03-01',
+      toDate: '2026-04-30',
+      settings: null,
+      products: [],
+      sales: mixedSales,
+      saleItems: mixedSaleItems,
+      purchases: [],
+      expenses: [],
+      stockMovements: [],
+      salesReturns: mixedReturns,
+    });
+    expect(monthly.rows).toHaveLength(2);
+    // [Month, Units, Sales, COGS, GP, Expenses, Net Profit, Purchases]
+    expect(monthly.rows[0].slice(1)).toEqual([35, 3500, 2100, 1400, 0, 1170, 0]);
+    expect(monthly.rows[1].slice(1)).toEqual([0, 0, 0, 0, 0, -90, 0]);
+
+    // 4. Yearly business summary
+    const yearly = buildReportData('yearly_business', {
+      fromDate: '2026-01-01',
+      toDate: '2026-12-31',
+      settings: null,
+      products: [],
+      sales: mixedSales,
+      saleItems: mixedSaleItems,
+      purchases: [],
+      expenses: [],
+      stockMovements: [],
+      salesReturns: mixedReturns,
+    });
+    expect(yearly.rows).toHaveLength(1);
+    expect(yearly.rows[0]).toEqual(['2026', 35, 3500, 2100, 1400, 0, 1080, 0]);
+    // March + April Net Profit === Yearly Net Profit
+    expect(Number(monthly.rows[0][6]) + Number(monthly.rows[1][6])).toBe(Number(yearly.rows[0][6]));
   });
 });

@@ -5,6 +5,7 @@ import type { AuditLog, BackupRecord, ExpenseCategory, ProductTemplate } from '.
 import { addDaysToIso, getKarachiDateIso, getMonthKey, getPreviousMonthKey } from '../utils/formatters';
 
 const uiState = vi.hoisted(() => ({
+  shopId: 'owner_1',
   auditLogs: [] as AuditLog[],
   auditLogsLoading: false,
   auditLogsLoaded: false,
@@ -101,7 +102,7 @@ const stableTestUser = { uid: 'owner_1', email: 'owner@caremart.pk', displayName
 vi.mock('../contexts/AuthContext', () => ({
   useAuth: () => ({
     user: stableTestUser,
-    shopId: 'owner_1',
+    shopId: uiState.shopId,
     sessionRole: 'owner',
   }),
 }));
@@ -297,6 +298,7 @@ describe('Lazy section loading triggers across Settings, ActivityLogs, Dashboard
       vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => {});
     }
 
+    uiState.shopId = 'owner_1';
     uiState.auditLogs = [];
     uiState.auditLogsLoading = false;
     uiState.auditLogsLoaded = false;
@@ -505,6 +507,196 @@ describe('Lazy section loading triggers across Settings, ActivityLogs, Dashboard
     await waitFor(() => {
       expect(screen.getAllByText(/84,250/).length).toBeGreaterThan(0);
     });
+  });
+
+  it('DashboardPage clears previous shop totals on shop switch and ignores pending old-shop responses', async () => {
+    const todayIso = getKarachiDateIso();
+    const curMonth = getMonthKey(todayIso);
+    const prevMonth = getPreviousMonthKey(curMonth);
+
+    let resolveShopA!: (rows: Array<{
+      period: string;
+      sales: number;
+      cogs: number;
+      grossProfit: number;
+      expenses: number;
+      writeOffs: number;
+      netProfit: number;
+      purchases: number;
+      units: number;
+    }>) => void;
+    let resolveShopB!: (rows: Array<{
+      period: string;
+      sales: number;
+      cogs: number;
+      grossProfit: number;
+      expenses: number;
+      writeOffs: number;
+      netProfit: number;
+      purchases: number;
+      units: number;
+    }>) => void;
+
+    uiState.fetchMonthTotalsUnfiltered.mockImplementation((...args: unknown[]) => {
+      const requestedShop = args[0];
+      if (requestedShop === 'shop_A') {
+        return new Promise((res) => {
+          resolveShopA = res;
+        });
+      }
+      if (requestedShop === 'shop_B') {
+        return new Promise((res) => {
+          resolveShopB = res;
+        });
+      }
+      return Promise.resolve([]);
+    });
+
+    uiState.shopId = 'shop_A';
+    const { rerender } = render(<DashboardPage onNavigate={vi.fn()} />);
+
+    await waitFor(() => {
+      expect(uiState.fetchMonthTotalsUnfiltered).toHaveBeenCalledWith(
+        'shop_A',
+        [prevMonth, curMonth],
+        { stockAdjustments: [] }
+      );
+    });
+
+    // Switch to shop_B while shop_A's request is still pending
+    uiState.shopId = 'shop_B';
+    rerender(<DashboardPage onNavigate={vi.fn()} />);
+
+    await waitFor(() => {
+      expect(uiState.fetchMonthTotalsUnfiltered).toHaveBeenCalledWith(
+        'shop_B',
+        [prevMonth, curMonth],
+        { stockAdjustments: [] }
+      );
+    });
+
+    // Old shop_A request resolves late — MUST NOT appear under shop_B
+    await act(async () => {
+      resolveShopA([
+        {
+          period: curMonth,
+          sales: 111111,
+          cogs: 50000,
+          grossProfit: 61111,
+          expenses: 1000,
+          writeOffs: 0,
+          netProfit: 60111,
+          purchases: 20000,
+          units: 10,
+        },
+      ]);
+    });
+    expect(screen.queryByText(/111,111/)).toBeNull();
+
+    // New shop_B request resolves — MUST appear cleanly
+    await act(async () => {
+      resolveShopB([
+        {
+          period: curMonth,
+          sales: 222222,
+          cogs: 100000,
+          grossProfit: 122222,
+          expenses: 2000,
+          writeOffs: 0,
+          netProfit: 120222,
+          purchases: 30000,
+          units: 20,
+        },
+      ]);
+    });
+    await waitFor(() => {
+      expect(screen.getAllByText(/222,222/).length).toBeGreaterThan(0);
+    });
+    expect(screen.queryByText(/111,111/)).toBeNull();
+  });
+
+  it('DashboardPage ignores older out-of-order responses and clears stale values on failed refresh with Retry alert', async () => {
+    const todayIso = getKarachiDateIso();
+    const curMonth = getMonthKey(todayIso);
+    const pendingResolvers: Array<{
+      resolve: (rows: Array<{
+        period: string;
+        sales: number;
+        cogs: number;
+        grossProfit: number;
+        expenses: number;
+        writeOffs: number;
+        netProfit: number;
+        purchases: number;
+        units: number;
+      }>) => void;
+      reject: (err: Error) => void;
+    }> = [];
+
+    uiState.fetchMonthTotalsUnfiltered.mockImplementation(
+      () =>
+        new Promise((resolve, reject) => {
+          pendingResolvers.push({ resolve, reject });
+        })
+    );
+
+    render(<DashboardPage onNavigate={vi.fn()} />);
+    await waitFor(() => expect(pendingResolvers.length).toBe(1));
+
+    // Trigger manual Refresh before request #1 resolves
+    fireEvent.click(screen.getByRole('button', { name: /Refresh/i }));
+    await waitFor(() => expect(pendingResolvers.length).toBe(2));
+
+    // Newer request #2 completes FIRST
+    await act(async () => {
+      pendingResolvers[1].resolve([
+        {
+          period: curMonth,
+          sales: 95000,
+          cogs: 50000,
+          grossProfit: 45000,
+          expenses: 5000,
+          writeOffs: 0,
+          netProfit: 40000,
+          purchases: 10000,
+          units: 50,
+        },
+      ]);
+    });
+    await waitFor(() => {
+      expect(screen.getAllByText(/95,000/).length).toBeGreaterThan(0);
+    });
+
+    // Older request #1 completes LATE — MUST NOT overwrite 95,000
+    await act(async () => {
+      pendingResolvers[0].resolve([
+        {
+          period: curMonth,
+          sales: 12345,
+          cogs: 6000,
+          grossProfit: 6345,
+          expenses: 345,
+          writeOffs: 0,
+          netProfit: 6000,
+          purchases: 5000,
+          units: 5,
+        },
+      ]);
+    });
+    expect(screen.getAllByText(/95,000/).length).toBeGreaterThan(0);
+    expect(screen.queryByText(/12,345/)).toBeNull();
+
+    // Subsequent Refresh FAILS — MUST NOT silently keep 95,000 as current; shows Retry alert
+    fireEvent.click(screen.getByRole('button', { name: /Refresh/i }));
+    await waitFor(() => expect(pendingResolvers.length).toBe(3));
+    await act(async () => {
+      pendingResolvers[2].reject(new Error('network error'));
+    });
+
+    await waitFor(() => {
+      expect(screen.getByRole('alert').textContent).toContain('Could not load complete monthly totals.');
+    });
+    expect(screen.queryByText(/95,000/)).toBeNull();
   });
 
   it('CatalogTemplateManagerSection shows loading/error states with Retry and refreshes templates after mutation', async () => {

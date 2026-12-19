@@ -126,12 +126,30 @@ export function DashboardPage({ onNavigate, onCreateReorderDraft }: DashboardPag
   const currentMonthKey = getMonthKey(todayIso);
   const previousMonthKey = getPreviousMonthKey(currentMonthKey);
   const activeShopId = shopId || user?.uid || settings?.ownerUid || '';
+  const monthlyScopeKey = activeShopId ? `${activeShopId}|${previousMonthKey}|${currentMonthKey}` : '';
   const stockAdjustmentsRef = useRef(stockAdjustments);
   stockAdjustmentsRef.current = stockAdjustments;
-  const [serverMonthlyTotals, setServerMonthlyTotals] = useState<{
+  const monthlyRequestSeqRef = useRef(0);
+  const monthlyCacheByScopeRef = useRef<
+    Map<
+      string,
+      { current: FiscalPeriodServerTotals | null; previous: FiscalPeriodServerTotals | null }
+    >
+  >(new Map());
+  const monthlyRefreshTickRef = useRef(0);
+  const [monthlyTotalsState, setMonthlyTotalsState] = useState<{
+    scopeKey: string;
     current: FiscalPeriodServerTotals | null;
     previous: FiscalPeriodServerTotals | null;
-  } | null>(null);
+    loading: boolean;
+    error: string | null;
+  }>({
+    scopeKey: '',
+    current: null,
+    previous: null,
+    loading: false,
+    error: null,
+  });
   const [monthlyRefreshTick, setMonthlyRefreshTick] = useState(0);
   const [fromDate, setFromDate] = useState(() => addDaysToIso(todayIso, -6));
   const [toDate, setToDate] = useState(() => todayIso);
@@ -200,8 +218,31 @@ export function DashboardPage({ onNavigate, onCreateReorderDraft }: DashboardPag
   ]);
 
   useEffect(() => {
-    if (!activeShopId || loading) return;
+    const seq = (monthlyRequestSeqRef.current += 1);
+    if (!activeShopId || !monthlyScopeKey || loading) {
+      setMonthlyTotalsState({
+        scopeKey: monthlyScopeKey,
+        current: null,
+        previous: null,
+        loading: false,
+        error: null,
+      });
+      return;
+    }
+
+    const isManualRefresh = monthlyRefreshTick !== monthlyRefreshTickRef.current;
+    monthlyRefreshTickRef.current = monthlyRefreshTick;
+    const cached = !isManualRefresh ? monthlyCacheByScopeRef.current.get(monthlyScopeKey) : undefined;
     let cancelled = false;
+
+    setMonthlyTotalsState({
+      scopeKey: monthlyScopeKey,
+      current: cached?.current ?? null,
+      previous: cached?.previous ?? null,
+      loading: true,
+      error: null,
+    });
+
     const preloadedAdjustments = !stockAdjustmentsHasMore
       ? stockAdjustmentsRef.current
       : undefined;
@@ -211,23 +252,40 @@ export function DashboardPage({ onNavigate, onCreateReorderDraft }: DashboardPag
       preloadedAdjustments ? { stockAdjustments: preloadedAdjustments } : undefined
     )
       .then((rows) => {
-        if (cancelled) return;
+        if (cancelled || seq !== monthlyRequestSeqRef.current) return;
         const byMonth = new Map(rows.map((r) => [r.period, r]));
-        setServerMonthlyTotals({
+        const nextEntry = {
           current: byMonth.get(currentMonthKey) ?? null,
           previous: byMonth.get(previousMonthKey) ?? null,
+        };
+        monthlyCacheByScopeRef.current.set(monthlyScopeKey, nextEntry);
+        setMonthlyTotalsState({
+          scopeKey: monthlyScopeKey,
+          current: nextEntry.current,
+          previous: nextEntry.previous,
+          loading: false,
+          error: null,
         });
       })
       .catch((err) => {
-        if (!cancelled) {
-          console.warn('Dashboard monthly aggregates unavailable:', err);
-        }
+        if (cancelled || seq !== monthlyRequestSeqRef.current) return;
+        console.warn('Dashboard monthly aggregates unavailable:', err);
+        monthlyCacheByScopeRef.current.delete(monthlyScopeKey);
+        setMonthlyTotalsState({
+          scopeKey: monthlyScopeKey,
+          current: null,
+          previous: null,
+          loading: false,
+          error: 'Could not load complete monthly totals.',
+        });
       });
+
     return () => {
       cancelled = true;
     };
   }, [
     activeShopId,
+    monthlyScopeKey,
     loading,
     previousMonthKey,
     currentMonthKey,
@@ -235,6 +293,15 @@ export function DashboardPage({ onNavigate, onCreateReorderDraft }: DashboardPag
     lifetimeKPIs?.fetchedAt,
     monthlyRefreshTick,
   ]);
+
+  const serverMonthlyTotals =
+    monthlyTotalsState.scopeKey === monthlyScopeKey && !monthlyTotalsState.error
+      ? monthlyTotalsState
+      : null;
+  const monthlyTotalsLoading =
+    monthlyTotalsState.scopeKey === monthlyScopeKey && monthlyTotalsState.loading;
+  const monthlyTotalsError =
+    monthlyTotalsState.scopeKey === monthlyScopeKey ? monthlyTotalsState.error : null;
 
   const handleManualRefresh = () => {
     void refreshLifetimeKPIs?.();
@@ -717,7 +784,23 @@ export function DashboardPage({ onNavigate, onCreateReorderDraft }: DashboardPag
             <p className="text-[11px] sm:text-xs text-[var(--cm-text-muted)] font-mono-num">
               Active period: {formatDateDDMMYYYY(fromDate)} – {formatDateDDMMYYYY(toDate)}
               {rangeLoading ? ' · Loading history…' : ''}
+              {monthlyTotalsLoading ? ' · Loading monthly totals…' : ''}
             </p>
+            {monthlyTotalsError && (
+              <p
+                role="alert"
+                className="mt-1 text-[11px] sm:text-xs text-amber-700 dark:text-amber-400 flex items-center gap-2"
+              >
+                <span>{monthlyTotalsError}</span>
+                <button
+                  type="button"
+                  onClick={handleManualRefresh}
+                  className="underline font-semibold hover:opacity-80 cursor-pointer"
+                >
+                  Retry
+                </button>
+              </p>
+            )}
           </div>
 
           <div className="grid grid-cols-2 sm:flex sm:flex-wrap items-center gap-2">

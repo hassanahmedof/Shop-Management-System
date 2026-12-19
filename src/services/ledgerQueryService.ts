@@ -721,6 +721,126 @@ export async function discoverFiscalYearBounds(
   return { minYear, maxYear, years };
 }
 
+interface PeriodDamagedReturnInput {
+  period: string;
+  fromDate: string;
+  toDate: string;
+  salesReturnedDamagedCost: number;
+  srTotalDamagedCost: number;
+}
+
+async function hasSalesReturnDocForSale(
+  shopId: string,
+  saleId: string,
+  cache: Map<string, boolean>
+): Promise<boolean> {
+  if (cache.has(saleId)) return cache.get(saleId)!;
+  const path = `shops/${shopId}/salesReturns`;
+  try {
+    const q = query(
+      collection(db, 'shops', shopId, 'salesReturns'),
+      where('ownerUid', '==', shopId),
+      where('saleId', '==', saleId)
+    );
+    const snap = await getCountFromServer(q);
+    const exists = (Number(snap.data()?.count) || 0) > 0;
+    cache.set(saleId, exists);
+    return exists;
+  } catch (err) {
+    if (isNetworkOrOfflineError(err)) throw err;
+    handleFirestoreError(err, OperationType.GET, path);
+  }
+}
+
+/**
+ * Resolves exact damaged-return write-off cost per period without changing indexes or schema.
+ * - When no active sale in the period has `returnedDamagedCost > 0`, returns `srTotalDamagedCost`
+ *   with ZERO extra document reads.
+ * - Otherwise fetches the period's cached `sales` and `salesReturns` slices via existing
+ *   `(ownerUid, saleDate)` / `(ownerUid, returnDate)` indexes, sums all `salesReturns` docs
+ *   dated in the period, and adds `sale.returnedDamagedCost` ONLY for active sales not
+ *   represented by any `salesReturns` doc (verified across fetched docs first, then via the
+ *   existing `(ownerUid, saleId)` index with `getCountFromServer` to catch cross-period returns).
+ */
+async function resolveDamagedReturnLossForPeriods(
+  shopId: string,
+  periods: PeriodDamagedReturnInput[]
+): Promise<Map<string, number>> {
+  const result = new Map<string, number>();
+  const needsPerSaleCheck: PeriodDamagedReturnInput[] = [];
+
+  for (const p of periods) {
+    if (p.salesReturnedDamagedCost <= 0) {
+      result.set(p.period, roundMoney(Math.max(0, p.srTotalDamagedCost)));
+    } else {
+      needsPerSaleCheck.push(p);
+    }
+  }
+  if (needsPerSaleCheck.length === 0) return result;
+
+  const periodSlices = await Promise.all(
+    needsPerSaleCheck.map(async (p) => {
+      const [salesRows, returnRows] = await Promise.all([
+        fetchDateRangeCollection<Sale>(shopId, 'sales', 'saleDate', p.fromDate, p.toDate),
+        fetchDateRangeCollection<SaleReturn>(
+          shopId,
+          'salesReturns',
+          'returnDate',
+          p.fromDate,
+          p.toDate
+        ),
+      ]);
+      return { period: p, salesRows, returnRows };
+    })
+  );
+
+  // Share known saleIds across all fetched periods so cross-period return docs avoid extra counts.
+  const knownReturnDocBySaleId = new Map<string, boolean>();
+  for (const slice of periodSlices) {
+    for (const sr of slice.returnRows) {
+      if (sr.saleId) knownReturnDocBySaleId.set(sr.saleId, true);
+    }
+  }
+
+  const saleIdsNeedingLookup = new Set<string>();
+  for (const slice of periodSlices) {
+    for (const s of slice.salesRows) {
+      if (s.status === 'cancelled') continue;
+      if ((Number(s.returnedDamagedCost) || 0) <= 0) continue;
+      if (!knownReturnDocBySaleId.has(s.id)) {
+        saleIdsNeedingLookup.add(s.id);
+      }
+    }
+  }
+
+  if (saleIdsNeedingLookup.size > 0) {
+    await Promise.all(
+      Array.from(saleIdsNeedingLookup).map((saleId) =>
+        hasSalesReturnDocForSale(shopId, saleId, knownReturnDocBySaleId)
+      )
+    );
+  }
+
+  for (const slice of periodSlices) {
+    let srDocsDamaged = 0;
+    for (const sr of slice.returnRows) {
+      srDocsDamaged = roundMoney(srDocsDamaged + Math.max(0, Number(sr.totalDamagedCost) || 0));
+    }
+    let legacyDamaged = 0;
+    for (const s of slice.salesRows) {
+      if (s.status === 'cancelled') continue;
+      const dmg = Math.max(0, Number(s.returnedDamagedCost) || 0);
+      if (dmg <= 0) continue;
+      if (!knownReturnDocBySaleId.get(s.id)) {
+        legacyDamaged = roundMoney(legacyDamaged + dmg);
+      }
+    }
+    result.set(slice.period.period, roundMoney(srDocsDamaged + legacyDamaged));
+  }
+
+  return result;
+}
+
 export async function fetchYearTotalsUnfiltered(
   shopId: string,
   years: string[]
@@ -804,11 +924,23 @@ export async function fetchYearTotalsUnfiltered(
     writeOffsByYear.set(yr, roundMoney((writeOffsByYear.get(yr) || 0) + cost));
   }
 
-  return perYearAggs.map(({ yr, salesAgg, expAgg, purAgg, srAgg }) => {
+  const damagedLossByYear = await resolveDamagedReturnLossForPeriods(
+    shopId,
+    perYearAggs.map(({ yr, salesAgg, srAgg }) => {
+      const { fromDate, toDate } = getYearDateBounds(yr);
+      return {
+        period: yr,
+        fromDate,
+        toDate,
+        salesReturnedDamagedCost: salesAgg.returnedDamagedCost,
+        srTotalDamagedCost: srAgg.totalDamagedCost,
+      };
+    })
+  );
+
+  return perYearAggs.map(({ yr, salesAgg, expAgg, purAgg }) => {
     const adjWriteOffs = writeOffsByYear.get(yr) || 0;
-    const damagedReturnLoss = roundMoney(
-      srAgg.totalDamagedCost > 0 ? srAgg.totalDamagedCost : salesAgg.returnedDamagedCost
-    );
+    const damagedReturnLoss = damagedLossByYear.get(yr) || 0;
     const writeOffs = roundMoney(adjWriteOffs + damagedReturnLoss);
     const netSales = roundMoney(Math.max(0, salesAgg.totalAmount - salesAgg.returnedAmount));
     const netCogs = roundMoney(Math.max(0, salesAgg.totalCost - salesAgg.returnedCost));
@@ -849,7 +981,7 @@ export async function fetchMonthTotalsUnfiltered(
     writeOffsByMonth.set(mk, roundMoney((writeOffsByMonth.get(mk) || 0) + cost));
   }
 
-  return Promise.all(
+  const perMonthAggs = await Promise.all(
     uniqueMonths.map(async (mk) => {
       const { fromDate, toDate } = getMonthDateBounds(mk);
       const [salesAgg, expAgg, purAgg, srAgg] = await Promise.all([
@@ -909,30 +1041,42 @@ export async function fetchMonthTotalsUnfiltered(
           }
         ),
       ]);
-
-      const adjWriteOffs = writeOffsByMonth.get(mk) || 0;
-      const damagedReturnLoss = roundMoney(
-        srAgg.totalDamagedCost > 0 ? srAgg.totalDamagedCost : salesAgg.returnedDamagedCost
-      );
-      const writeOffs = roundMoney(adjWriteOffs + damagedReturnLoss);
-      const netSales = roundMoney(Math.max(0, salesAgg.totalAmount - salesAgg.returnedAmount));
-      const netCogs = roundMoney(Math.max(0, salesAgg.totalCost - salesAgg.returnedCost));
-      const netUnits = roundStockQty(Math.max(0, salesAgg.totalQuantity - salesAgg.returnedQuantity));
-      const grossProfit = roundMoney(netSales - netCogs);
-      const netProfit = roundMoney(grossProfit - expAgg.amount - writeOffs);
-      return {
-        period: mk,
-        sales: netSales,
-        cogs: netCogs,
-        grossProfit,
-        expenses: expAgg.amount,
-        writeOffs,
-        netProfit,
-        purchases: purAgg.totalAmount,
-        units: netUnits,
-      };
+      return { mk, fromDate, toDate, salesAgg, expAgg, purAgg, srAgg };
     })
   );
+
+  const damagedLossByMonth = await resolveDamagedReturnLossForPeriods(
+    shopId,
+    perMonthAggs.map(({ mk, fromDate, toDate, salesAgg, srAgg }) => ({
+      period: mk,
+      fromDate,
+      toDate,
+      salesReturnedDamagedCost: salesAgg.returnedDamagedCost,
+      srTotalDamagedCost: srAgg.totalDamagedCost,
+    }))
+  );
+
+  return perMonthAggs.map(({ mk, salesAgg, expAgg, purAgg }) => {
+    const adjWriteOffs = writeOffsByMonth.get(mk) || 0;
+    const damagedReturnLoss = damagedLossByMonth.get(mk) || 0;
+    const writeOffs = roundMoney(adjWriteOffs + damagedReturnLoss);
+    const netSales = roundMoney(Math.max(0, salesAgg.totalAmount - salesAgg.returnedAmount));
+    const netCogs = roundMoney(Math.max(0, salesAgg.totalCost - salesAgg.returnedCost));
+    const netUnits = roundStockQty(Math.max(0, salesAgg.totalQuantity - salesAgg.returnedQuantity));
+    const grossProfit = roundMoney(netSales - netCogs);
+    const netProfit = roundMoney(grossProfit - expAgg.amount - writeOffs);
+    return {
+      period: mk,
+      sales: netSales,
+      cogs: netCogs,
+      grossProfit,
+      expenses: expAgg.amount,
+      writeOffs,
+      netProfit,
+      purchases: purAgg.totalAmount,
+      units: netUnits,
+    };
+  });
 }
 
 export async function fetchStaffAllTimeStats(

@@ -26,6 +26,7 @@ import {
 import { getKarachiDateIso } from './formatters';
 
 const mockGetAggregateFromServer = vi.fn();
+const mockGetCountFromServer = vi.fn();
 const mockGetDocs = vi.fn();
 
 vi.mock('firebase/firestore', () => ({
@@ -38,7 +39,7 @@ vi.mock('firebase/firestore', () => ({
   sum: vi.fn((field: string) => ({ type: 'sum', field })),
   count: vi.fn(() => ({ type: 'count' })),
   getAggregateFromServer: (...args: unknown[]) => mockGetAggregateFromServer(...args),
-  getCountFromServer: vi.fn(async () => ({ data: () => ({ count: 0 }) })),
+  getCountFromServer: (...args: unknown[]) => mockGetCountFromServer(...args),
   getDocs: (...args: unknown[]) => mockGetDocs(...args),
 }));
 
@@ -60,6 +61,8 @@ vi.mock('../lib/firebase', () => ({
 import {
   fetchMonthTotalsUnfiltered,
   fetchShopLifetimeKPIs,
+  fetchYearTotalsUnfiltered,
+  invalidateRangeCache,
   RANGE_CACHE_MAX_DOCS,
   reconcileLoadedRangesAfterMerge,
 } from '../services/ledgerQueryService';
@@ -668,9 +671,11 @@ describe('Financial Reporting Audit — RANGE_CACHE_MAX_DOCS Truncation Guard', 
 describe('Financial Reporting Audit — Server Aggregate Helpers', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    invalidateRangeCache();
+    mockGetCountFromServer.mockResolvedValue({ data: () => ({ count: 0 }) });
   });
 
-  it('fetchMonthTotalsUnfiltered uses preloaded stockAdjustments without calling getDocs', async () => {
+  it('fetchMonthTotalsUnfiltered uses preloaded stockAdjustments and skips getDocs/getCountFromServer when sales have zero damaged returns', async () => {
     mockGetAggregateFromServer.mockImplementation(
       async (q: { col: { path: string }; constraints: Array<{ field?: string; op?: string; value?: unknown }> }) => {
         const path = q.col.path;
@@ -683,7 +688,7 @@ describe('Financial Reporting Audit — Server Aggregate Helpers', () => {
               returnedAmount: 1000,
               totalCost: 6000,
               returnedCost: 600,
-              returnedDamagedCost: 200,
+              returnedDamagedCost: 0,
               totalQuantity: 100,
               returnedQuantity: 10,
             }),
@@ -705,6 +710,7 @@ describe('Financial Reporting Audit — Server Aggregate Helpers', () => {
       stockAdjustments: preloaded,
     });
     expect(mockGetDocs).not.toHaveBeenCalled();
+    expect(mockGetCountFromServer).not.toHaveBeenCalled();
     expect(rows).toEqual([
       {
         period: '2026-02',
@@ -712,12 +718,238 @@ describe('Financial Reporting Audit — Server Aggregate Helpers', () => {
         cogs: 5400,
         grossProfit: 3600,
         expenses: 800,
-        writeOffs: 350, // 150 adj + 200 damaged return
+        writeOffs: 350, // 150 adj + 200 cross-period return doc (0 active sales damaged cost in Feb)
         netProfit: 2450, // 3600 - 800 - 350
         purchases: 4500,
         units: 90,
       },
     ]);
+  });
+
+  it('reconciles per-sale damaged-return costs consistently across fetchMonthTotalsUnfiltered and fetchYearTotalsUnfiltered', async () => {
+    const shop = 'shop_mixed_returns';
+    const salesDocs: Sale[] = [
+      // 1. Legacy sale with damaged cost and NO separate return doc
+      makeSale({
+        id: 'sale_legacy_1',
+        ownerUid: shop,
+        saleDate: '2026-03-04',
+        totalAmount: 1000,
+        totalCost: 600,
+        totalQuantity: 10,
+        returnedAmount: 200,
+        returnedCost: 120,
+        returnedDamagedCost: 80,
+        returnedQuantity: 2,
+      }),
+      // 2. New sale with separate return doc in the SAME month
+      makeSale({
+        id: 'sale_new_1',
+        ownerUid: shop,
+        saleDate: '2026-03-10',
+        totalAmount: 2000,
+        totalCost: 1200,
+        totalQuantity: 10,
+        returnedAmount: 300,
+        returnedCost: 180,
+        returnedDamagedCost: 150,
+        returnedQuantity: 3,
+      }),
+      // 3. Sale with MULTIPLE partial returns (one in Mar, one in Apr)
+      makeSale({
+        id: 'sale_partial_1',
+        ownerUid: shop,
+        saleDate: '2026-03-15',
+        totalAmount: 3000,
+        totalCost: 1800,
+        totalQuantity: 15,
+        returnedAmount: 500,
+        returnedCost: 300,
+        returnedDamagedCost: 180, // 70 (Mar) + 110 (Apr)
+        returnedQuantity: 5,
+      }),
+      // 4. Sale in Mar returned ONLY in Apr (tests cross-month existence check)
+      makeSale({
+        id: 'sale_cross_month',
+        ownerUid: shop,
+        saleDate: '2026-03-28',
+        totalAmount: 1500,
+        totalCost: 900,
+        totalQuantity: 8,
+        returnedAmount: 250,
+        returnedCost: 150,
+        returnedDamagedCost: 90,
+        returnedQuantity: 2,
+      }),
+      // 5. Sale with ZERO damaged-return cost
+      makeSale({
+        id: 'sale_clean',
+        ownerUid: shop,
+        saleDate: '2026-03-29',
+        totalAmount: 500,
+        totalCost: 300,
+        totalQuantity: 5,
+        returnedDamagedCost: 0,
+      }),
+    ];
+
+    const returnDocs: SaleReturn[] = [
+      makeReturn({
+        id: 'sr_new_1',
+        ownerUid: shop,
+        saleId: 'sale_new_1',
+        saleDate: '2026-03-10',
+        returnDate: '2026-03-12',
+        totalDamagedCost: 150,
+      }),
+      makeReturn({
+        id: 'sr_partial_a',
+        ownerUid: shop,
+        saleId: 'sale_partial_1',
+        saleDate: '2026-03-15',
+        returnDate: '2026-03-16',
+        totalDamagedCost: 70,
+      }),
+      makeReturn({
+        id: 'sr_partial_b',
+        ownerUid: shop,
+        saleId: 'sale_partial_1',
+        saleDate: '2026-03-15',
+        returnDate: '2026-04-02',
+        totalDamagedCost: 110,
+      }),
+      makeReturn({
+        id: 'sr_cross',
+        ownerUid: shop,
+        saleId: 'sale_cross_month',
+        saleDate: '2026-03-28',
+        returnDate: '2026-04-05',
+        totalDamagedCost: 90,
+      }),
+    ];
+
+    const makeSnapshot = (rows: Array<{ id: string }>) => ({
+      docs: rows.map((row) => ({
+        id: row.id,
+        data: () => {
+          const { id: _id, ...rest } = row;
+          return rest;
+        },
+      })),
+    });
+
+    const filterByBounds = <T extends { id: string }>(
+      rows: T[],
+      constraints: Array<{ type?: string; field?: string; op?: string; value?: unknown }>,
+      dateField: keyof T
+    ) =>
+      rows.filter((r) => {
+        for (const c of constraints) {
+          if (c.type === 'where' && c.field === dateField) {
+            const val = String(r[dateField] || '');
+            if (c.op === '>=' && val < String(c.value)) return false;
+            if (c.op === '<=' && val > String(c.value)) return false;
+          }
+        }
+        return true;
+      });
+
+    mockGetDocs.mockImplementation(
+      async (q: {
+        col: { path: string };
+        constraints: Array<{ type?: string; field?: string; op?: string; value?: unknown }>;
+      }) => {
+        const path = q.col.path;
+        if (path.endsWith('/stockAdjustments')) return makeSnapshot([]);
+        if (path.endsWith('/sales')) {
+          return makeSnapshot(filterByBounds(salesDocs, q.constraints, 'saleDate'));
+        }
+        if (path.endsWith('/salesReturns')) {
+          return makeSnapshot(filterByBounds(returnDocs, q.constraints, 'returnDate'));
+        }
+        return makeSnapshot([]);
+      }
+    );
+
+    mockGetCountFromServer.mockImplementation(
+      async (q: {
+        col: { path: string };
+        constraints: Array<{ type?: string; field?: string; value?: unknown }>;
+      }) => {
+        const saleId = q.constraints.find((c) => c.field === 'saleId')?.value;
+        const countVal = returnDocs.filter((r) => r.saleId === saleId).length;
+        return { data: () => ({ count: countVal }) };
+      }
+    );
+
+    mockGetAggregateFromServer.mockImplementation(
+      async (q: {
+        col: { path: string };
+        constraints: Array<{ type?: string; field?: string; op?: string; value?: unknown }>;
+      }) => {
+        const path = q.col.path;
+        const isCancelled = q.constraints.some((c) => c.field === 'status' && c.value === 'cancelled');
+        if (isCancelled) return { data: () => ({}) };
+        if (path.endsWith('/sales')) {
+          const matched = filterByBounds(salesDocs, q.constraints, 'saleDate').filter(
+            (s) => s.status !== 'cancelled'
+          );
+          return {
+            data: () => ({
+              totalAmount: matched.reduce((a, s) => a + s.totalAmount, 0),
+              returnedAmount: matched.reduce((a, s) => a + (s.returnedAmount || 0), 0),
+              totalCost: matched.reduce((a, s) => a + s.totalCost, 0),
+              returnedCost: matched.reduce((a, s) => a + (s.returnedCost || 0), 0),
+              returnedDamagedCost: matched.reduce((a, s) => a + (s.returnedDamagedCost || 0), 0),
+              totalQuantity: matched.reduce((a, s) => a + s.totalQuantity, 0),
+              returnedQuantity: matched.reduce((a, s) => a + (s.returnedQuantity || 0), 0),
+            }),
+          };
+        }
+        if (path.endsWith('/salesReturns')) {
+          const matched = filterByBounds(returnDocs, q.constraints, 'returnDate');
+          return {
+            data: () => ({
+              totalDamagedCost: matched.reduce((a, r) => a + (r.totalDamagedCost || 0), 0),
+            }),
+          };
+        }
+        return { data: () => ({ amount: 0, totalAmount: 0 }) };
+      }
+    );
+
+    // Query March ONLY first so sale_cross_month MUST use getCountFromServer to detect April's return doc!
+    const marRows = await fetchMonthTotalsUnfiltered(shop, ['2026-03'], { stockAdjustments: [] });
+    // March damaged return loss = legacy (80) + sr_new_1 (150) + sr_partial_a (70) = 300
+    // (sale_cross_month has April doc -> excluded from March!)
+    expect(marRows[0].writeOffs).toBe(300);
+    expect(marRows[0].sales).toBe(6750); // 8000 - 1250
+    expect(marRows[0].cogs).toBe(4050); // 4800 - 750
+    expect(marRows[0].grossProfit).toBe(2700);
+    expect(marRows[0].netProfit).toBe(2400); // 2700 - 300
+    // Only legacy_1 and cross_month needed getCountFromServer (new_1 & partial_1 already seen in March returnDocs!)
+    expect(mockGetCountFromServer).toHaveBeenCalledTimes(2);
+
+    // Query April (no sales in April -> 0 extra getDocs/getCountFromServer!)
+    const docsBeforeApr = mockGetDocs.mock.calls.length;
+    const countsBeforeApr = mockGetCountFromServer.mock.calls.length;
+    const aprRows = await fetchMonthTotalsUnfiltered(shop, ['2026-04'], { stockAdjustments: [] });
+    // April damaged return loss = sr_partial_b (110) + sr_cross (90) = 200
+    expect(aprRows[0].writeOffs).toBe(200);
+    expect(aprRows[0].netProfit).toBe(-200);
+    expect(mockGetDocs).toHaveBeenCalledTimes(docsBeforeApr);
+    expect(mockGetCountFromServer).toHaveBeenCalledTimes(countsBeforeApr);
+
+    // Query full year 2026 -> March (300) + April (200) = 500 EXACT!
+    const yearRows = await fetchYearTotalsUnfiltered(shop, ['2026']);
+    expect(yearRows[0].writeOffs).toBe(500); // legacy 80 + new 150 + partial (70+110) + cross 90
+    expect(yearRows[0].sales).toBe(6750);
+    expect(yearRows[0].cogs).toBe(4050);
+    expect(yearRows[0].grossProfit).toBe(2700);
+    expect(yearRows[0].netProfit).toBe(2200); // 2700 - 500
+    // Exact reconciliation: March + April == Full Year
+    expect((marRows[0].writeOffs ?? 0) + (aprRows[0].writeOffs ?? 0)).toBe(yearRows[0].writeOffs);
+    expect(marRows[0].netProfit + aprRows[0].netProfit).toBe(yearRows[0].netProfit);
   });
 
   it('fetchShopLifetimeKPIs uses Math.max for lifetime legacy and new sales returns so legacy returns are never dropped', async () => {

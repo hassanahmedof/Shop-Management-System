@@ -614,21 +614,16 @@ export async function fetchShopLifetimeKPIs(
   const totalExpenses = roundMoney(expensesLife.amount);
   const totalPurchases = roundMoney(purchasesLife.totalAmount);
   const totalSalesReturns = roundMoney(
-    salesReturnsLife.totalReturnAmount > 0
-      ? salesReturnsLife.totalReturnAmount
-      : salesLife.returnedAmount
+    Math.max(salesReturnsLife.totalReturnAmount, salesLife.returnedAmount)
   );
+  // Keep month-scoped return aggregate as-is (cannot Math.max per month without double-counting cross-month returns).
   const monthlySalesReturns = roundMoney(salesReturnsMonth.totalReturnAmount);
   const totalDamagedReturnWriteOffCost = roundMoney(
-    salesReturnsLife.totalDamagedCost > 0
-      ? salesReturnsLife.totalDamagedCost
-      : salesLife.returnedDamagedCost
+    Math.max(salesReturnsLife.totalDamagedCost, salesLife.returnedDamagedCost)
   );
   const monthlyDamagedReturnWriteOffCost = roundMoney(salesReturnsMonth.totalDamagedCost);
   const totalCustomerCashRefunds = roundMoney(
-    salesReturnsLife.cashRefundAmount > 0
-      ? salesReturnsLife.cashRefundAmount
-      : salesLife.cashRefunded
+    Math.max(salesReturnsLife.cashRefundAmount, salesLife.cashRefunded)
   );
   const overallNetProfit = roundMoney(
     overallGrossProfit -
@@ -836,14 +831,15 @@ export async function fetchYearTotalsUnfiltered(
 
 export async function fetchMonthTotalsUnfiltered(
   shopId: string,
-  monthKeys: string[]
+  monthKeys: string[],
+  options?: { stockAdjustments?: StockAdjustment[] }
 ): Promise<FiscalPeriodServerTotals[]> {
   const uniqueMonths = Array.from(
     new Set(monthKeys.filter((mk) => /^\d{4}-\d{2}$/.test(mk)))
   ).sort();
   if (uniqueMonths.length === 0) return [];
 
-  const allAdjustments = await fetchAllStockAdjustmentsForExport(shopId);
+  const allAdjustments = options?.stockAdjustments ?? (await fetchAllStockAdjustmentsForExport(shopId));
   const writeOffsByMonth = new Map<string, number>();
   for (const adj of allAdjustments) {
     const cost = getStockAdjustmentWriteOffCost(adj);
@@ -1833,6 +1829,56 @@ export function mergeLedgerCollections<T extends { id: string }>(
   historicalSlices: T[]
 ): T[] {
   return mergeByIdKeepingPrimary(liveSlice, historicalSlices);
+}
+
+export interface LoadedRangeEntry<C extends string = string> {
+  shopId: string;
+  col: C;
+  start: string;
+  end: string;
+}
+
+/**
+ * Reconciles cached historical range markers after merging a freshly fetched slice
+ * into a capped array (`RANGE_CACHE_MAX_DOCS`).
+ * - If the incoming slice itself exceeds `maxDocs`, it will be truncated: drop prior
+ *   markers for `(shopId, col)` and do NOT mark the incoming range complete.
+ * - If merging with prior rows exceeds `maxDocs`, the incoming slice is preserved at
+ *   the front (`mergeLedgerCollections(rows, prev).slice(0, maxDocs)`), while older
+ *   tail rows may be evicted: replace prior markers with just the incoming range.
+ */
+export function reconcileLoadedRangesAfterMerge<C extends string>(
+  existingRanges: LoadedRangeEntry<C>[],
+  shopId: string,
+  col: C,
+  start: string,
+  end: string,
+  incomingCount: number,
+  mergedCount: number,
+  maxDocs: number = RANGE_CACHE_MAX_DOCS
+): { nextRanges: LoadedRangeEntry<C>[]; truncatedIncoming: boolean; evictedPrevious: boolean } {
+  if (incomingCount > maxDocs) {
+    return {
+      nextRanges: existingRanges.filter((r) => !(r.shopId === shopId && r.col === col)),
+      truncatedIncoming: true,
+      evictedPrevious: false,
+    };
+  }
+  if (mergedCount > maxDocs) {
+    return {
+      nextRanges: [
+        ...existingRanges.filter((r) => !(r.shopId === shopId && r.col === col)),
+        { shopId, col, start, end },
+      ],
+      truncatedIncoming: false,
+      evictedPrevious: true,
+    };
+  }
+  return {
+    nextRanges: [...existingRanges, { shopId, col, start, end }],
+    truncatedIncoming: false,
+    evictedPrevious: false,
+  };
 }
 
 export function buildMonthRangeList(fromDate: string, toDate: string): string[] {

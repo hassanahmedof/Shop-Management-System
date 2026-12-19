@@ -93,6 +93,7 @@ import {
   invalidateRangeCache,
   mergeLedgerCollections,
   RANGE_CACHE_MAX_DOCS,
+  reconcileLoadedRangesAfterMerge,
   type ShopCompletenessStatus,
   type ShopLifetimeKPIs,
   verifyCollectionDateCompleteness,
@@ -323,6 +324,18 @@ export function ShopDataProvider({ children }: { children: ReactNode }) {
   const [historicalStockMovements, setHistoricalStockMovements] = useState<StockMovement[]>([]);
   const [liveStockAdjustments, setLiveStockAdjustments] = useState<StockAdjustment[]>([]);
   const [historicalStockAdjustments, setHistoricalStockAdjustments] = useState<StockAdjustment[]>([]);
+  const historicalCustomerPaymentsRef = useRef<CustomerPayment[]>(historicalCustomerPayments);
+  historicalCustomerPaymentsRef.current = historicalCustomerPayments;
+  const historicalCustomerCreditsRef = useRef<CustomerCredit[]>(historicalCustomerCredits);
+  historicalCustomerCreditsRef.current = historicalCustomerCredits;
+  const historicalPurchaseReturnsRef = useRef<PurchaseReturn[]>(historicalPurchaseReturns);
+  historicalPurchaseReturnsRef.current = historicalPurchaseReturns;
+  const historicalSupplierCreditsRef = useRef<SupplierCredit[]>(historicalSupplierCredits);
+  historicalSupplierCreditsRef.current = historicalSupplierCredits;
+  const historicalOwnerWithdrawalsRef = useRef<OwnerWithdrawal[]>(historicalOwnerWithdrawals);
+  historicalOwnerWithdrawalsRef.current = historicalOwnerWithdrawals;
+  const historicalStockMovementsRef = useRef<StockMovement[]>(historicalStockMovements);
+  historicalStockMovementsRef.current = historicalStockMovements;
   const [inventoryBatches, setInventoryBatches] = useState<InventoryBatch[]>([]);
   const [auditLogs, setAuditLogs] = useState<AuditLog[]>([]);
   const [backups, setBackups] = useState<BackupRecord[]>([]);
@@ -2302,6 +2315,44 @@ function isStaffCatalogSameForIntelligence(
             let task = inFlightRangesRef.current.get(flightKey);
             if (!task) {
               task = (async () => {
+                const commitRangeRows = <T extends { id: string }>(
+                  rows: T[],
+                  prevRef: { current: T[] },
+                  setter: React.Dispatch<React.SetStateAction<T[]>>
+                ) => {
+                  const merged = mergeLedgerCollections(rows, prevRef.current);
+                  const { nextRanges, truncatedIncoming, evictedPrevious } =
+                    reconcileLoadedRangesAfterMerge(
+                      loadedRangesRef.current,
+                      targetShopId,
+                      col,
+                      start,
+                      fetchEnd,
+                      rows.length,
+                      merged.length,
+                      RANGE_CACHE_MAX_DOCS
+                    );
+                  loadedRangesRef.current = nextRanges;
+                  if (truncatedIncoming) {
+                    console.warn(
+                      `[ShopData] Range ${col} (${start}..${fetchEnd}) returned ${rows.length} docs exceeding cache limit (${RANGE_CACHE_MAX_DOCS}); range not marked complete.`
+                    );
+                  } else if (evictedPrevious) {
+                    console.warn(
+                      `[ShopData] Merging ${col} (${start}..${fetchEnd}) exceeded cache limit (${RANGE_CACHE_MAX_DOCS}); cleared older cached range markers.`
+                    );
+                  }
+                  if (rows.length > 0) {
+                    prevRef.current =
+                      merged.length > RANGE_CACHE_MAX_DOCS
+                        ? merged.slice(0, RANGE_CACHE_MAX_DOCS)
+                        : merged;
+                    setter((prev) =>
+                      mergeLedgerCollections(rows, prev).slice(0, RANGE_CACHE_MAX_DOCS)
+                    );
+                  }
+                };
+
                 if (col === 'supplierCredits') {
                   const rows = await fetchSupplierCreditsInRangeByStatus(
                     targetShopId,
@@ -2310,17 +2361,7 @@ function isStaffCatalogSameForIntelligence(
                     fetchEnd
                   );
                   if (!isCurrentScope()) return;
-                  loadedRangesRef.current.push({
-                    shopId: targetShopId,
-                    col,
-                    start,
-                    end: fetchEnd,
-                  });
-                  if (rows.length > 0) {
-                    setHistoricalSupplierCredits((prev) =>
-                      mergeLedgerCollections(rows, prev).slice(0, RANGE_CACHE_MAX_DOCS)
-                    );
-                  }
+                  commitRangeRows(rows, historicalSupplierCreditsRef, setHistoricalSupplierCredits);
                   return;
                 }
                 if (col === 'customerCredits') {
@@ -2331,17 +2372,7 @@ function isStaffCatalogSameForIntelligence(
                     fetchEnd
                   );
                   if (!isCurrentScope()) return;
-                  loadedRangesRef.current.push({
-                    shopId: targetShopId,
-                    col,
-                    start,
-                    end: fetchEnd,
-                  });
-                  if (rows.length > 0) {
-                    setHistoricalCustomerCredits((prev) =>
-                      mergeLedgerCollections(rows, prev).slice(0, RANGE_CACHE_MAX_DOCS)
-                    );
-                  }
+                  commitRangeRows(rows, historicalCustomerCreditsRef, setHistoricalCustomerCredits);
                   return;
                 }
 
@@ -2361,72 +2392,50 @@ function isStaffCatalogSameForIntelligence(
                   fetchEnd
                 );
                 if (!isCurrentScope()) return;
-                loadedRangesRef.current.push({
-                  shopId: targetShopId,
-                  col,
-                  start,
-                  end: fetchEnd,
-                });
-                if (rows.length > 0) {
-                  if (col === 'sales') {
-                    setHistoricalSales((prev) =>
-                      mergeLedgerCollections(rows as Sale[], prev).slice(0, RANGE_CACHE_MAX_DOCS)
-                    );
-                  } else if (col === 'customerPayments') {
-                    setHistoricalCustomerPayments((prev) =>
-                      mergeLedgerCollections(rows as CustomerPayment[], prev).slice(
-                        0,
-                        RANGE_CACHE_MAX_DOCS
-                      )
-                    );
-                  } else if (col === 'salesReturns') {
-                    setHistoricalSalesReturns((prev) =>
-                      mergeLedgerCollections(rows as SaleReturn[], prev).slice(
-                        0,
-                        RANGE_CACHE_MAX_DOCS
-                      )
-                    );
-                  } else if (col === 'saleItems') {
-                    setHistoricalSaleItems((prev) =>
-                      mergeLedgerCollections(rows as SaleItem[], prev).slice(0, RANGE_CACHE_MAX_DOCS)
-                    );
-                  } else if (col === 'purchases') {
-                    setHistoricalPurchases((prev) =>
-                      mergeLedgerCollections(rows as Purchase[], prev).slice(0, RANGE_CACHE_MAX_DOCS)
-                    );
-                  } else if (col === 'purchaseItems') {
-                    setHistoricalPurchaseItems((prev) =>
-                      mergeLedgerCollections(rows as PurchaseItem[], prev).slice(
-                        0,
-                        RANGE_CACHE_MAX_DOCS
-                      )
-                    );
-                  } else if (col === 'purchaseReturns') {
-                    setHistoricalPurchaseReturns((prev) =>
-                      mergeLedgerCollections(rows as PurchaseReturn[], prev).slice(
-                        0,
-                        RANGE_CACHE_MAX_DOCS
-                      )
-                    );
-                  } else if (col === 'ownerWithdrawals') {
-                    setHistoricalOwnerWithdrawals((prev) =>
-                      mergeLedgerCollections(rows as OwnerWithdrawal[], prev).slice(
-                        0,
-                        RANGE_CACHE_MAX_DOCS
-                      )
-                    );
-                  } else if (col === 'expenses') {
-                    setHistoricalExpenses((prev) =>
-                      mergeLedgerCollections(rows as Expense[], prev).slice(0, RANGE_CACHE_MAX_DOCS)
-                    );
-                  } else if (col === 'stockMovements') {
-                    setHistoricalStockMovements((prev) =>
-                      mergeLedgerCollections(rows as StockMovement[], prev).slice(
-                        0,
-                        RANGE_CACHE_MAX_DOCS
-                      )
-                    );
-                  }
+                if (col === 'sales') {
+                  commitRangeRows(rows as Sale[], historicalSalesRef, setHistoricalSales);
+                } else if (col === 'customerPayments') {
+                  commitRangeRows(
+                    rows as CustomerPayment[],
+                    historicalCustomerPaymentsRef,
+                    setHistoricalCustomerPayments
+                  );
+                } else if (col === 'salesReturns') {
+                  commitRangeRows(
+                    rows as SaleReturn[],
+                    historicalSalesReturnsRef,
+                    setHistoricalSalesReturns
+                  );
+                } else if (col === 'saleItems') {
+                  commitRangeRows(rows as SaleItem[], historicalSaleItemsRef, setHistoricalSaleItems);
+                } else if (col === 'purchases') {
+                  commitRangeRows(rows as Purchase[], historicalPurchasesRef, setHistoricalPurchases);
+                } else if (col === 'purchaseItems') {
+                  commitRangeRows(
+                    rows as PurchaseItem[],
+                    historicalPurchaseItemsRef,
+                    setHistoricalPurchaseItems
+                  );
+                } else if (col === 'purchaseReturns') {
+                  commitRangeRows(
+                    rows as PurchaseReturn[],
+                    historicalPurchaseReturnsRef,
+                    setHistoricalPurchaseReturns
+                  );
+                } else if (col === 'ownerWithdrawals') {
+                  commitRangeRows(
+                    rows as OwnerWithdrawal[],
+                    historicalOwnerWithdrawalsRef,
+                    setHistoricalOwnerWithdrawals
+                  );
+                } else if (col === 'expenses') {
+                  commitRangeRows(rows as Expense[], historicalExpensesRef, setHistoricalExpenses);
+                } else if (col === 'stockMovements') {
+                  commitRangeRows(
+                    rows as StockMovement[],
+                    historicalStockMovementsRef,
+                    setHistoricalStockMovements
+                  );
                 }
               })().finally(() => {
                 inFlightRangesRef.current.delete(flightKey);

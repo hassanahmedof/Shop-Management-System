@@ -14,6 +14,8 @@ const uiMock = vi.hoisted(() => ({
   customers: [] as Customer[],
   customerPayments: [] as CustomerPayment[],
   ensureDateRangeLoaded: vi.fn<(...args: unknown[]) => Promise<void>>(async () => undefined),
+  stockAdjustmentsHasMore: false,
+  ensureAllStockAdjustmentsLoaded: vi.fn<() => Promise<void>>(async () => undefined),
   createProduct: vi.fn<(...args: unknown[]) => Promise<string>>(async () => 'prod_new'),
   updateProduct: vi.fn<(...args: unknown[]) => Promise<void>>(async () => undefined),
   createSale: vi.fn<(...args: unknown[]) => Promise<string>>(async () => 'sale_new'),
@@ -82,7 +84,7 @@ vi.mock('../contexts/ShopDataContext', () => ({
     supplierCredits: [],
     ownerWithdrawals: [],
     stockAdjustments: [],
-    stockAdjustmentsHasMore: false,
+    stockAdjustmentsHasMore: uiMock.stockAdjustmentsHasMore,
     inventoryBatches: [],
     expenses: [],
     stockMovements: [],
@@ -95,7 +97,7 @@ vi.mock('../contexts/ShopDataContext', () => ({
     },
     hotWindowCutoffIso: getKarachiDateIso(),
     ensureDateRangeLoaded: uiMock.ensureDateRangeLoaded,
-    ensureAllStockAdjustmentsLoaded: vi.fn(async () => undefined),
+    ensureAllStockAdjustmentsLoaded: uiMock.ensureAllStockAdjustmentsLoaded,
     rangeLoading: false,
     lifetimeKPIs: null,
   }),
@@ -326,6 +328,8 @@ describe('Receivables, Analytics, Reports & Wholesale UI regressions', () => {
     window.HTMLElement.prototype.scrollIntoView = vi.fn();
     seedUiData();
     uiMock.ensureDateRangeLoaded.mockClear();
+    uiMock.stockAdjustmentsHasMore = false;
+    uiMock.ensureAllStockAdjustmentsLoaded.mockClear();
     uiMock.createProduct.mockClear();
     uiMock.updateProduct.mockClear();
     uiMock.createSale.mockClear();
@@ -363,6 +367,30 @@ describe('Receivables, Analytics, Reports & Wholesale UI regressions', () => {
         ((call[2] ?? []) as string[]).includes('customerPayments')
       );
       expect(hasPnlPayments).toBe(true);
+    });
+  });
+
+  it('AnalyticsPage defers full stockAdjustments loading until pnl/comparison tabs and skips when filtered', async () => {
+    uiMock.stockAdjustmentsHasMore = true;
+    render(<AnalyticsPage />);
+
+    // Default tab is products -> should NOT trigger full stockAdjustments scan
+    await waitFor(() => {
+      expect(uiMock.ensureDateRangeLoaded).toHaveBeenCalled();
+    });
+    expect(uiMock.ensureAllStockAdjustmentsLoaded).not.toHaveBeenCalled();
+
+    // Switching to Profit & Loss (unfiltered) -> triggers full stockAdjustments load
+    fireEvent.click(screen.getByRole('button', { name: /Profit & Loss/i }));
+    await waitFor(() => {
+      expect(uiMock.ensureAllStockAdjustmentsLoaded).toHaveBeenCalledTimes(1);
+    });
+
+    // Switching to Monthly & Yearly (unfiltered) -> checks full stockAdjustments load
+    uiMock.ensureAllStockAdjustmentsLoaded.mockClear();
+    fireEvent.click(screen.getByRole('button', { name: /Monthly & Yearly/i }));
+    await waitFor(() => {
+      expect(uiMock.ensureAllStockAdjustmentsLoaded).toHaveBeenCalledTimes(1);
     });
   });
 

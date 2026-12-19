@@ -22,6 +22,7 @@ import { computeTopActivityValues } from '../services/recordSearchService';
 import type { PaymentMethod, SaleType } from '../types/shop';
 import {
   buildProfitTrendSeries,
+  buildSaleIdsWithReturnDocs,
   calcGrowthPct,
   computeMonthlyComparison,
   computeProductPerformance,
@@ -276,6 +277,12 @@ export function AnalyticsPage() {
     });
   }, [salesReturns, sales, staffId, paymentMethod, saleTypeFilter, matchingProductIds]);
 
+  // Built from unfiltered salesReturns so payment-method filtering never resurrects legacy sale fallbacks.
+  const allSaleIdsWithReturnDocs = useMemo(
+    () => buildSaleIdsWithReturnDocs(salesReturns),
+    [salesReturns]
+  );
+
   const perf = useMemo(
     () =>
       computeProductPerformance(products, filteredSaleItems, {
@@ -348,12 +355,16 @@ export function AnalyticsPage() {
   }, [tab, fromDate, toDate, supplierId, hotWindowCutoffIso, ensureDateRangeLoaded]);
 
   useEffect(() => {
-    if (stockAdjustmentsHasMore) {
-      void ensureAllStockAdjustmentsLoaded().catch((err) => {
-        console.warn('Full stockAdjustments load skipped:', err);
-      });
-    }
-  }, [stockAdjustmentsHasMore, ensureAllStockAdjustmentsLoaded]);
+    const needsFullStockAdjustments =
+      (tab === 'pnl' || tab === 'comparison') &&
+      !staffId &&
+      !paymentMethod &&
+      !saleTypeFilter;
+    if (!needsFullStockAdjustments || !stockAdjustmentsHasMore) return;
+    void ensureAllStockAdjustmentsLoaded().catch((err) => {
+      console.warn('Full stockAdjustments load skipped:', err);
+    });
+  }, [tab, staffId, paymentMethod, saleTypeFilter, stockAdjustmentsHasMore, ensureAllStockAdjustmentsLoaded]);
 
   useEffect(() => {
     if (tab !== 'comparison') return;
@@ -542,16 +553,20 @@ export function AnalyticsPage() {
       (acc, a) => roundMoney(acc + getStockAdjustmentWriteOffCost(a)),
       0
     );
-    const useSalesReturnDocs = filteredSalesReturns.length > 0;
-    const damagedReturnWriteOffLoss = useSalesReturnDocs
-      ? periodSalesReturns.reduce(
-          (acc, r) => roundMoney(acc + Math.max(0, Number(r.totalDamagedCost) || 0)),
-          0
-        )
-      : activeSales.reduce(
-          (acc, s) => roundMoney(acc + getNetSaleDamagedWriteOffCost(s)),
-          0
-        );
+    const damagedReturnWriteOffFromDocs = periodSalesReturns.reduce(
+      (acc, r) => roundMoney(acc + Math.max(0, Number(r.totalDamagedCost) || 0)),
+      0
+    );
+    const damagedReturnWriteOffLegacyFallback = activeSales.reduce(
+      (acc, s) =>
+        allSaleIdsWithReturnDocs.has(s.id)
+          ? acc
+          : roundMoney(acc + getNetSaleDamagedWriteOffCost(s)),
+      0
+    );
+    const damagedReturnWriteOffLoss = roundMoney(
+      damagedReturnWriteOffFromDocs + damagedReturnWriteOffLegacyFallback
+    );
     const writeOffLoss = roundMoney(adjustmentWriteOffLoss + damagedReturnWriteOffLoss);
     const netProfit = roundMoney(grossProfit - totalExpenses - writeOffLoss);
     const grossMargin = revenue > 0 ? Math.round((grossProfit / revenue) * 10000) / 100 : 0;
@@ -573,6 +588,7 @@ export function AnalyticsPage() {
     filteredExpenses,
     filteredStockAdjustments,
     filteredSalesReturns,
+    allSaleIdsWithReturnDocs,
     fromDate,
     toDate,
   ]);
@@ -587,7 +603,8 @@ export function AnalyticsPage() {
         toDate,
         filteredStockAdjustments,
         undefined,
-        filteredSalesReturns
+        filteredSalesReturns,
+        allSaleIdsWithReturnDocs
       ),
     [
       filteredSales,
@@ -597,6 +614,7 @@ export function AnalyticsPage() {
       toDate,
       filteredStockAdjustments,
       filteredSalesReturns,
+      allSaleIdsWithReturnDocs,
     ]
   );
 

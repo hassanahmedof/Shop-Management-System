@@ -2,7 +2,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-libra
 import type { ReactNode } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { AuditLog, BackupRecord, ExpenseCategory, ProductTemplate } from '../types/shop';
-import { addDaysToIso, getKarachiDateIso } from '../utils/formatters';
+import { addDaysToIso, getKarachiDateIso, getMonthKey, getPreviousMonthKey } from '../utils/formatters';
 
 const uiState = vi.hoisted(() => ({
   auditLogs: [] as AuditLog[],
@@ -25,6 +25,17 @@ const uiState = vi.hoisted(() => ({
   hotWindowCutoffIso: '2026-12-10',
   ensureDateRangeLoaded: vi.fn(async () => undefined),
   ensureAllStockAdjustmentsLoaded: vi.fn(async () => undefined),
+  fetchMonthTotalsUnfiltered: vi.fn(async () => [] as Array<{
+    period: string;
+    sales: number;
+    cogs: number;
+    grossProfit: number;
+    expenses: number;
+    writeOffs: number;
+    netProfit: number;
+    purchases: number;
+    units: number;
+  }>),
   refreshLifetimeKPIs: vi.fn(async () => undefined),
   refreshLifetimeKPIsIfStale: vi.fn(async () => undefined),
   ensureAuditLogsLoaded: vi.fn(async (_force?: boolean) => uiState.auditLogs),
@@ -207,6 +218,15 @@ vi.mock('../services/historyPaginationService', async (importOriginal) => {
   };
 });
 
+vi.mock('../services/ledgerQueryService', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../services/ledgerQueryService')>();
+  return {
+    ...actual,
+    fetchMonthTotalsUnfiltered: (...args: unknown[]) =>
+      (uiState.fetchMonthTotalsUnfiltered as (...a: unknown[]) => Promise<unknown>)(...args),
+  };
+});
+
 vi.mock('../services/shopInitService', () => ({
   recordBackupSnapshot: vi.fn(async () => undefined),
   updateShopSettings: vi.fn(async () => undefined),
@@ -309,6 +329,7 @@ describe('Lazy section loading triggers across Settings, ActivityLogs, Dashboard
     uiState.productTemplatesLoaded = true;
     uiState.productTemplatesError = null;
     uiState.stockAdjustmentsHasMore = false;
+    uiState.fetchMonthTotalsUnfiltered.mockResolvedValue([]);
     uiState.hotWindowCutoffIso = addDaysToIso(getKarachiDateIso(), -6);
   });
 
@@ -438,6 +459,51 @@ describe('Lazy section loading triggers across Settings, ActivityLogs, Dashboard
     await waitFor(() => {
       expect(uiState.refreshLifetimeKPIs).toHaveBeenCalledTimes(1);
       expect(uiState.ensureAllStockAdjustmentsLoaded).toHaveBeenCalledTimes(3);
+    });
+  });
+
+  it('DashboardPage fetches full current and previous month server totals and overrides 7-day base monthly figures', async () => {
+    const todayIso = getKarachiDateIso();
+    const curMonth = getMonthKey(todayIso);
+    const prevMonth = getPreviousMonthKey(curMonth);
+    uiState.stockAdjustmentsHasMore = false;
+    uiState.fetchMonthTotalsUnfiltered.mockResolvedValue([
+      {
+        period: prevMonth,
+        sales: 50000,
+        cogs: 30000,
+        grossProfit: 20000,
+        expenses: 5000,
+        writeOffs: 0,
+        netProfit: 15000,
+        purchases: 25000,
+        units: 120,
+      },
+      {
+        period: curMonth,
+        sales: 84250,
+        cogs: 50000,
+        grossProfit: 34250,
+        expenses: 4250,
+        writeOffs: 0,
+        netProfit: 30000,
+        purchases: 40000,
+        units: 210,
+      },
+    ]);
+
+    render(<DashboardPage onNavigate={vi.fn()} />);
+
+    await waitFor(() => {
+      expect(uiState.fetchMonthTotalsUnfiltered).toHaveBeenCalledWith(
+        'owner_1',
+        [prevMonth, curMonth],
+        { stockAdjustments: [] }
+      );
+    });
+
+    await waitFor(() => {
+      expect(screen.getAllByText(/84,250/).length).toBeGreaterThan(0);
     });
   });
 

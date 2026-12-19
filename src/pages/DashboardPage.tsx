@@ -15,7 +15,7 @@ import {
   TrendingUp,
   Wallet,
 } from 'lucide-react';
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Area,
   AreaChart,
@@ -32,12 +32,18 @@ import {
   YAxis,
 } from 'recharts';
 import { CompactExpandableRow, CompactSection } from '../components/CompactSection';
+import { useAuth } from '../contexts/AuthContext';
 import { useGoogleSheetsSync } from '../contexts/GoogleSheetsSyncContext';
 import { useShopData } from '../contexts/ShopDataContext';
+import {
+  fetchMonthTotalsUnfiltered,
+  type FiscalPeriodServerTotals,
+} from '../services/ledgerQueryService';
 import type { NavSection } from '../types/shop';
 import { formatAuditTimestamp, getActivityActionMeta } from '../utils/activityLogs';
 import {
   buildSalesAndPnLSeries,
+  calcGrowthPct,
   computeDashboardSummary,
   computeMonthlyComparison,
   computeProductPerformance,
@@ -46,9 +52,12 @@ import {
 import {
   addDaysToIso,
   formatDateDDMMYYYY,
+  formatMonthLabel,
   formatNumber,
   formatPKR,
   getKarachiDateIso,
+  getMonthKey,
+  getPreviousMonthKey,
   roundMoney,
   roundMoneyUp,
 } from '../utils/formatters';
@@ -110,9 +119,20 @@ export function DashboardPage({ onNavigate, onCreateReorderDraft }: DashboardPag
     ensureAllStockAdjustmentsLoaded,
     rangeLoading,
   } = useShopData();
+  const { user, shopId } = useAuth();
   const sheetsSync = useGoogleSheetsSync();
 
   const todayIso = getKarachiDateIso();
+  const currentMonthKey = getMonthKey(todayIso);
+  const previousMonthKey = getPreviousMonthKey(currentMonthKey);
+  const activeShopId = shopId || user?.uid || settings?.ownerUid || '';
+  const stockAdjustmentsRef = useRef(stockAdjustments);
+  stockAdjustmentsRef.current = stockAdjustments;
+  const [serverMonthlyTotals, setServerMonthlyTotals] = useState<{
+    current: FiscalPeriodServerTotals | null;
+    previous: FiscalPeriodServerTotals | null;
+  } | null>(null);
+  const [monthlyRefreshTick, setMonthlyRefreshTick] = useState(0);
   const [fromDate, setFromDate] = useState(() => addDaysToIso(todayIso, -6));
   const [toDate, setToDate] = useState(() => todayIso);
   const [salesGranularity, setSalesGranularity] = useState<SalesGranularity>('daily');
@@ -179,8 +199,46 @@ export function DashboardPage({ onNavigate, onCreateReorderDraft }: DashboardPag
     ensureAllStockAdjustmentsLoaded,
   ]);
 
+  useEffect(() => {
+    if (!activeShopId || loading) return;
+    let cancelled = false;
+    const preloadedAdjustments = !stockAdjustmentsHasMore
+      ? stockAdjustmentsRef.current
+      : undefined;
+    void fetchMonthTotalsUnfiltered(
+      activeShopId,
+      [previousMonthKey, currentMonthKey],
+      preloadedAdjustments ? { stockAdjustments: preloadedAdjustments } : undefined
+    )
+      .then((rows) => {
+        if (cancelled) return;
+        const byMonth = new Map(rows.map((r) => [r.period, r]));
+        setServerMonthlyTotals({
+          current: byMonth.get(currentMonthKey) ?? null,
+          previous: byMonth.get(previousMonthKey) ?? null,
+        });
+      })
+      .catch((err) => {
+        if (!cancelled) {
+          console.warn('Dashboard monthly aggregates unavailable:', err);
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [
+    activeShopId,
+    loading,
+    previousMonthKey,
+    currentMonthKey,
+    stockAdjustmentsHasMore,
+    lifetimeKPIs?.fetchedAt,
+    monthlyRefreshTick,
+  ]);
+
   const handleManualRefresh = () => {
     void refreshLifetimeKPIs?.();
+    setMonthlyRefreshTick((t) => t + 1);
     if (stockAdjustmentsHasMore) {
       void ensureAllStockAdjustmentsLoaded().catch((err) => {
         console.warn('Full stockAdjustments load skipped:', err);
@@ -201,15 +259,38 @@ export function DashboardPage({ onNavigate, onCreateReorderDraft }: DashboardPag
       salesReturns,
       customerCredits,
     });
-    if (!lifetimeKPIs) return base;
+    const serverCurMonth = serverMonthlyTotals?.current ?? null;
+    if (!lifetimeKPIs && !serverCurMonth) return base;
+    const monthlyPurchases = serverCurMonth ? serverCurMonth.purchases : base.monthlyPurchases;
+    const monthlyPurchaseReturns = lifetimeKPIs
+      ? lifetimeKPIs.monthlyPurchaseReturns
+      : base.monthlyPurchaseReturns;
+    const monthlyNetPurchases = roundMoney(Math.max(0, monthlyPurchases - monthlyPurchaseReturns));
+    const monthlyOverrides = serverCurMonth
+      ? {
+          monthlySales: serverCurMonth.sales,
+          monthlyCogs: serverCurMonth.cogs,
+          monthlyGrossProfit: serverCurMonth.grossProfit,
+          monthlyExpenses: serverCurMonth.expenses,
+          monthlyPurchases: serverCurMonth.purchases,
+          monthlyNetPurchases,
+          monthlyNetProfit: serverCurMonth.netProfit,
+        }
+      : {
+          monthlyNetPurchases,
+        };
+    if (!lifetimeKPIs) {
+      return {
+        ...base,
+        ...monthlyOverrides,
+      };
+    }
     const netPurchases = roundMoney(
       Math.max(0, lifetimeKPIs.totalPurchases - lifetimeKPIs.totalPurchaseReturns)
     );
-    const monthlyNetPurchases = roundMoney(
-      Math.max(0, base.monthlyPurchases - lifetimeKPIs.monthlyPurchaseReturns)
-    );
     return {
       ...base,
+      ...monthlyOverrides,
       overallRevenue: lifetimeKPIs.overallRevenue,
       overallCogs: lifetimeKPIs.overallCogs,
       overallGrossProfit: lifetimeKPIs.overallGrossProfit,
@@ -229,16 +310,17 @@ export function DashboardPage({ onNavigate, onCreateReorderDraft }: DashboardPag
       totalDamagedReturnWriteOffCost: lifetimeKPIs.totalDamagedReturnWriteOffCost,
       totalCustomerCashRefunds: lifetimeKPIs.totalCustomerCashRefunds,
       availableCustomerCredits: lifetimeKPIs.availableCustomerCredits,
-      monthlyNetProfit: roundMoney(
-        base.monthlyGrossProfit -
-          base.monthlyExpenses -
-          lifetimeKPIs.monthlyDamagedExpiredMissingCost -
-          lifetimeKPIs.monthlyDamagedReturnWriteOffCost
-      ),
+      monthlyNetProfit: serverCurMonth
+        ? serverCurMonth.netProfit
+        : roundMoney(
+            base.monthlyGrossProfit -
+              base.monthlyExpenses -
+              lifetimeKPIs.monthlyDamagedExpiredMissingCost -
+              lifetimeKPIs.monthlyDamagedReturnWriteOffCost
+          ),
       totalPurchaseReturns: lifetimeKPIs.totalPurchaseReturns,
       monthlyPurchaseReturns: lifetimeKPIs.monthlyPurchaseReturns,
       netPurchases,
-      monthlyNetPurchases,
       totalCashRefundsFromSuppliers: lifetimeKPIs.totalCashRefundsFromSuppliers,
       totalOwnerWithdrawalsCost: lifetimeKPIs.totalOwnerWithdrawalsCost,
       monthlyOwnerWithdrawalsCost: lifetimeKPIs.monthlyOwnerWithdrawalsCost,
@@ -262,6 +344,7 @@ export function DashboardPage({ onNavigate, onCreateReorderDraft }: DashboardPag
     salesReturns,
     customerCredits,
     lifetimeKPIs,
+    serverMonthlyTotals,
   ]);
 
   const timeSeries = useMemo(
@@ -284,19 +367,60 @@ export function DashboardPage({ onNavigate, onCreateReorderDraft }: DashboardPag
     [products, saleItems, fromDate, toDate]
   );
 
-  const monthlyComp = useMemo(
-    () =>
-      computeMonthlyComparison(
-        sales,
-        purchases,
-        expenses,
-        undefined,
-        stockAdjustments,
-        undefined,
-        salesReturns
-      ),
-    [sales, purchases, expenses, stockAdjustments, salesReturns]
-  );
+  const monthlyComp = useMemo(() => {
+    const base = computeMonthlyComparison(
+      sales,
+      purchases,
+      expenses,
+      currentMonthKey,
+      stockAdjustments,
+      undefined,
+      salesReturns
+    );
+    const cur = serverMonthlyTotals?.current;
+    const prev = serverMonthlyTotals?.previous;
+    if (!cur && !prev) return base;
+    const currentSales = cur?.sales ?? base.currentSales;
+    const previousSales = prev?.sales ?? base.previousSales;
+    const currentGrossProfit = cur?.grossProfit ?? base.currentGrossProfit;
+    const previousGrossProfit = prev?.grossProfit ?? base.previousGrossProfit;
+    const currentProfit = cur?.netProfit ?? base.currentProfit;
+    const previousProfit = prev?.netProfit ?? base.previousProfit;
+    const currentExpenses = cur?.expenses ?? base.currentExpenses;
+    const previousExpenses = prev?.expenses ?? base.previousExpenses;
+    const currentPurchases = cur?.purchases ?? base.currentPurchases;
+    const previousPurchases = prev?.purchases ?? base.previousPurchases;
+    const currentUnitsSold = cur?.units ?? base.currentUnitsSold;
+    const previousUnitsSold = prev?.units ?? base.previousUnitsSold;
+    return {
+      currentLabel: formatMonthLabel(currentMonthKey),
+      previousLabel: formatMonthLabel(previousMonthKey),
+      currentSales,
+      previousSales,
+      currentGrossProfit,
+      previousGrossProfit,
+      currentProfit,
+      previousProfit,
+      currentExpenses,
+      previousExpenses,
+      currentPurchases,
+      previousPurchases,
+      currentUnitsSold,
+      previousUnitsSold,
+      revenueGrowthPct: calcGrowthPct(currentSales, previousSales),
+      profitGrowthPct: calcGrowthPct(currentProfit, previousProfit),
+      expenseGrowthPct: calcGrowthPct(currentExpenses, previousExpenses),
+    };
+  }, [
+    sales,
+    purchases,
+    expenses,
+    currentMonthKey,
+    previousMonthKey,
+    stockAdjustments,
+    salesReturns,
+    serverMonthlyTotals,
+  ]);
 
   const growthChartData = useMemo(
     () => [

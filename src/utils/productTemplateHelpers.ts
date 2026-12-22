@@ -128,7 +128,12 @@ function toIndexedTemplateEntry(tpl: ProductTemplate): IndexedTemplateEntry {
   };
 }
 
+const templateSearchIndexCache = new WeakMap<ProductTemplate[], TemplateSearchIndex>();
+
 export function createTemplateSearchIndex(templates: ProductTemplate[]): TemplateSearchIndex {
+  const cached = templateSearchIndexCache.get(templates);
+  if (cached) return cached;
+
   const sorted = [...templates].sort((a, b) => a.name.localeCompare(b.name));
   const all: IndexedTemplateEntry[] = [];
   const active: IndexedTemplateEntry[] = [];
@@ -163,13 +168,15 @@ export function createTemplateSearchIndex(templates: ProductTemplate[]): Templat
     }
   }
 
-  return {
+  const index: TemplateSearchIndex = {
     all,
     active,
     byCategoryActive,
     byBrandActive,
     byCategoryBrandActive,
   };
+  templateSearchIndexCache.set(templates, index);
+  return index;
 }
 
 export function queryTemplateIndex(
@@ -179,6 +186,7 @@ export function queryTemplateIndex(
     brandId?: string;
     query?: string;
     includeInactive?: boolean;
+    limit?: number;
   }
 ): ProductTemplate[] {
   const stopTimer = params.query?.trim() ? startPerfTimer() : null;
@@ -207,8 +215,11 @@ export function queryTemplateIndex(
     });
   }
 
+  const hasLimit = typeof params.limit === 'number' && params.limit >= 0;
+
   if (tokens.length === 0) {
-    const direct = pool.map((e) => e.tpl);
+    const sliced = hasLimit ? pool.slice(0, params.limit) : pool;
+    const direct = sliced.map((e) => e.tpl);
     if (stopTimer) {
       recordPerfMetric('catalog_search', 'search_templates', stopTimer(), {
         templateCount: index.all.length,
@@ -247,14 +258,15 @@ export function queryTemplateIndex(
     return a.tpl.name.localeCompare(b.tpl.name);
   });
 
-  const ranked = scored.map((s) => s.tpl);
+  const ranked = hasLimit ? scored.slice(0, params.limit) : scored;
+  const result = ranked.map((s) => s.tpl);
   if (stopTimer) {
     recordPerfMetric('catalog_search', 'search_templates', stopTimer(), {
       templateCount: index.all.length,
-      matchCount: ranked.length,
+      matchCount: scored.length,
     });
   }
-  return ranked;
+  return result;
 }
 
 export function filterAndRankTemplates(

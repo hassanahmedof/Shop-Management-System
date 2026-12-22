@@ -14,7 +14,7 @@ import {
   Upload,
   X,
 } from 'lucide-react';
-import { type ChangeEvent, type FormEvent, useDeferredValue, useMemo, useRef, useState } from 'react';
+import { type ChangeEvent, type FormEvent, useEffect, useMemo, useRef, useState } from 'react';
 import { useToast } from '../contexts/ToastContext';
 import { auth } from '../lib/firebase';
 import { createBrand, createCategory } from '../services/categoryBrandService';
@@ -575,10 +575,21 @@ export function ProductFormModal({
 
   // Catalog suggestion picker & unknown product template creation
   const [templateSearch, setTemplateSearch] = useState('');
-  const deferredTemplateSearch = useDeferredValue(templateSearch);
+  const [debouncedTemplateSearch, setDebouncedTemplateSearch] = useState('');
+  const [debouncedCustomName, setDebouncedCustomName] = useState('');
   const [appliedTemplate, setAppliedTemplate] = useState<ProductTemplate | null>(null);
   const [saveAsTemplate, setSaveAsTemplate] = useState(false);
   const [templateVariant, setTemplateVariant] = useState('');
+
+  useEffect(() => {
+    if (!templateSearch) return;
+    const timer = window.setTimeout(() => {
+      setDebouncedTemplateSearch(templateSearch);
+    }, 135);
+    return () => {
+      window.clearTimeout(timer);
+    };
+  }, [templateSearch]);
 
   const templateSearchIndex = useMemo(
     () => (activeEditing ? null : createTemplateSearchIndex(productTemplates)),
@@ -647,14 +658,21 @@ export function ProductFormModal({
     return findSimilarBrands(quickName, brands, undefined, 4);
   }, [quickType, quickName, brands]);
 
+  const effectiveTemplateSearch = templateSearch ? debouncedTemplateSearch : '';
+
   const suggestedTemplates = useMemo(() => {
     if (activeEditing || !templateSearchIndex) return [];
     return queryTemplateIndex(templateSearchIndex, {
       categoryId: form.categoryId || undefined,
       brandId: form.brandId || undefined,
-      query: deferredTemplateSearch,
+      query: effectiveTemplateSearch,
     });
-  }, [activeEditing, templateSearchIndex, form.categoryId, form.brandId, deferredTemplateSearch]);
+  }, [activeEditing, templateSearchIndex, form.categoryId, form.brandId, effectiveTemplateSearch]);
+
+  const visibleSuggestedTemplates = useMemo(
+    () => suggestedTemplates.slice(0, 40),
+    [suggestedTemplates]
+  );
 
   const existingProductKeys = useMemo(() => {
     const keys = new Set<string>();
@@ -667,12 +685,23 @@ export function ProductFormModal({
     return keys;
   }, [products, activeEditing]);
 
+  useEffect(() => {
+    if (activeEditing || appliedTemplate) return;
+    const trimmed = form.name.trim();
+    if (trimmed.length < 3) return;
+    const timer = window.setTimeout(() => {
+      setDebouncedCustomName(trimmed);
+    }, 150);
+    return () => {
+      window.clearTimeout(timer);
+    };
+  }, [activeEditing, appliedTemplate, form.name]);
+
   const customNameHints = useMemo(() => {
     if (activeEditing || appliedTemplate) return {};
-    const trimmed = form.name.trim();
-    if (trimmed.length < 3) return {};
-    return suggestCategoryAndBrandFromName(trimmed, categories, brands);
-  }, [activeEditing, appliedTemplate, form.name, categories, brands]);
+    if (form.name.trim().length < 3 || debouncedCustomName.length < 3) return {};
+    return suggestCategoryAndBrandFromName(debouncedCustomName, categories, brands);
+  }, [activeEditing, appliedTemplate, form.name, debouncedCustomName, categories, brands]);
 
   const productsByNormalizedName = useMemo(() => {
     const map = new Map<string, Product[]>();
@@ -1621,13 +1650,20 @@ export function ProductFormModal({
                     type="text"
                     placeholder="Search suggestions by product, size, variant (e.g. Molfix 50, Pepsi 1.5L, Lifebuoy)..."
                     value={templateSearch}
-                    onChange={(e) => setTemplateSearch(e.target.value)}
+                    onChange={(e) => {
+                      const next = e.target.value;
+                      setTemplateSearch(next);
+                      if (!next) setDebouncedTemplateSearch('');
+                    }}
                     className="cm-input w-full pl-8 pr-7 py-1.5 text-xs sm:text-sm border rounded-lg"
                   />
                   {templateSearch && (
                     <button
                       type="button"
-                      onClick={() => setTemplateSearch('')}
+                      onClick={() => {
+                        setTemplateSearch('');
+                        setDebouncedTemplateSearch('');
+                      }}
                       aria-label="Clear suggestion search"
                       className="absolute right-2 top-1/2 -translate-y-1/2 p-0.5 text-[var(--cm-text-muted)] hover:text-[var(--cm-text-primary)] cursor-pointer"
                     >
@@ -1713,7 +1749,7 @@ export function ProductFormModal({
                       </div>
                     </div>
                   ) : (
-                    suggestedTemplates.slice(0, 40).map((tpl) => {
+                    visibleSuggestedTemplates.map((tpl) => {
                       const packHint = (tpl.packagingUnits || [])
                         .slice(0, 1)
                         .map(
@@ -1811,9 +1847,13 @@ export function ProductFormModal({
                   placeholder="Auto-filled from suggestion above, or type a custom product name..."
                   value={form.name}
                   onChange={(e) => {
-                    setForm({ ...form, name: e.target.value });
-                    if (appliedTemplate && e.target.value !== appliedTemplate.name) {
+                    const nextName = e.target.value;
+                    setForm({ ...form, name: nextName });
+                    if (appliedTemplate && nextName !== appliedTemplate.name) {
                       setAppliedTemplate(null);
+                    }
+                    if (nextName.trim().length < 3) {
+                      setDebouncedCustomName('');
                     }
                   }}
                   className="cm-input w-full px-3 py-2 text-sm border rounded-lg focus:outline-none focus:border-[var(--cm-accent)]"

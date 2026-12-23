@@ -18,7 +18,7 @@ export const DEFAULT_PRODUCT_BRANDS: DefaultBrandDefinition[] = [
   { id: 'brand_momse', name: 'Momse', categoryIds: ['cat_diapers', 'cat_wipes'] },
   { id: 'brand_susu', name: 'Susu', categoryIds: ['cat_diapers'] },
   { id: 'brand_leo', name: 'Leo', categoryIds: ['cat_diapers', 'cat_wipes'] },
-  { id: 'brand_royalozone', name: 'Royal Ozone', categoryIds: ['cat_diapers', 'cat_wipes'] },
+  { id: 'brand_royalozone', name: 'Royal Ozone', categoryIds: ['cat_diapers', 'cat_wipes', 'cat_hygiene'] },
   { id: 'brand_carebaby', name: 'Care Baby', categoryIds: ['cat_diapers', 'cat_wipes', 'cat_baby_care'] },
   { id: 'brand_coolandcool', name: 'Cool & Cool', categoryIds: ['cat_wipes', 'cat_baby_care', 'cat_hygiene', 'cat_personal_care', 'cat_tissues'] },
   { id: 'brand_bebem', name: 'Bebem Natural', categoryIds: ['cat_diapers', 'cat_wipes'] },
@@ -33,6 +33,7 @@ export const DEFAULT_PRODUCT_BRANDS: DefaultBrandDefinition[] = [
   { id: 'brand_sleepy', name: 'Sleepy', categoryIds: ['cat_diapers', 'cat_wipes', 'cat_hygiene'] },
   { id: 'brand_comfy', name: 'Comfy', categoryIds: ['cat_diapers', 'cat_hygiene'] },
   { id: 'brand_freshup', name: 'Fresh Up', categoryIds: ['cat_wipes', 'cat_tissues'] },
+  { id: 'brand_mehrab', name: 'Mehrab', categoryIds: ['cat_wipes'] },
 
   // Baby Care, Baby Formula & Infant Nutrition
   { id: 'brand_johnsons', name: "Johnson's", categoryIds: ['cat_baby_care', 'cat_wipes', 'cat_personal_care'] },
@@ -140,6 +141,7 @@ export const DEFAULT_PRODUCT_BRANDS: DefaultBrandDefinition[] = [
   { id: 'brand_tena', name: 'Tena', categoryIds: ['cat_hygiene'] },
   { id: 'brand_comfrey', name: 'Comfrey', categoryIds: ['cat_hygiene', 'cat_wipes'] },
   { id: 'brand_sanicare', name: 'Sanicare', categoryIds: ['cat_hygiene', 'cat_wipes'] },
+  { id: 'brand_golden_age', name: 'Golden Age', categoryIds: ['cat_hygiene'] },
 
   // Sexual Wellness (Condoms, Lubricants & Intimate Care)
   { id: 'brand_durex', name: 'Durex', categoryIds: ['cat_sexual_wellness'] },

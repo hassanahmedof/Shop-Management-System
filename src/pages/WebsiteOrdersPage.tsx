@@ -18,6 +18,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useAuth } from '../contexts/AuthContext';
 import { useShopData } from '../contexts/ShopDataContext';
 import { useToast } from '../contexts/ToastContext';
+import { useDebouncedValue } from '../hooks/useDebouncedValue';
 import {
   fetchHistoricalWebsiteOrderCounts,
   fetchHistoricalWebsiteOrdersPage,
@@ -115,12 +116,13 @@ export function WebsiteOrdersView({
 
   const [statusFilter, setStatusFilter] = useState<StatusFilter>('All');
   const [searchTerm, setSearchTerm] = useState('');
+  const debouncedSearchTerm = useDebouncedValue(searchTerm, 180);
   const [expandedOrderId, setExpandedOrderId] = useState<string | null>(null);
   const [orderRenderLimit, setOrderRenderLimit] = useState(10);
 
   useEffect(() => {
     setOrderRenderLimit(10);
-  }, [statusFilter, searchTerm]);
+  }, [statusFilter, debouncedSearchTerm]);
   const [onDemandItemsByOrderId, setOnDemandItemsByOrderId] = useState<
     Record<string, WebsiteOrderItem[]>
   >({});
@@ -336,7 +338,7 @@ export function WebsiteOrdersView({
   }, [mergedOrders, historicalCounts]);
 
   const filteredOrders = useMemo(() => {
-    const q = searchTerm.trim().toLowerCase();
+    const q = debouncedSearchTerm.trim().toLowerCase();
     const qDigits = q.replace(/\D/g, '');
     return mergedOrders.filter((order) => {
       if (statusFilter !== 'All' && order.status !== statusFilter) return false;
@@ -353,7 +355,7 @@ export function WebsiteOrdersView({
         (order.items || []).some((item) => item.productName.toLowerCase().includes(q))
       );
     });
-  }, [mergedOrders, statusFilter, searchTerm]);
+  }, [mergedOrders, statusFilter, debouncedSearchTerm]);
 
   const visibleOrders = useMemo(
     () => filteredOrders.slice(0, orderRenderLimit),
@@ -613,10 +615,10 @@ export function WebsiteOrdersView({
             <span>Pending Confirmation</span>
             <Clock className="w-3.5 h-3.5 text-[var(--cm-warning)] shrink-0" />
           </div>
-          <div className="mt-1 text-lg sm:text-xl font-bold font-mono-num tabular-nums text-[var(--cm-text-primary)]">
+          <div className="mt-1 text-base sm:text-xl font-bold font-mono-num tabular-nums text-[var(--cm-text-primary)]">
             {formatNumber(statusCounts.counts['Pending Confirmation'])}
           </div>
-          <div className="mt-0.5 text-[11px] text-[var(--cm-warning)] font-mono-num truncate">
+          <div className="mt-0.5 text-[11px] text-[var(--cm-warning)] font-mono-num tabular-nums whitespace-normal break-words">
             {formatPKR(statusCounts.pendingValue)} COD
           </div>
         </button>
@@ -624,16 +626,16 @@ export function WebsiteOrdersView({
         <button
           type="button"
           onClick={() => setStatusFilter('Confirmed')}
-          className="text-left cm-surface border rounded-xl p-3 sm:p-3.5 hover:border-[var(--cm-accent-border)] transition-colors cursor-pointer"
+          className="text-left cm-surface border rounded-xl p-3 sm:p-3.5 hover:border-[var(--cm-accent-border)] transition-colors cursor-pointer min-w-0"
         >
           <div className="flex items-center justify-between gap-2 text-[11px] font-medium text-[var(--cm-text-muted)]">
             <span>Confirmed</span>
             <CheckCircle2 className="w-3.5 h-3.5 text-[var(--cm-accent-text)] shrink-0" />
           </div>
-          <div className="mt-1 text-lg sm:text-xl font-bold font-mono-num tabular-nums text-[var(--cm-text-primary)]">
+          <div className="mt-1 text-base sm:text-xl font-bold font-mono-num tabular-nums text-[var(--cm-text-primary)]">
             {formatNumber(statusCounts.counts.Confirmed)}
           </div>
-          <div className="mt-0.5 text-[11px] text-[var(--cm-text-muted)] truncate">
+          <div className="mt-0.5 text-[11px] text-[var(--cm-text-muted)] whitespace-normal break-words">
             Ready to dispatch
           </div>
         </button>
@@ -641,16 +643,16 @@ export function WebsiteOrdersView({
         <button
           type="button"
           onClick={() => setStatusFilter('Out for Delivery')}
-          className="text-left cm-surface border rounded-xl p-3 sm:p-3.5 hover:border-[var(--cm-accent-border)] transition-colors cursor-pointer"
+          className="text-left cm-surface border rounded-xl p-3 sm:p-3.5 hover:border-[var(--cm-accent-border)] transition-colors cursor-pointer min-w-0"
         >
           <div className="flex items-center justify-between gap-2 text-[11px] font-medium text-[var(--cm-text-muted)]">
             <span>Out for Delivery</span>
             <Truck className="w-3.5 h-3.5 text-[var(--cm-info)] shrink-0" />
           </div>
-          <div className="mt-1 text-lg sm:text-xl font-bold font-mono-num tabular-nums text-[var(--cm-text-primary)]">
+          <div className="mt-1 text-base sm:text-xl font-bold font-mono-num tabular-nums text-[var(--cm-text-primary)]">
             {formatNumber(statusCounts.counts['Out for Delivery'])}
           </div>
-          <div className="mt-0.5 text-[11px] text-[var(--cm-info)] font-mono-num truncate">
+          <div className="mt-0.5 text-[11px] text-[var(--cm-info)] font-mono-num tabular-nums whitespace-normal break-words">
             {formatPKR(statusCounts.activeFulfillmentValue)} active
           </div>
         </button>
@@ -658,16 +660,16 @@ export function WebsiteOrdersView({
         <button
           type="button"
           onClick={() => setStatusFilter('Delivered')}
-          className="text-left cm-surface border rounded-xl p-3 sm:p-3.5 hover:border-[var(--cm-success-border)] transition-colors cursor-pointer"
+          className="text-left cm-surface border rounded-xl p-3 sm:p-3.5 hover:border-[var(--cm-success-border)] transition-colors cursor-pointer min-w-0"
         >
           <div className="flex items-center justify-between gap-2 text-[11px] font-medium text-[var(--cm-text-muted)]">
             <span>Delivered</span>
             <PackageCheck className="w-3.5 h-3.5 text-[var(--cm-success)] shrink-0" />
           </div>
-          <div className="mt-1 text-lg sm:text-xl font-bold font-mono-num tabular-nums text-[var(--cm-text-primary)]">
+          <div className="mt-1 text-base sm:text-xl font-bold font-mono-num tabular-nums text-[var(--cm-text-primary)]">
             {formatNumber(statusCounts.counts.Delivered)}
           </div>
-          <div className="mt-0.5 text-[11px] text-[var(--cm-success)] font-mono-num truncate">
+          <div className="mt-0.5 text-[11px] text-[var(--cm-success)] font-mono-num tabular-nums whitespace-normal break-words">
             {formatPKR(statusCounts.deliveredValue)} collected
           </div>
         </button>

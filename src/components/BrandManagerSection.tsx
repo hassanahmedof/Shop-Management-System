@@ -1,6 +1,7 @@
 import { Check, Edit3, Plus, Power, Search, Trash2, X } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useToast } from '../contexts/ToastContext';
+import { useDebouncedValue } from '../hooks/useDebouncedValue';
 import {
   createBrand,
   deleteBrand,
@@ -33,13 +34,14 @@ export function BrandManagerSection({
   const { showToast } = useToast();
 
   const [search, setSearch] = useState('');
+  const debouncedSearch = useDebouncedValue(search, 180);
   const [filterCatId, setFilterCatId] = useState('');
   const [statusFilter, setStatusFilter] = useState<'all' | 'active' | 'inactive'>('all');
   const [renderLimit, setRenderLimit] = useState(50);
 
   useEffect(() => {
     setRenderLimit(50);
-  }, [search, filterCatId, statusFilter]);
+  }, [debouncedSearch, filterCatId, statusFilter]);
 
   // Add brand state
   const [showAddForm, setShowAddForm] = useState(false);
@@ -109,7 +111,7 @@ export function BrandManagerSection({
   );
 
   const filteredBrands = useMemo(() => {
-    const q = search.trim().toLowerCase();
+    const q = debouncedSearch.trim().toLowerCase();
     return brands.filter((b) => {
       const active = isBrandActive(b);
       if (statusFilter === 'active' && !active) return false;
@@ -126,7 +128,7 @@ export function BrandManagerSection({
       }
       return true;
     });
-  }, [brands, search, filterCatId, statusFilter, categoryNameMap]);
+  }, [brands, debouncedSearch, filterCatId, statusFilter, categoryNameMap]);
 
   const visibleBrands = useMemo(
     () => filteredBrands.slice(0, renderLimit),

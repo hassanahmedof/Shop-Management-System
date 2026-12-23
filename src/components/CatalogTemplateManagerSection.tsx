@@ -13,6 +13,7 @@ import {
 } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useToast } from '../contexts/ToastContext';
+import { useDebouncedValue } from '../hooks/useDebouncedValue';
 import {
   type CatalogAuditReport,
   createProductTemplate,
@@ -154,6 +155,7 @@ export function CatalogTemplateManagerSection({
   const { showToast } = useToast();
 
   const [search, setSearch] = useState('');
+  const debouncedSearch = useDebouncedValue(search, 180);
   const [filterCatId, setFilterCatId] = useState('');
   const [filterBrandId, setFilterBrandId] = useState('');
   const [statusFilter, setStatusFilter] = useState<
@@ -163,7 +165,7 @@ export function CatalogTemplateManagerSection({
 
   useEffect(() => {
     setRenderLimit(50);
-  }, [search, filterCatId, filterBrandId, statusFilter]);
+  }, [debouncedSearch, filterCatId, filterBrandId, statusFilter]);
 
   const [editorMode, setEditorMode] = useState<'create' | 'edit' | null>(null);
   const [editingId, setEditingId] = useState<string | null>(null);
@@ -232,7 +234,7 @@ export function CatalogTemplateManagerSection({
   }, [editorMode, editingId, form.categoryId, form.brandId, form.name, form.variant, productTemplates]);
 
   const filteredTemplates = useMemo(() => {
-    const tokens = search
+    const tokens = debouncedSearch
       .trim()
       .toLowerCase()
       .split(/\s+/)
@@ -254,7 +256,7 @@ export function CatalogTemplateManagerSection({
         return true;
       })
       .sort((a, b) => a.name.localeCompare(b.name));
-  }, [productTemplates, search, filterCatId, filterBrandId, statusFilter]);
+  }, [productTemplates, debouncedSearch, filterCatId, filterBrandId, statusFilter]);
 
   const visibleTemplates = useMemo(
     () => filteredTemplates.slice(0, renderLimit),

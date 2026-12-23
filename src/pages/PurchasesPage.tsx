@@ -153,17 +153,17 @@ const PurchaseDraftRow = memo(function PurchaseDraftRow({
           aria-expanded={isExpanded}
           className="flex-1 min-w-0 flex items-center justify-between gap-2 text-left cursor-pointer"
         >
-          <div className="flex items-center gap-2 min-w-0">
-            <span className="text-[var(--cm-text-muted)] shrink-0">
+          <div className="flex items-start gap-2 min-w-0 flex-1">
+            <span className="text-[var(--cm-text-muted)] shrink-0 mt-0.5">
               {isExpanded ? (
                 <ChevronDown className="w-4 h-4 text-[var(--cm-accent-text)]" />
               ) : (
                 <ChevronRight className="w-4 h-4" />
               )}
             </span>
-            <div className="min-w-0">
-              <div className="text-xs sm:text-sm font-medium text-[var(--cm-text-primary)] truncate flex items-center gap-1.5">
-                <span className="truncate">
+            <div className="min-w-0 flex-1">
+              <div className="text-xs sm:text-sm font-medium text-[var(--cm-text-primary)] flex flex-wrap items-center gap-x-1.5 gap-y-0.5">
+                <span className="whitespace-normal break-words leading-snug">
                   {selectedProd ? selectedProd.name : 'Select product...'}
                 </span>
                 {rowInlineError && (
@@ -172,7 +172,7 @@ const PurchaseDraftRow = memo(function PurchaseDraftRow({
                   </span>
                 )}
               </div>
-              <div className="text-[11px] text-[var(--cm-text-muted)] font-mono-num tabular-nums truncate">
+              <div className="text-[11px] text-[var(--cm-text-muted)] font-mono-num tabular-nums whitespace-normal break-words leading-snug mt-0.5">
                 {formatNumber(qty)} {displayUnit} ×{' '}
                 {cost > 0 ? formatPKR(cost) : 'Cost required'}
                 {selectedProd && !sellInvalid
@@ -576,10 +576,10 @@ const PurchaseHistoryMobileRow = memo(function PurchaseHistoryMobileRow({
     <CompactExpandableRow
       dimmed={isCancelled}
       title={
-        <span className="flex items-center gap-1.5 truncate">
-          <span className="font-mono-num">{purchase.purchaseNumber}</span>
+        <span className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 whitespace-normal break-words leading-snug">
+          <span className="font-mono-num shrink-0">{purchase.purchaseNumber}</span>
           <span className="text-[var(--cm-text-muted)]">·</span>
-          <span className="truncate font-normal text-[var(--cm-text-secondary)]">
+          <span className="font-normal text-[var(--cm-text-secondary)] whitespace-normal break-words leading-snug">
             {supplierName}
           </span>
         </span>
@@ -607,14 +607,14 @@ const PurchaseHistoryMobileRow = memo(function PurchaseHistoryMobileRow({
                 ? `${formatNumber(item.unitQuantity ?? item.quantity)} ${item.unitName}`
                 : `×${formatNumber(item.quantity)}`;
               return (
-                <div key={item.id} className="flex items-center justify-between gap-2 text-xs">
-                  <span className="truncate text-[var(--cm-text-primary)]">
+                <div key={item.id} className="flex items-start justify-between gap-2 text-xs">
+                  <span className="min-w-0 flex-1 whitespace-normal break-words leading-snug text-[var(--cm-text-primary)]">
                     {item.productName}{' '}
-                    <span className="text-[var(--cm-text-muted)] font-mono-num">
+                    <span className="text-[var(--cm-text-muted)] font-mono-num whitespace-nowrap">
                       ({qtyDisp})
                     </span>
                     {item.expiryDate && (
-                      <span className="ml-1 text-[10px] text-[var(--cm-warning)] font-mono-num">
+                      <span className="ml-1 text-[10px] text-[var(--cm-warning)] font-mono-num whitespace-nowrap">
                         Exp {formatDateDDMMYYYY(item.expiryDate)}
                       </span>
                     )}
@@ -710,7 +710,10 @@ const PurchaseHistoryDesktopRow = memo(function PurchaseHistoryDesktopRow({
         )}
       </td>
       <td className="py-2 px-3 text-[var(--cm-text-primary)]">{supplierName}</td>
-      <td className="py-2 px-3 text-[var(--cm-text-secondary)] max-w-xs truncate" title={summary}>
+      <td
+        className="py-2 px-3 text-[var(--cm-text-secondary)] min-w-[180px] whitespace-normal break-words leading-snug line-clamp-2"
+        title={summary}
+      >
         {summary}
       </td>
       <td className="py-2 px-3 text-right font-mono-num font-semibold text-[var(--cm-text-primary)]">
@@ -2002,10 +2005,10 @@ export function PurchasesPage({
         bodyClassName="p-3.5 sm:p-4"
       >
         <div className="grid grid-cols-2 lg:grid-cols-5 gap-3">
-          <div>
+          <div className="min-w-0">
             <div className="text-[11px] font-medium text-[var(--cm-text-muted)]">Total Owed</div>
             <div
-              className={`text-base sm:text-xl font-bold font-mono-num tabular-nums truncate ${
+              className={`text-sm sm:text-xl font-bold font-mono-num tabular-nums break-words ${
                 supplierStats.totalOwed > 0 ? 'text-[var(--cm-warning)]' : 'text-[var(--cm-success)]'
               }`}
             >
@@ -2016,9 +2019,9 @@ export function PurchasesPage({
             </div>
           </div>
 
-          <div>
+          <div className="min-w-0">
             <div className="text-[11px] font-medium text-[var(--cm-text-muted)]">Supplier Credits</div>
-            <div className="text-base sm:text-xl font-bold font-mono-num tabular-nums text-[var(--cm-info)] truncate">
+            <div className="text-sm sm:text-xl font-bold font-mono-num tabular-nums text-[var(--cm-info)] break-words">
               {formatPKR(supplierStats.totalCredits)}
             </div>
             <div className="text-[11px] text-[var(--cm-text-muted)]">
@@ -2026,9 +2029,9 @@ export function PurchasesPage({
             </div>
           </div>
 
-          <div>
+          <div className="min-w-0">
             <div className="text-[11px] font-medium text-[var(--cm-text-muted)]">With Balance</div>
-            <div className="text-base sm:text-xl font-bold font-mono-num tabular-nums text-[var(--cm-text-primary)]">
+            <div className="text-sm sm:text-xl font-bold font-mono-num tabular-nums text-[var(--cm-text-primary)]">
               {supplierStats.withBalanceCount} / {suppliers.length}
             </div>
             <div className="text-[11px] text-[var(--cm-text-muted)]">
@@ -2036,16 +2039,16 @@ export function PurchasesPage({
             </div>
           </div>
 
-          <div>
+          <div className="min-w-0">
             <div className="text-[11px] font-medium text-[var(--cm-text-muted)]">Total Purchased</div>
-            <div className="text-base sm:text-xl font-bold font-mono-num tabular-nums text-[var(--cm-text-primary)] truncate">
+            <div className="text-sm sm:text-xl font-bold font-mono-num tabular-nums text-[var(--cm-text-primary)] break-words">
               {formatPKR(supplierStats.totalPurchased)}
             </div>
           </div>
 
-          <div>
+          <div className="min-w-0">
             <div className="text-[11px] font-medium text-[var(--cm-text-muted)]">Total Paid</div>
-            <div className="text-base sm:text-xl font-bold font-mono-num tabular-nums text-[var(--cm-success)] truncate">
+            <div className="text-sm sm:text-xl font-bold font-mono-num tabular-nums text-[var(--cm-success)] break-words">
               {formatPKR(supplierStats.totalPaid)}
             </div>
           </div>
@@ -2266,7 +2269,7 @@ export function PurchasesPage({
                           }}
                           className="rounded border-[var(--cm-border-strong)]"
                         />
-                        <span className="truncate">
+                        <span className="min-w-0 whitespace-normal break-words leading-snug">
                           <span className="font-mono-num font-semibold text-[var(--cm-text-primary)]">
                             {c.creditNumber}
                           </span>
@@ -2455,13 +2458,13 @@ export function PurchasesPage({
           </div>
 
           {/* Sticky Bottom Purchase Summary & Save Bar */}
-          <div className="sticky bottom-2 z-20 cm-surface backdrop-blur-md border rounded-xl shadow-md px-3.5 py-2.5 sm:px-4 flex items-center justify-between gap-3">
-            <div className="min-w-0 flex items-center gap-4 sm:gap-6">
+          <div className="sticky bottom-2 z-20 cm-surface backdrop-blur-md border rounded-xl shadow-md px-3.5 py-2.5 sm:px-4 flex flex-wrap items-center justify-between gap-x-3 gap-y-2">
+            <div className="min-w-0 flex flex-wrap items-center gap-x-3 gap-y-1 sm:gap-x-6">
               <div className="min-w-0">
                 <div className="text-[11px] text-[var(--cm-text-muted)] font-mono-num tabular-nums leading-tight">
                   {formatNumber(rows.filter((r) => Boolean(r.productId)).length)} items · Total
                 </div>
-                <div className="text-base sm:text-lg font-bold font-mono-num tabular-nums text-[var(--cm-text-primary)] leading-tight truncate">
+                <div className="text-sm sm:text-lg font-bold font-mono-num tabular-nums text-[var(--cm-text-primary)] leading-tight">
                   {formatPKR(totalPurchaseAmount)}
                 </div>
               </div>
@@ -2822,8 +2825,8 @@ export function PurchasesPage({
                             <div>Credit: {formatPKR(ret.supplierCreditAmount)}</div>
                           </div>
                           {ret.items.map((it, idx) => (
-                            <div key={idx} className="flex justify-between gap-2">
-                              <span className="truncate">
+                            <div key={idx} className="flex items-start justify-between gap-2">
+                              <span className="min-w-0 whitespace-normal break-words leading-snug">
                                 {it.productName} ({formatNumber(it.unitQuantity)} {it.unitName})
                               </span>
                               <span className="font-mono-num shrink-0">{formatPKR(it.lineTotal)}</span>
@@ -2862,8 +2865,10 @@ export function PurchasesPage({
                             {ret.purchaseNumber}
                           </td>
                           <td className="py-2 px-3 text-[var(--cm-text-primary)]">{ret.supplierName}</td>
-                          <td className="py-2 px-3 text-xs text-[var(--cm-text-secondary)] max-w-xs truncate">
-                            {ret.items.map((it) => `${it.productName} (${formatNumber(it.unitQuantity)} ${it.unitName})`).join(', ')}
+                          <td className="py-2 px-3 text-xs text-[var(--cm-text-secondary)] max-w-sm whitespace-normal break-words leading-snug">
+                            <span className="line-clamp-2">
+                              {ret.items.map((it) => `${it.productName} (${formatNumber(it.unitQuantity)} ${it.unitName})`).join(', ')}
+                            </span>
                           </td>
                           <td className="py-2 px-3 text-right font-mono-num text-[var(--cm-text-secondary)]">
                             {formatPKR(ret.payableReductionAmount)}

@@ -4,6 +4,7 @@ import { useEffect, useMemo, useState } from 'react';
 import { CompactExpandableRow } from '../components/CompactSection';
 import { useAuth } from '../contexts/AuthContext';
 import { useShopData } from '../contexts/ShopDataContext';
+import { useDebouncedValue } from '../hooks/useDebouncedValue';
 import {
   fetchAuditLogsByDate,
   fetchAuditLogsCount,
@@ -55,6 +56,7 @@ export function ActivityLogsPage() {
   } = useShopData();
   const [categoryFilter, setCategoryFilter] = useState<ActivityCategory>('all');
   const [searchQuery, setSearchQuery] = useState('');
+  const debouncedSearchQuery = useDebouncedValue(searchQuery, 180);
   const [dateFilter, setDateFilter] = useState('');
   const [visibleLimit, setVisibleLimit] = useState(PAGE_BATCH);
   const [expandedLogId, setExpandedLogId] = useState<string | null>(null);
@@ -189,7 +191,7 @@ export function ActivityLogsPage() {
   }, [enrichedLogs, serverTotalCount]);
 
   const filteredLogs = useMemo(() => {
-    const q = searchQuery.trim().toLowerCase();
+    const q = debouncedSearchQuery.trim().toLowerCase();
     return enrichedLogs.filter(({ log, meta, dateIso }) => {
       if (categoryFilter !== 'all' && meta.category !== categoryFilter) {
         return false;
@@ -203,7 +205,7 @@ export function ActivityLogsPage() {
       }
       return true;
     });
-  }, [enrichedLogs, categoryFilter, dateFilter, searchQuery]);
+  }, [enrichedLogs, categoryFilter, dateFilter, debouncedSearchQuery]);
 
   const visibleLogs = filteredLogs.slice(0, visibleLimit);
   const hasFilters = categoryFilter !== 'all' || Boolean(searchQuery.trim()) || Boolean(dateFilter);

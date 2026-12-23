@@ -111,15 +111,15 @@ const StaffSaleMobileRow = memo(function StaffSaleMobileRow({
       dimmed={isCancelled}
       rowToneClass={isOffline ? 'bg-[var(--cm-warning-soft)]' : ''}
       title={
-        <span className="flex items-center gap-1.5 truncate">
-          <span className="font-mono-num">{sale.saleNumber}</span>
+        <span className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 whitespace-normal break-words leading-snug">
+          <span className="font-mono-num shrink-0">{sale.saleNumber}</span>
           {isWholesale && (
             <span className="px-1.5 py-0.5 rounded bg-[var(--cm-info-soft)] text-[var(--cm-info)] text-[10px] font-semibold uppercase shrink-0">
               Wholesale
             </span>
           )}
           <span className="text-[var(--cm-text-muted)]">·</span>
-          <span className="truncate font-normal text-[var(--cm-text-secondary)]">
+          <span className="font-normal text-[var(--cm-text-secondary)] whitespace-normal break-words leading-snug">
             {sale.items[0]?.productName || `${sale.itemCount} items`}
             {sale.items.length > 1 ? ` +${sale.items.length - 1}` : ''}
           </span>
@@ -156,11 +156,11 @@ const StaffSaleMobileRow = memo(function StaffSaleMobileRow({
             {sale.items.map((item, idx) => (
               <div
                 key={`${sale.id}-item-${idx}`}
-                className="flex items-center justify-between gap-2 text-xs"
+                className="flex items-start justify-between gap-2 text-xs"
               >
-                <span className="truncate text-[var(--cm-text-primary)]">
+                <span className="min-w-0 flex-1 whitespace-normal break-words leading-snug text-[var(--cm-text-primary)]">
                   {item.productName}{' '}
-                  <span className="text-[var(--cm-text-muted)] font-mono-num">
+                  <span className="text-[var(--cm-text-muted)] font-mono-num whitespace-nowrap">
                     ×{formatNumber(item.unitQuantity ?? item.quantity)}
                     {item.unitName ? ` ${item.unitName}` : ''}
                   </span>
@@ -247,7 +247,10 @@ const StaffSaleDesktopRow = memo(function StaffSaleDesktopRow({
       <td className="py-2 px-3 font-mono-num text-xs text-[var(--cm-text-secondary)] whitespace-nowrap">
         {sale.customerWhatsapp || '—'}
       </td>
-      <td className="py-2 px-3 text-[var(--cm-text-secondary)] max-w-xs truncate" title={summaryText}>
+      <td
+        className="py-2 px-3 text-[var(--cm-text-secondary)] min-w-[180px] whitespace-normal break-words leading-snug line-clamp-2"
+        title={summaryText}
+      >
         {summaryText}
       </td>
       <td className="py-2 px-3 text-xs text-[var(--cm-text-muted)]">{sale.paymentMethod}</td>
@@ -1437,9 +1440,9 @@ export function StaffPortalView({ activeSection, onNavigate }: StaffPortalViewPr
         </div>
 
         <div className="grid grid-cols-2 lg:grid-cols-4 gap-2.5 sm:gap-3">
-          <div className="cm-surface border rounded-xl p-3">
+          <div className="cm-surface border rounded-xl p-3 min-w-0">
             <div className="text-[11px] font-medium text-[var(--cm-text-muted)]">My Today&apos;s Sales</div>
-            <div className="mt-0.5 text-base sm:text-lg font-bold font-mono-num tabular-nums text-[var(--cm-text-primary)] truncate">
+            <div className="mt-0.5 text-sm sm:text-lg font-bold font-mono-num tabular-nums text-[var(--cm-text-primary)] break-words">
               {formatPKR(ownStats.todayTotal)}
             </div>
             <div className="mt-0.5 text-[11px] text-[var(--cm-text-muted)] font-mono-num">
@@ -1447,9 +1450,9 @@ export function StaffPortalView({ activeSection, onNavigate }: StaffPortalViewPr
             </div>
           </div>
 
-          <div className="cm-surface border rounded-xl p-3">
+          <div className="cm-surface border rounded-xl p-3 min-w-0">
             <div className="text-[11px] font-medium text-[var(--cm-text-muted)]">My Monthly Sales</div>
-            <div className="mt-0.5 text-base sm:text-lg font-bold font-mono-num tabular-nums text-[var(--cm-text-primary)] truncate">
+            <div className="mt-0.5 text-sm sm:text-lg font-bold font-mono-num tabular-nums text-[var(--cm-text-primary)] break-words">
               {formatPKR(ownStats.monthTotal)}
             </div>
             <div className="mt-0.5 text-[11px] text-[var(--cm-text-muted)] font-mono-num">
@@ -1457,9 +1460,9 @@ export function StaffPortalView({ activeSection, onNavigate }: StaffPortalViewPr
             </div>
           </div>
 
-          <div className="cm-surface border rounded-xl p-3">
+          <div className="cm-surface border rounded-xl p-3 min-w-0">
             <div className="text-[11px] font-medium text-[var(--cm-text-muted)]">My Total Sales</div>
-            <div className="mt-0.5 text-base sm:text-lg font-bold font-mono-num tabular-nums text-[var(--cm-text-primary)] truncate">
+            <div className="mt-0.5 text-sm sm:text-lg font-bold font-mono-num tabular-nums text-[var(--cm-text-primary)] break-words">
               {formatPKR(ownStats.allTotal)}
             </div>
             <div className="mt-0.5 text-[11px] text-[var(--cm-text-muted)] font-mono-num">
@@ -1468,12 +1471,12 @@ export function StaffPortalView({ activeSection, onNavigate }: StaffPortalViewPr
             </div>
           </div>
 
-          <div className="cm-surface border rounded-xl p-3">
+          <div className="cm-surface border rounded-xl p-3 min-w-0">
             <div className="text-[11px] font-medium text-[var(--cm-text-muted)]">Cash vs Online</div>
-            <div className="mt-0.5 text-xs sm:text-sm font-bold font-mono-num tabular-nums text-[var(--cm-text-primary)] truncate">
+            <div className="mt-0.5 text-xs sm:text-sm font-bold font-mono-num tabular-nums text-[var(--cm-text-primary)] break-words">
               Cash: {formatPKR(ownStats.cashTotal)}
             </div>
-            <div className="mt-0.5 text-xs sm:text-sm font-semibold font-mono-num tabular-nums text-[var(--cm-accent-text)] truncate">
+            <div className="mt-0.5 text-xs sm:text-sm font-semibold font-mono-num tabular-nums text-[var(--cm-accent-text)] break-words">
               Online: {formatPKR(ownStats.onlineTotal)}
             </div>
           </div>
@@ -1778,7 +1781,7 @@ export function StaffPortalView({ activeSection, onNavigate }: StaffPortalViewPr
                     {' '}· {formatNumber(draftSummary.totalUnits)} base qty
                   </span>
                 </div>
-                <div className="text-base sm:text-lg font-bold font-mono-num tabular-nums text-[var(--cm-text-primary)] leading-tight truncate">
+                <div className="text-sm sm:text-lg font-bold font-mono-num tabular-nums text-[var(--cm-text-primary)] leading-tight">
                   {formatPKR(draftSummary.totalAmount)}
                 </div>
               </div>
@@ -1854,21 +1857,21 @@ export function StaffPortalView({ activeSection, onNavigate }: StaffPortalViewPr
     return (
       <div className="space-y-4">
         <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5 sm:gap-3">
-          <div className="cm-surface border rounded-xl p-3">
+          <div className="cm-surface border rounded-xl p-3 min-w-0">
             <div className="text-[11px] font-medium text-[var(--cm-text-muted)]">My Daily Sales</div>
-            <div className="mt-0.5 text-base sm:text-lg font-bold font-mono-num tabular-nums text-[var(--cm-text-primary)] truncate">
+            <div className="mt-0.5 text-sm sm:text-lg font-bold font-mono-num tabular-nums text-[var(--cm-text-primary)] break-words">
               {formatPKR(ownStats.todayTotal)}
             </div>
           </div>
-          <div className="cm-surface border rounded-xl p-3">
+          <div className="cm-surface border rounded-xl p-3 min-w-0">
             <div className="text-[11px] font-medium text-[var(--cm-text-muted)]">My Monthly Sales</div>
-            <div className="mt-0.5 text-base sm:text-lg font-bold font-mono-num tabular-nums text-[var(--cm-text-primary)] truncate">
+            <div className="mt-0.5 text-sm sm:text-lg font-bold font-mono-num tabular-nums text-[var(--cm-text-primary)] break-words">
               {formatPKR(ownStats.monthTotal)}
             </div>
           </div>
-          <div className="col-span-2 sm:col-span-1 cm-surface border rounded-xl p-3">
+          <div className="col-span-2 sm:col-span-1 cm-surface border rounded-xl p-3 min-w-0">
             <div className="text-[11px] font-medium text-[var(--cm-text-muted)]">My All-Time Sales</div>
-            <div className="mt-0.5 text-base sm:text-lg font-bold font-mono-num tabular-nums text-[var(--cm-text-primary)] truncate">
+            <div className="mt-0.5 text-sm sm:text-lg font-bold font-mono-num tabular-nums text-[var(--cm-text-primary)] break-words">
               {formatPKR(ownStats.allTotal)}
             </div>
           </div>

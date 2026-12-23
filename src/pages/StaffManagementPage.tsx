@@ -642,28 +642,28 @@ export function StaffManagementPage() {
             {activeStaffCount} Active <span className="text-xs font-normal text-[var(--cm-text-muted)]">/ {staffMembers.length}</span>
           </div>
         </div>
-        <div className="cm-surface border rounded-xl p-3">
+        <div className="cm-surface border rounded-xl p-3 min-w-0">
           <div className="text-[11px] sm:text-xs font-medium text-[var(--cm-text-muted)]">Staff Sales ({periodLabel})</div>
-          <div className="mt-1 text-base sm:text-xl font-bold font-mono-num text-[var(--cm-text-primary)] truncate">
+          <div className="mt-1 text-sm sm:text-xl font-bold font-mono-num tabular-nums text-[var(--cm-text-primary)] break-words">
             {formatPKR(totalStaffRevenue)}
           </div>
         </div>
-        <div className="cm-surface border rounded-xl p-3">
+        <div className="cm-surface border rounded-xl p-3 min-w-0">
           <div className="text-[11px] sm:text-xs font-medium text-[var(--cm-text-muted)]">Staff Bills ({periodLabel})</div>
-          <div className="mt-1 text-base sm:text-xl font-bold font-mono-num text-[var(--cm-text-primary)]">
+          <div className="mt-1 text-sm sm:text-xl font-bold font-mono-num tabular-nums text-[var(--cm-text-primary)]">
             {totalStaffOrders}
           </div>
         </div>
-        <div className="cm-surface border rounded-xl p-3">
+        <div className="cm-surface border rounded-xl p-3 min-w-0">
           <div className="flex items-center justify-between gap-1">
-            <span className="text-[11px] sm:text-xs font-medium text-[var(--cm-text-muted)] truncate">Top ({periodLabel})</span>
+            <span className="text-[11px] sm:text-xs font-medium text-[var(--cm-text-muted)] whitespace-normal leading-snug">Top ({periodLabel})</span>
             <Award className="w-3.5 h-3.5 text-[var(--cm-accent)] shrink-0" />
           </div>
-          <div className="mt-1 text-sm sm:text-base font-bold text-[var(--cm-text-primary)] truncate">
+          <div className="mt-1 text-sm sm:text-base font-bold text-[var(--cm-text-primary)] whitespace-normal break-words leading-snug">
             {bestPerformer ? bestPerformer.member.name : 'No sales yet'}
           </div>
           {bestPerformer && (
-            <div className="text-[11px] font-mono-num text-[var(--cm-accent-text)] font-semibold truncate">
+            <div className="text-[11px] font-mono-num tabular-nums text-[var(--cm-accent-text)] font-semibold whitespace-normal break-words">
               {formatPKR(bestPerformer.periodRevenue)} ({bestPerformer.periodOrders})
             </div>
           )}
@@ -1422,10 +1422,13 @@ export function StaffManagementPage() {
                             </span>
                           )}
                         </td>
-                        <td className="py-2 px-3 font-medium text-[var(--cm-text-primary)] whitespace-nowrap">
+                        <td className="py-2 px-3 font-medium text-[var(--cm-text-primary)] whitespace-normal break-words leading-snug">
                           {formatSaleSellerLabel(sale)}
                         </td>
-                        <td className="py-2 px-3 text-[var(--cm-text-secondary)] max-w-xs truncate" title={summaryText}>
+                        <td
+                          className="py-2 px-3 text-[var(--cm-text-secondary)] min-w-[180px] whitespace-normal break-words leading-snug line-clamp-2"
+                          title={summaryText}
+                        >
                           {summaryText || `${sale.itemCount} items`}
                         </td>
                         <td className="py-2 px-3 text-xs text-[var(--cm-text-secondary)]">{sale.paymentMethod}</td>
@@ -1464,7 +1467,7 @@ export function StaffManagementPage() {
                     key={sale.id}
                     dimmed={isCancelled}
                     title={
-                      <span className="flex items-center gap-1.5 truncate">
+                      <span className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 whitespace-normal break-words leading-snug">
                         <span>{sale.saleNumber} · {formatSaleSellerLabel(sale)}</span>
                         {isWholesale && (
                           <span className="px-1.5 py-0.5 rounded bg-[var(--cm-info-soft)] text-[var(--cm-info)] text-[10px] font-semibold uppercase shrink-0">

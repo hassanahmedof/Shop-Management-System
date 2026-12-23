@@ -454,16 +454,16 @@ export function SearchableSelect({
                       : 'hover:bg-[var(--cm-bg-hover)]'
                   }`}
                 >
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="text-sm font-medium text-[var(--cm-text-primary)] leading-snug flex items-center gap-1.5 min-w-0">
-                      <span className="truncate">
+                  <div className="flex items-start justify-between gap-2">
+                    <span className="text-sm font-medium text-[var(--cm-text-primary)] leading-snug flex items-start gap-1.5 min-w-0 flex-1">
+                      <span className="whitespace-normal break-words leading-snug">
                         {hasQuery ? (
                           <HighlightedText text={opt.label} query={trimmedQuery} />
                         ) : (
                           opt.label
                         )}
                       </span>
-                      {isSelected && <Check className="w-3.5 h-3.5 text-[var(--cm-accent-text)] shrink-0" />}
+                      {isSelected && <Check className="w-3.5 h-3.5 text-[var(--cm-accent-text)] shrink-0 mt-0.5" />}
                     </span>
                     {opt.badge && (
                       <span
@@ -579,7 +579,7 @@ export function SearchableSelect({
           <span className="flex items-center gap-2 min-w-0 flex-1">
             <Search className="w-3.5 h-3.5 text-[var(--cm-text-muted)] shrink-0" />
             <span
-              className={`truncate ${
+              className={`whitespace-normal break-words leading-snug text-left ${
                 hasRealSelection || (value === '' && emptyOptionLabel)
                   ? 'text-[var(--cm-text-primary)] font-medium'
                   : 'text-[var(--cm-text-muted)]'

@@ -2578,7 +2578,7 @@ export function ProductFormModal({
                                   className="cm-input w-full px-2 py-1.5 text-xs border rounded-md font-mono-num"
                                 />
                                 {perBaseBuy > 0 && (
-                                  <div className="text-[10px] text-[var(--cm-text-muted)] font-mono-num mt-0.5 truncate">
+                                  <div className="text-[10px] text-[var(--cm-text-muted)] font-mono-num mt-0.5 whitespace-normal break-words leading-snug">
                                     {formatPKR(perBaseBuy, perBaseBuy % 1 !== 0)}/{form.baseUnit}
                                   </div>
                                 )}
@@ -2616,7 +2616,7 @@ export function ProductFormModal({
                                   }`}
                                 />
                                 {perBaseSale > 0 && (
-                                  <div className="text-[10px] text-[var(--cm-accent-text)] font-mono-num mt-0.5 truncate">
+                                  <div className="text-[10px] text-[var(--cm-accent-text)] font-mono-num mt-0.5 whitespace-normal break-words leading-snug">
                                     {formatPKR(perBaseSale)}/{form.baseUnit}
                                   </div>
                                 )}
@@ -2656,7 +2656,7 @@ export function ProductFormModal({
                                   }`}
                                 />
                                 {perBaseWhole > 0 && (
-                                  <div className="text-[10px] text-[var(--cm-text-muted)] font-mono-num mt-0.5 truncate">
+                                  <div className="text-[10px] text-[var(--cm-text-muted)] font-mono-num mt-0.5 whitespace-normal break-words leading-snug">
                                     {formatPKR(perBaseWhole)}/{form.baseUnit}
                                   </div>
                                 )}
@@ -3026,7 +3026,7 @@ export function ProductFormModal({
                             onChange={(e) =>
                               setForm({ ...form, openingStockUnit: e.target.value })
                             }
-                            className="cm-input px-1.5 py-2 text-xs border rounded-lg max-w-[96px]"
+                            className="cm-input px-1.5 py-2 text-xs border rounded-lg max-w-[140px]"
                           >
                             <option value={form.baseUnit}>{form.baseUnit}</option>
                             {form.packagingUnits

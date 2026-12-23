@@ -6,6 +6,7 @@ import { SearchableSelect, type SearchableSelectOption } from '../components/Sea
 import { useAuth } from '../contexts/AuthContext';
 import { useShopData } from '../contexts/ShopDataContext';
 import { useToast } from '../contexts/ToastContext';
+import { useDebouncedValue } from '../hooks/useDebouncedValue';
 import {
   fetchStockAdjustmentsCount,
   fetchStockAdjustmentsPage,
@@ -106,6 +107,7 @@ export function StockAdjustmentsPage() {
   const [success, setSuccess] = useState<string | null>(null);
 
   const [search, setSearch] = useState('');
+  const debouncedSearch = useDebouncedValue(search, 180);
   const [filterType, setFilterType] = useState<'' | AdjustmentType>('');
   const [expandedAdjId, setExpandedAdjId] = useState<string | null>(null);
   const [expandedWithdrawalId, setExpandedWithdrawalId] = useState<string | null>(null);
@@ -114,7 +116,7 @@ export function StockAdjustmentsPage() {
 
   useEffect(() => {
     setRenderLimit(10);
-  }, [search, filterType]);
+  }, [debouncedSearch, filterType]);
 
   const [olderAdjustments, setOlderAdjustments] = useState<StockAdjustment[]>([]);
   const [olderCursor, setOlderCursor] = useState<QueryDocumentSnapshot | null>(null);
@@ -371,13 +373,13 @@ export function StockAdjustmentsPage() {
   };
 
   const filteredAdjustments = useMemo(() => {
-    const q = search.trim().toLowerCase();
+    const q = debouncedSearch.trim().toLowerCase();
     return combinedAdjustments.filter((a) => {
       if (filterType && a.adjustmentType !== filterType) return false;
       if (q && !`${a.productName} ${a.reason} ${a.notes}`.toLowerCase().includes(q)) return false;
       return true;
     });
-  }, [combinedAdjustments, search, filterType]);
+  }, [combinedAdjustments, debouncedSearch, filterType]);
 
   const visibleAdjustments = useMemo(
     () => filteredAdjustments.slice(0, renderLimit),

@@ -241,8 +241,8 @@ const CompactSaleRow = memo(function CompactSaleRow({
               {rowNumber}.
             </span>
             <div className="min-w-0 flex-1">
-              <div className="flex items-center gap-1.5 min-w-0">
-                <span className="text-sm font-medium text-[var(--cm-text-primary)] truncate">
+              <div className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 min-w-0">
+                <span className="text-sm font-medium text-[var(--cm-text-primary)] whitespace-normal break-words leading-snug">
                   {item.name}
                 </span>
                 {wholesaleRuleHint && (
@@ -257,7 +257,7 @@ const CompactSaleRow = memo(function CompactSaleRow({
                 )}
               </div>
               {hasRuleIssue && (
-                <div className="text-[11px] font-medium text-[var(--cm-danger)] truncate">
+                <div className="text-[11px] font-medium text-[var(--cm-danger)] whitespace-normal break-words leading-snug">
                   {item.ruleError || `Wholesale price missing for ${selectedUnitLabel}`}
                 </div>
               )}
@@ -303,7 +303,7 @@ const CompactSaleRow = memo(function CompactSaleRow({
                 aria-label={`Quick unit for ${item.name}`}
                 value={selectedUnitLabel}
                 onChange={(e) => onChangeUnit(item.key, e.target.value)}
-                className="cm-input px-1.5 py-1 text-[11px] font-sans border rounded-md cursor-pointer max-w-[84px]"
+                className="cm-input px-1.5 py-1 text-[11px] font-sans border rounded-md cursor-pointer max-w-[140px]"
               >
                 {allowedUnits.map((u) => (
                   <option key={u.unitName} value={u.unitName}>
@@ -312,7 +312,7 @@ const CompactSaleRow = memo(function CompactSaleRow({
                 ))}
               </select>
             ) : (
-              <span className="text-[11px] text-[var(--cm-text-muted)] truncate max-w-[64px]">
+              <span className="text-[11px] text-[var(--cm-text-muted)] whitespace-normal break-words">
                 {selectedUnitLabel}
               </span>
             )}
@@ -350,36 +350,38 @@ const CompactSaleRow = memo(function CompactSaleRow({
       ) : (
         /* Mobile Compact Collapsed Cart Card (Inline - / + Stepper) */
         <div className="px-2.5 py-2 space-y-1.5">
-          <div className="flex items-center justify-between gap-1.5">
+          <div className="flex items-start justify-between gap-1.5">
             <button
               type="button"
               onClick={() => onToggleExpand(item.key)}
               aria-expanded={isExpanded}
-              className="flex-1 min-w-0 flex items-center gap-1.5 text-left cursor-pointer py-0.5"
+              className="flex-1 min-w-0 flex items-start gap-1.5 text-left cursor-pointer py-0.5"
             >
-              <span className="text-[var(--cm-text-muted)] shrink-0">
+              <span className="text-[var(--cm-text-muted)] shrink-0 mt-0.5">
                 {isExpanded ? (
                   <ChevronDown className="w-4 h-4 text-[var(--cm-accent-text)]" />
                 ) : (
                   <ChevronRight className="w-4 h-4" />
                 )}
               </span>
-              <span className="text-[11px] font-mono-num text-[var(--cm-text-muted)] shrink-0">
+              <span className="text-[11px] font-mono-num text-[var(--cm-text-muted)] shrink-0 mt-0.5">
                 {rowNumber}.
               </span>
-              <span className="text-xs font-semibold text-[var(--cm-text-primary)] truncate">
-                {item.name}
-              </span>
-              {wholesaleRuleHint && (
-                <span className="px-1.5 py-0.2 rounded text-[10px] font-mono-num bg-[var(--cm-accent-soft)] text-[var(--cm-accent-text)] whitespace-nowrap shrink-0">
-                  {wholesaleRuleHint}
+              <div className="min-w-0 flex-1 flex flex-wrap items-center gap-x-1.5 gap-y-0.5">
+                <span className="text-xs font-semibold text-[var(--cm-text-primary)] whitespace-normal break-words leading-snug">
+                  {item.name}
                 </span>
-              )}
-              {exceedsStock && (
-                <span className="text-[10px] font-semibold text-[var(--cm-danger)] whitespace-nowrap shrink-0">
-                  · Low ({formatNumber(item.currentStock)})
-                </span>
-              )}
+                {wholesaleRuleHint && (
+                  <span className="px-1.5 py-0.2 rounded text-[10px] font-mono-num bg-[var(--cm-accent-soft)] text-[var(--cm-accent-text)] whitespace-nowrap shrink-0">
+                    {wholesaleRuleHint}
+                  </span>
+                )}
+                {exceedsStock && (
+                  <span className="text-[10px] font-semibold text-[var(--cm-danger)] whitespace-nowrap shrink-0">
+                    · Low ({formatNumber(item.currentStock)})
+                  </span>
+                )}
+              </div>
             </button>
 
             <button
@@ -417,7 +419,7 @@ const CompactSaleRow = memo(function CompactSaleRow({
                   aria-label={`Mobile quick unit for ${item.name}`}
                   value={selectedUnitLabel}
                   onChange={(e) => onChangeUnit(item.key, e.target.value)}
-                  className="cm-input min-h-[30px] px-1.5 py-0.5 text-[11px] font-medium border rounded-md max-w-[78px]"
+                  className="cm-input min-h-[30px] px-1.5 py-0.5 text-[11px] font-medium border rounded-md max-w-[140px]"
                 >
                   {allowedUnits.map((u) => (
                     <option key={u.unitName} value={u.unitName}>

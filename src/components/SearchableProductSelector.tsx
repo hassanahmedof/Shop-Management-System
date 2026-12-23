@@ -485,7 +485,7 @@ export function SearchableProductSelector({
                   }`}
                 >
                   <div className="flex items-start justify-between gap-2">
-                    <span className="text-sm font-medium text-[var(--cm-text-primary)] leading-snug">
+                    <span className="text-sm font-medium text-[var(--cm-text-primary)] whitespace-normal break-words leading-snug min-w-0 flex-1">
                       <HighlightedText text={item.name} query={trimmedQuery} />
                       {item.bottleSize && (
                         <span className="ml-1.5 text-[11px] font-mono-num text-[var(--cm-text-muted)]">
@@ -586,7 +586,7 @@ export function SearchableProductSelector({
             <span className="flex items-center gap-2 min-w-0 flex-1">
               <Search className="w-4 h-4 text-[var(--cm-text-muted)] shrink-0" />
               <span
-                className={`truncate ${
+                className={`whitespace-normal break-words leading-snug text-left ${
                   (selectedItem || (selectedProductId && selectedFallbackLabel)) && mode === 'inline'
                     ? 'text-[var(--cm-text-primary)] font-medium'
                     : 'text-[var(--cm-text-muted)]'

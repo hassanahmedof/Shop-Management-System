@@ -17,6 +17,7 @@ import { CompactExpandableRow, CompactSection } from '../components/CompactSecti
 import { SearchableSelect, type SearchableSelectOption } from '../components/SearchableSelect';
 import { useAuth } from '../contexts/AuthContext';
 import { useShopData } from '../contexts/ShopDataContext';
+import { useDebouncedValue } from '../hooks/useDebouncedValue';
 import { fetchYearTotalsUnfiltered } from '../services/ledgerQueryService';
 import { computeTopActivityValues } from '../services/recordSearchService';
 import type { PaymentMethod, SaleType } from '../types/shop';
@@ -94,6 +95,7 @@ export function AnalyticsPage() {
   const [paymentMethod, setPaymentMethod] = useState<'' | PaymentMethod>('');
   const [saleTypeFilter, setSaleTypeFilter] = useState<'' | SaleType>('');
   const [search, setSearch] = useState('');
+  const debouncedSearch = useDebouncedValue(search, 180);
   const [tableRenderLimit, setTableRenderLimit] = useState(10);
   const [insightView, setInsightView] = useState<
     'topQty' | 'topRev' | 'topProfit' | 'highMargin' | 'slow' | 'noSales' | 'declining'
@@ -101,7 +103,7 @@ export function AnalyticsPage() {
 
   useEffect(() => {
     setTableRenderLimit(10);
-  }, [fromDate, toDate, productId, categoryId, brandId, supplierId, staffId, paymentMethod, saleTypeFilter, search]);
+  }, [fromDate, toDate, productId, categoryId, brandId, supplierId, staffId, paymentMethod, saleTypeFilter, debouncedSearch]);
 
   // Monthly / Yearly Comparison Controls
   const [selectedMonth, setSelectedMonth] = useState(() => getMonthKey(todayIso));
@@ -298,11 +300,11 @@ export function AnalyticsPage() {
   );
 
   const filteredTableRows = useMemo(() => {
-    const q = search.trim().toLowerCase();
+    const q = debouncedSearch.trim().toLowerCase();
     return perf.rows.filter((r) =>
       q ? `${r.productName} ${r.categoryName} ${r.brandName}`.toLowerCase().includes(q) : true
     );
-  }, [perf.rows, search]);
+  }, [perf.rows, debouncedSearch]);
 
   const visibleTableRows = useMemo(
     () => filteredTableRows.slice(0, tableRenderLimit),
@@ -921,34 +923,34 @@ export function AnalyticsPage() {
 
       {/* Retail vs Wholesale & Customer Receivables Summary Strip */}
       <section className="grid grid-cols-2 lg:grid-cols-4 gap-2.5">
-        <div className="cm-surface border rounded-xl p-3 space-y-0.5">
+        <div className="cm-surface border rounded-xl p-3 space-y-0.5 min-w-0">
           <div className="text-[11px] font-medium text-[var(--cm-text-muted)]">
             Retail Channel ({channelReceivablesSummary.retailBills} bills)
           </div>
-          <div className="text-sm sm:text-base font-bold font-mono-num text-[var(--cm-text-primary)] truncate">
+          <div className="text-sm sm:text-base font-bold font-mono-num tabular-nums text-[var(--cm-text-primary)] break-words">
             {formatPKR(channelReceivablesSummary.retailRevenue)}
           </div>
-          <div className="text-[11px] font-mono-num text-[var(--cm-success)] truncate">
+          <div className="text-[11px] font-mono-num tabular-nums text-[var(--cm-success)] whitespace-normal break-words">
             Gross Profit: {formatPKR(channelReceivablesSummary.retailProfit)}
           </div>
         </div>
-        <div className="cm-surface border rounded-xl p-3 space-y-0.5">
+        <div className="cm-surface border rounded-xl p-3 space-y-0.5 min-w-0">
           <div className="text-[11px] font-medium text-[var(--cm-text-muted)]">
             Wholesale Channel ({channelReceivablesSummary.wholesaleBills} bills)
           </div>
-          <div className="text-sm sm:text-base font-bold font-mono-num text-[var(--cm-text-primary)] truncate">
+          <div className="text-sm sm:text-base font-bold font-mono-num tabular-nums text-[var(--cm-text-primary)] break-words">
             {formatPKR(channelReceivablesSummary.wholesaleRevenue)}
           </div>
-          <div className="text-[11px] font-mono-num text-[var(--cm-success)] truncate">
+          <div className="text-[11px] font-mono-num tabular-nums text-[var(--cm-success)] whitespace-normal break-words">
             Gross Profit: {formatPKR(channelReceivablesSummary.wholesaleProfit)}
           </div>
         </div>
-        <div className="cm-surface border rounded-xl p-3 space-y-0.5">
+        <div className="cm-surface border rounded-xl p-3 space-y-0.5 min-w-0">
           <div className="text-[11px] font-medium text-[var(--cm-text-muted)]">
             Customer Receivables (Open)
           </div>
           <div
-            className={`text-sm sm:text-base font-bold font-mono-num truncate ${
+            className={`text-sm sm:text-base font-bold font-mono-num tabular-nums break-words ${
               channelReceivablesSummary.totalReceivables > 0
                 ? 'text-[var(--cm-warning)]'
                 : 'text-[var(--cm-success)]'
@@ -956,18 +958,18 @@ export function AnalyticsPage() {
           >
             {formatPKR(channelReceivablesSummary.totalReceivables)}
           </div>
-          <div className="text-[11px] font-mono-num text-[var(--cm-text-muted)] truncate">
+          <div className="text-[11px] font-mono-num tabular-nums text-[var(--cm-text-muted)] whitespace-normal break-words">
             Period credit due: {formatPKR(channelReceivablesSummary.periodBalanceDue)}
           </div>
         </div>
-        <div className="cm-surface border rounded-xl p-3 space-y-0.5">
+        <div className="cm-surface border rounded-xl p-3 space-y-0.5 min-w-0">
           <div className="text-[11px] font-medium text-[var(--cm-text-muted)]">
             Customer Collections (Period)
           </div>
-          <div className="text-sm sm:text-base font-bold font-mono-num text-[var(--cm-accent-text)] truncate">
+          <div className="text-sm sm:text-base font-bold font-mono-num tabular-nums text-[var(--cm-accent-text)] break-words">
             {formatPKR(channelReceivablesSummary.collectionsInPeriod)}
           </div>
-          <div className="text-[11px] text-[var(--cm-text-muted)] truncate">
+          <div className="text-[11px] text-[var(--cm-text-muted)] whitespace-normal break-words">
             Cash flow only · not double-counted in sales
           </div>
         </div>
@@ -1579,9 +1581,9 @@ export function AnalyticsPage() {
             </div>
 
             <div className="grid grid-cols-2 lg:grid-cols-4 gap-2.5">
-              <div className="border border-[var(--cm-border)] bg-[var(--cm-bg-subtle)] rounded-lg p-3 space-y-1">
+              <div className="border border-[var(--cm-border)] bg-[var(--cm-bg-subtle)] rounded-lg p-3 space-y-1 min-w-0">
                 <div className="text-[11px] text-[var(--cm-text-muted)]">Total Sales</div>
-                <div className="text-base sm:text-lg font-bold font-mono-num text-[var(--cm-text-primary)] truncate">
+                <div className="text-sm sm:text-lg font-bold font-mono-num tabular-nums text-[var(--cm-text-primary)] break-words">
                   {formatPKR(monthlyComp.currentSales)}
                 </div>
                 <div className="flex flex-wrap items-center justify-between gap-1 text-[11px]">
@@ -1601,9 +1603,9 @@ export function AnalyticsPage() {
                 </div>
               </div>
 
-              <div className="border border-[var(--cm-border)] bg-[var(--cm-bg-subtle)] rounded-lg p-3 space-y-1">
+              <div className="border border-[var(--cm-border)] bg-[var(--cm-bg-subtle)] rounded-lg p-3 space-y-1 min-w-0">
                 <div className="text-[11px] text-[var(--cm-text-muted)]">Net Profit</div>
-                <div className="text-base sm:text-lg font-bold font-mono-num text-[var(--cm-text-primary)] truncate">
+                <div className="text-sm sm:text-lg font-bold font-mono-num tabular-nums text-[var(--cm-text-primary)] break-words">
                   {formatPKR(monthlyComp.currentProfit)}
                 </div>
                 <div className="flex flex-wrap items-center justify-between gap-1 text-[11px]">
@@ -1618,9 +1620,9 @@ export function AnalyticsPage() {
                 </div>
               </div>
 
-              <div className="border border-[var(--cm-border)] bg-[var(--cm-bg-subtle)] rounded-lg p-3 space-y-1">
+              <div className="border border-[var(--cm-border)] bg-[var(--cm-bg-subtle)] rounded-lg p-3 space-y-1 min-w-0">
                 <div className="text-[11px] text-[var(--cm-text-muted)]">Total Expenses</div>
-                <div className="text-base sm:text-lg font-bold font-mono-num text-[var(--cm-text-primary)] truncate">
+                <div className="text-sm sm:text-lg font-bold font-mono-num tabular-nums text-[var(--cm-text-primary)] break-words">
                   {formatPKR(monthlyComp.currentExpenses)}
                 </div>
                 <div className="flex flex-wrap items-center justify-between gap-1 text-[11px]">
@@ -1631,9 +1633,9 @@ export function AnalyticsPage() {
                 </div>
               </div>
 
-              <div className="border border-[var(--cm-border)] bg-[var(--cm-bg-subtle)] rounded-lg p-3 space-y-1">
+              <div className="border border-[var(--cm-border)] bg-[var(--cm-bg-subtle)] rounded-lg p-3 space-y-1 min-w-0">
                 <div className="text-[11px] text-[var(--cm-text-muted)]">Purchases & Units</div>
-                <div className="text-base sm:text-lg font-bold font-mono-num text-[var(--cm-text-primary)] truncate">
+                <div className="text-sm sm:text-lg font-bold font-mono-num tabular-nums text-[var(--cm-text-primary)] break-words">
                   {formatPKR(monthlyComp.currentPurchases)}
                 </div>
                 <div className="text-[11px] text-[var(--cm-text-muted)] font-mono-num">
@@ -1687,30 +1689,30 @@ export function AnalyticsPage() {
             </div>
 
             <div className="grid grid-cols-2 lg:grid-cols-4 gap-2.5">
-              <div className="border border-[var(--cm-border)] bg-[var(--cm-bg-subtle)] rounded-lg p-3">
+              <div className="border border-[var(--cm-border)] bg-[var(--cm-bg-subtle)] rounded-lg p-3 min-w-0">
                 <div className="text-[11px] text-[var(--cm-text-muted)]">Annual Sales</div>
-                <div className="text-base sm:text-lg font-bold font-mono-num text-[var(--cm-text-primary)] truncate">{formatPKR(yearlyComp.currentSales)}</div>
+                <div className="text-sm sm:text-lg font-bold font-mono-num tabular-nums text-[var(--cm-text-primary)] break-words">{formatPKR(yearlyComp.currentSales)}</div>
                 <div className="text-[11px] text-[var(--cm-text-muted)] font-mono-num">
                   Prev: {formatPKR(yearlyComp.previousSales)} · {formatGrowth(yearlyComp.revenueGrowthPct)}
                 </div>
               </div>
-              <div className="border border-[var(--cm-border)] bg-[var(--cm-bg-subtle)] rounded-lg p-3">
+              <div className="border border-[var(--cm-border)] bg-[var(--cm-bg-subtle)] rounded-lg p-3 min-w-0">
                 <div className="text-[11px] text-[var(--cm-text-muted)]">Annual Net Profit</div>
-                <div className="text-base sm:text-lg font-bold font-mono-num text-[var(--cm-text-primary)] truncate">{formatPKR(yearlyComp.currentProfit)}</div>
+                <div className="text-sm sm:text-lg font-bold font-mono-num tabular-nums text-[var(--cm-text-primary)] break-words">{formatPKR(yearlyComp.currentProfit)}</div>
                 <div className="text-[11px] text-[var(--cm-text-muted)] font-mono-num">
                   Prev: {formatPKR(yearlyComp.previousProfit)} · {formatGrowth(yearlyComp.profitGrowthPct)}
                 </div>
               </div>
-              <div className="border border-[var(--cm-border)] bg-[var(--cm-bg-subtle)] rounded-lg p-3">
+              <div className="border border-[var(--cm-border)] bg-[var(--cm-bg-subtle)] rounded-lg p-3 min-w-0">
                 <div className="text-[11px] text-[var(--cm-text-muted)]">Annual Expenses</div>
-                <div className="text-base sm:text-lg font-bold font-mono-num text-[var(--cm-text-primary)] truncate">{formatPKR(yearlyComp.currentExpenses)}</div>
+                <div className="text-sm sm:text-lg font-bold font-mono-num tabular-nums text-[var(--cm-text-primary)] break-words">{formatPKR(yearlyComp.currentExpenses)}</div>
                 <div className="text-[11px] text-[var(--cm-text-muted)] font-mono-num">
                   Prev: {formatPKR(yearlyComp.previousExpenses)} · {formatGrowth(yearlyComp.expenseGrowthPct)}
                 </div>
               </div>
-              <div className="border border-[var(--cm-border)] bg-[var(--cm-bg-subtle)] rounded-lg p-3">
+              <div className="border border-[var(--cm-border)] bg-[var(--cm-bg-subtle)] rounded-lg p-3 min-w-0">
                 <div className="text-[11px] text-[var(--cm-text-muted)]">Annual Purchases</div>
-                <div className="text-base sm:text-lg font-bold font-mono-num text-[var(--cm-text-primary)] truncate">{formatPKR(yearlyComp.currentPurchases)}</div>
+                <div className="text-sm sm:text-lg font-bold font-mono-num tabular-nums text-[var(--cm-text-primary)] break-words">{formatPKR(yearlyComp.currentPurchases)}</div>
                 <div className="text-[11px] text-[var(--cm-text-muted)] font-mono-num">
                   Units Sold: {formatNumber(yearlyComp.currentUnitsSold)}
                 </div>

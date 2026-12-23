@@ -599,21 +599,21 @@ export function ExpensesPage() {
     <div className="space-y-4">
       {/* Daily, Monthly, Yearly Expense Totals */}
       <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5 sm:gap-3">
-        <div className="cm-surface border rounded-xl p-3">
+        <div className="cm-surface border rounded-xl p-3 min-w-0">
           <div className="text-[11px] font-medium text-[var(--cm-text-muted)]">Daily Expenses (Today)</div>
-          <div className="mt-0.5 text-base sm:text-lg font-bold font-mono-num tabular-nums text-[var(--cm-text-primary)] truncate">
+          <div className="mt-0.5 text-sm sm:text-lg font-bold font-mono-num tabular-nums text-[var(--cm-text-primary)] break-words">
             {formatPKR(totals.daily)}
           </div>
         </div>
-        <div className="cm-surface border rounded-xl p-3">
+        <div className="cm-surface border rounded-xl p-3 min-w-0">
           <div className="text-[11px] font-medium text-[var(--cm-text-muted)]">Monthly Expenses</div>
-          <div className="mt-0.5 text-base sm:text-lg font-bold font-mono-num tabular-nums text-[var(--cm-text-primary)] truncate">
+          <div className="mt-0.5 text-sm sm:text-lg font-bold font-mono-num tabular-nums text-[var(--cm-text-primary)] break-words">
             {formatPKR(totals.monthly)}
           </div>
         </div>
-        <div className="col-span-2 sm:col-span-1 cm-surface border rounded-xl p-3">
+        <div className="col-span-2 sm:col-span-1 cm-surface border rounded-xl p-3 min-w-0">
           <div className="text-[11px] font-medium text-[var(--cm-text-muted)]">Yearly Expenses</div>
-          <div className="mt-0.5 text-base sm:text-lg font-bold font-mono-num tabular-nums text-[var(--cm-text-primary)] truncate">
+          <div className="mt-0.5 text-sm sm:text-lg font-bold font-mono-num tabular-nums text-[var(--cm-text-primary)] break-words">
             {formatPKR(totals.yearly)}
           </div>
         </div>

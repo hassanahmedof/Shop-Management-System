@@ -244,15 +244,15 @@ const SalesHistoryMobileRow = memo(function SalesHistoryMobileRow({
     <CompactExpandableRow
       dimmed={isCancelled}
       title={
-        <span className="flex items-center gap-1.5 truncate">
-          <span className="font-mono-num">{sale.saleNumber}</span>
+        <span className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 whitespace-normal break-words leading-snug">
+          <span className="font-mono-num shrink-0">{sale.saleNumber}</span>
           {effectiveType === 'wholesale' && (
             <span className="px-1.5 py-0.5 rounded bg-[var(--cm-info-soft)] text-[var(--cm-info)] text-[10px] font-semibold uppercase shrink-0">
               Wholesale
             </span>
           )}
           <span className="text-[var(--cm-text-muted)]">·</span>
-          <span className="truncate font-normal text-[var(--cm-text-secondary)]">
+          <span className="font-normal text-[var(--cm-text-secondary)] whitespace-normal break-words leading-snug">
             {firstProduct}
             {extraCount}
           </span>
@@ -282,10 +282,10 @@ const SalesHistoryMobileRow = memo(function SalesHistoryMobileRow({
               </div>
             ) : (
               items.map((item) => (
-                <div key={item.id} className="flex items-center justify-between gap-2 text-xs">
-                  <span className="truncate text-[var(--cm-text-primary)]">
+                <div key={item.id} className="flex items-start justify-between gap-2 text-xs">
+                  <span className="min-w-0 flex-1 whitespace-normal break-words leading-snug text-[var(--cm-text-primary)]">
                     {item.productName}{' '}
-                    <span className="text-[var(--cm-text-muted)] font-mono-num">
+                    <span className="text-[var(--cm-text-muted)] font-mono-num whitespace-nowrap">
                       ×{formatSaleItemQty(item)}
                     </span>
                   </span>
@@ -416,19 +416,19 @@ const SalesHistoryDesktopRow = memo(function SalesHistoryDesktopRow({
           {effectiveType}
         </span>
       </td>
-      <td className="py-2 px-3 text-xs text-[var(--cm-text-primary)] max-w-[160px]">
-        <div className="truncate font-medium">{customerLabel}</div>
+      <td className="py-2 px-3 text-xs text-[var(--cm-text-primary)] min-w-[140px]">
+        <div className="whitespace-normal break-words leading-snug font-medium">{customerLabel}</div>
         {whatsappLabel && (
-          <div className="text-[10px] font-mono-num text-[var(--cm-text-muted)] truncate">
+          <div className="text-[10px] font-mono-num text-[var(--cm-text-muted)] whitespace-nowrap">
             {whatsappLabel}
           </div>
         )}
       </td>
-      <td className="py-2 px-3 text-xs text-[var(--cm-text-secondary)] whitespace-nowrap">
+      <td className="py-2 px-3 text-xs text-[var(--cm-text-secondary)] whitespace-normal break-words leading-snug">
         {formatSaleSellerLabel(sale)}
       </td>
       <td
-        className="py-2 px-3 text-xs text-[var(--cm-text-secondary)] max-w-xs truncate"
+        className="py-2 px-3 text-xs text-[var(--cm-text-secondary)] min-w-[180px] whitespace-normal break-words leading-snug line-clamp-2"
         title={productsSummary}
       >
         {productsSummary}
@@ -551,10 +551,10 @@ const CustomerListRow = memo(function CustomerListRow({
     <CompactExpandableRow
       dimmed={customer.isActive === false}
       title={
-        <span className="flex items-center gap-1.5 truncate">
-          <span className="truncate">{customer.name}</span>
+        <span className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 whitespace-normal break-words leading-snug">
+          <span className="whitespace-normal break-words leading-snug">{customer.name}</span>
           {customer.isActive === false && (
-            <span className="px-1.5 py-0.5 rounded bg-[var(--cm-bg-subtle)] text-[var(--cm-text-muted)] text-[10px] font-semibold">
+            <span className="px-1.5 py-0.5 rounded bg-[var(--cm-bg-subtle)] text-[var(--cm-text-muted)] text-[10px] font-semibold shrink-0">
               Inactive
             </span>
           )}
@@ -2783,21 +2783,21 @@ export function SalesPage() {
     <div className="space-y-4">
       {/* Daily / Monthly / Yearly Sales Totals */}
       <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5 sm:gap-3">
-        <div className="cm-surface border rounded-xl p-3">
+        <div className="cm-surface border rounded-xl p-3 min-w-0">
           <div className="text-[11px] font-medium text-[var(--cm-text-muted)]">Daily Sales (Today)</div>
-          <div className="mt-0.5 text-base sm:text-lg font-bold font-mono-num tabular-nums text-[var(--cm-text-primary)] truncate">
+          <div className="mt-0.5 text-sm sm:text-lg font-bold font-mono-num tabular-nums text-[var(--cm-text-primary)] break-words">
             {formatPKR(salesTotals.daily)}
           </div>
         </div>
-        <div className="cm-surface border rounded-xl p-3">
+        <div className="cm-surface border rounded-xl p-3 min-w-0">
           <div className="text-[11px] font-medium text-[var(--cm-text-muted)]">Monthly Sales</div>
-          <div className="mt-0.5 text-base sm:text-lg font-bold font-mono-num tabular-nums text-[var(--cm-text-primary)] truncate">
+          <div className="mt-0.5 text-sm sm:text-lg font-bold font-mono-num tabular-nums text-[var(--cm-text-primary)] break-words">
             {formatPKR(salesTotals.monthly)}
           </div>
         </div>
-        <div className="col-span-2 sm:col-span-1 cm-surface border rounded-xl p-3">
+        <div className="col-span-2 sm:col-span-1 cm-surface border rounded-xl p-3 min-w-0">
           <div className="text-[11px] font-medium text-[var(--cm-text-muted)]">Yearly Sales</div>
-          <div className="mt-0.5 text-base sm:text-lg font-bold font-mono-num tabular-nums text-[var(--cm-text-primary)] truncate">
+          <div className="mt-0.5 text-sm sm:text-lg font-bold font-mono-num tabular-nums text-[var(--cm-text-primary)] break-words">
             {formatPKR(salesTotals.yearly)}
           </div>
         </div>
@@ -3272,7 +3272,7 @@ export function SalesPage() {
                     · {formatNumber(draftTotals.totalUnits)} base qty
                   </span>
                 </div>
-                <div className="text-base sm:text-lg font-bold font-mono-num tabular-nums text-[var(--cm-text-primary)] leading-tight truncate">
+                <div className="text-sm sm:text-lg font-bold font-mono-num tabular-nums text-[var(--cm-text-primary)] leading-tight">
                   {formatPKR(draftTotals.totalAmount)}
                 </div>
               </div>

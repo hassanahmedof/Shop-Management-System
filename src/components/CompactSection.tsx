@@ -54,34 +54,38 @@ export function CompactSection({
             type="button"
             onClick={handleToggle}
             aria-expanded={isOpen}
-            className="flex items-center gap-2 min-w-0 flex-1 text-left cursor-pointer group"
+            className="flex items-start gap-2 min-w-0 flex-1 text-left cursor-pointer group"
           >
-            <span className="text-[var(--cm-text-muted)] group-hover:text-[var(--cm-accent-text)] shrink-0">
+            <span className="text-[var(--cm-text-muted)] group-hover:text-[var(--cm-accent-text)] shrink-0 mt-0.5">
               {isOpen ? (
                 <ChevronDown className="w-4 h-4 text-[var(--cm-accent-text)]" />
               ) : (
                 <ChevronRight className="w-4 h-4" />
               )}
             </span>
-            {icon && <span className="shrink-0">{icon}</span>}
+            {icon && <span className="shrink-0 mt-0.5">{icon}</span>}
             <div className="min-w-0 flex-1">
-              <div className="text-sm sm:text-base font-semibold text-[var(--cm-text-primary)] truncate">
+              <div className="text-sm sm:text-base font-semibold text-[var(--cm-text-primary)] whitespace-normal break-words leading-snug">
                 {title}
               </div>
               {subtitle && (
-                <div className="text-[11px] sm:text-xs text-[var(--cm-text-muted)] truncate">{subtitle}</div>
+                <div className="text-[11px] sm:text-xs text-[var(--cm-text-muted)] whitespace-normal break-words leading-snug">
+                  {subtitle}
+                </div>
               )}
             </div>
           </button>
         ) : (
-          <div className="flex items-center gap-2 min-w-0 flex-1">
-            {icon && <span className="shrink-0">{icon}</span>}
+          <div className="flex items-start gap-2 min-w-0 flex-1">
+            {icon && <span className="shrink-0 mt-0.5">{icon}</span>}
             <div className="min-w-0 flex-1">
-              <h2 className="text-sm sm:text-base font-semibold text-[var(--cm-text-primary)] truncate">
+              <h2 className="text-sm sm:text-base font-semibold text-[var(--cm-text-primary)] whitespace-normal break-words leading-snug">
                 {title}
               </h2>
               {subtitle && (
-                <p className="text-[11px] sm:text-xs text-[var(--cm-text-muted)] truncate">{subtitle}</p>
+                <p className="text-[11px] sm:text-xs text-[var(--cm-text-muted)] whitespace-normal break-words leading-snug">
+                  {subtitle}
+                </p>
               )}
             </div>
           </div>
@@ -125,7 +129,7 @@ export const CompactExpandableRow = memo(function CompactExpandableRow({
   expandedContent,
   dimmed = false,
   rowToneClass = '',
-  wrapTitle = false,
+  wrapTitle = true,
 }: CompactExpandableRowProps) {
   return (
     <div
@@ -135,10 +139,10 @@ export const CompactExpandableRow = memo(function CompactExpandableRow({
         type="button"
         onClick={onToggle}
         aria-expanded={isExpanded}
-        className="w-full px-3 py-2.5 min-h-[48px] flex items-center justify-between gap-2.5 text-left hover:bg-[var(--cm-bg-hover)] transition-colors cursor-pointer touch-pan-y"
+        className="w-full px-3 py-2.5 min-h-[48px] flex items-start justify-between gap-2.5 text-left hover:bg-[var(--cm-bg-hover)] transition-colors cursor-pointer touch-pan-y"
       >
-        <div className="flex items-center gap-2 min-w-0 flex-1">
-          <span className="text-[var(--cm-text-muted)] shrink-0">
+        <div className="flex items-start gap-2 min-w-0 flex-1">
+          <span className="text-[var(--cm-text-muted)] shrink-0 mt-0.5">
             {isExpanded ? (
               <ChevronDown className="w-4 h-4 text-[var(--cm-accent-text)]" />
             ) : (
@@ -154,7 +158,7 @@ export const CompactExpandableRow = memo(function CompactExpandableRow({
               {title}
             </div>
             {subtitle && (
-              <div className="text-[11px] text-[var(--cm-text-muted)] truncate font-mono-num tabular-nums">
+              <div className="text-[11px] text-[var(--cm-text-muted)] whitespace-normal break-words leading-snug font-mono-num tabular-nums mt-0.5">
                 {subtitle}
               </div>
             )}

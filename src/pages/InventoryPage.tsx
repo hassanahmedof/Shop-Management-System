@@ -439,15 +439,15 @@ export function InventoryPage() {
             {formatNumber(inventoryMetrics.totalUnits)}
           </div>
         </div>
-        <div className="cm-surface border rounded-xl p-3">
+        <div className="cm-surface border rounded-xl p-3 min-w-0">
           <div className="text-[11px] font-medium text-[var(--cm-text-muted)]">Inventory Value (FIFO)</div>
-          <div className="mt-0.5 text-base sm:text-lg font-bold font-mono-num tabular-nums text-[var(--cm-text-primary)] truncate">
+          <div className="mt-0.5 text-sm sm:text-lg font-bold font-mono-num tabular-nums text-[var(--cm-text-primary)] break-words">
             {formatPKR(inventoryMetrics.totalCostValue)}
           </div>
         </div>
-        <div className="cm-surface border rounded-xl p-3">
+        <div className="cm-surface border rounded-xl p-3 min-w-0">
           <div className="text-[11px] font-medium text-[var(--cm-text-muted)]">Retail Value</div>
-          <div className="mt-0.5 text-base sm:text-lg font-bold font-mono-num tabular-nums text-[var(--cm-success)] truncate">
+          <div className="mt-0.5 text-sm sm:text-lg font-bold font-mono-num tabular-nums text-[var(--cm-success)] break-words">
             {formatPKR(inventoryMetrics.totalRetailValue)}
           </div>
         </div>
@@ -891,9 +891,9 @@ export function InventoryPage() {
                         key={b.id}
                         dimmed={b.status !== 'active'}
                         title={
-                          <span className="flex items-center gap-1.5 truncate">
-                            <Layers className="w-3.5 h-3.5 text-[var(--cm-accent-text)] shrink-0" />
-                            <span className="truncate">{b.productName}</span>
+                          <span className="flex items-start gap-1.5 min-w-0">
+                            <Layers className="w-3.5 h-3.5 text-[var(--cm-accent-text)] shrink-0 mt-0.5" />
+                            <span className="whitespace-normal break-words leading-snug">{b.productName}</span>
                           </span>
                         }
                         subtitle={`${formatDateDDMMYYYY(b.purchaseDate)} · ${b.purchaseNumber} · ${supplierMap.get(b.supplierId)?.name || b.supplierName}`}

@@ -924,17 +924,17 @@ export function DashboardPage({ onNavigate, onCreateReorderDraft }: DashboardPag
               </span>
             </div>
             <div>
-              <div className="text-lg sm:text-xl font-bold font-mono-num tabular-nums tracking-tight text-[var(--cm-text-primary)] truncate">
+              <div className="text-sm sm:text-xl font-bold font-mono-num tabular-nums tracking-tight text-[var(--cm-text-primary)] break-words">
                 {formatPKR(summary.todaySales)}
               </div>
-              <div className="text-[11px] text-[var(--cm-text-muted)] font-mono-num tabular-nums truncate mt-0.5">
+              <div className="text-[11px] text-[var(--cm-text-muted)] font-mono-num tabular-nums whitespace-normal break-words mt-0.5">
                 Profit: {formatPKR(summary.todayProfit)}
               </div>
             </div>
           </div>
 
           {/* 2. Total Sales */}
-          <div className="cm-surface border rounded-2xl p-3.5 sm:p-4 flex flex-col justify-between gap-2">
+          <div className="cm-surface border rounded-2xl p-3.5 sm:p-4 flex flex-col justify-between gap-2 min-w-0">
             <div className="flex items-center justify-between gap-2">
               <span className="text-xs font-medium text-[var(--cm-text-secondary)]">Total Sales</span>
               <span className="w-8 h-8 rounded-xl bg-[var(--cm-bg-subtle)] border border-[var(--cm-border)] text-[var(--cm-accent-text)] flex items-center justify-center shrink-0">
@@ -942,17 +942,17 @@ export function DashboardPage({ onNavigate, onCreateReorderDraft }: DashboardPag
               </span>
             </div>
             <div>
-              <div className="text-lg sm:text-xl font-bold font-mono-num tabular-nums tracking-tight text-[var(--cm-text-primary)] truncate">
+              <div className="text-sm sm:text-xl font-bold font-mono-num tabular-nums tracking-tight text-[var(--cm-text-primary)] break-words">
                 {formatPKR(summary.overallRevenue)}
               </div>
-              <div className="text-[11px] text-[var(--cm-text-muted)] font-mono-num tabular-nums truncate mt-0.5">
+              <div className="text-[11px] text-[var(--cm-text-muted)] font-mono-num tabular-nums whitespace-normal break-words mt-0.5">
                 This month: {formatPKR(summary.monthlySales)}
               </div>
             </div>
           </div>
 
           {/* 3. Gross Profit */}
-          <div className="cm-surface border rounded-2xl p-3.5 sm:p-4 flex flex-col justify-between gap-2">
+          <div className="cm-surface border rounded-2xl p-3.5 sm:p-4 flex flex-col justify-between gap-2 min-w-0">
             <div className="flex items-center justify-between gap-2">
               <span className="text-xs font-medium text-[var(--cm-text-secondary)]">
                 Gross Profit
@@ -963,7 +963,7 @@ export function DashboardPage({ onNavigate, onCreateReorderDraft }: DashboardPag
             </div>
             <div>
               <div
-                className={`text-lg sm:text-xl font-bold font-mono-num tabular-nums tracking-tight truncate ${
+                className={`text-sm sm:text-xl font-bold font-mono-num tabular-nums tracking-tight break-words ${
                   summary.overallGrossProfit >= 0
                     ? 'text-[var(--cm-success)]'
                     : 'text-[var(--cm-danger)]'
@@ -971,14 +971,14 @@ export function DashboardPage({ onNavigate, onCreateReorderDraft }: DashboardPag
               >
                 {formatPKR(summary.overallGrossProfit)}
               </div>
-              <div className="text-[11px] text-[var(--cm-text-muted)] font-mono-num tabular-nums truncate mt-0.5">
+              <div className="text-[11px] text-[var(--cm-text-muted)] font-mono-num tabular-nums whitespace-normal break-words mt-0.5">
                 Monthly: {formatPKR(summary.monthlyGrossProfit)}
               </div>
             </div>
           </div>
 
           {/* 4. Total Products */}
-          <div className="cm-surface border rounded-2xl p-3.5 sm:p-4 flex flex-col justify-between gap-2">
+          <div className="cm-surface border rounded-2xl p-3.5 sm:p-4 flex flex-col justify-between gap-2 min-w-0">
             <div className="flex items-center justify-between gap-2">
               <span className="text-xs font-medium text-[var(--cm-text-secondary)]">
                 Total Products
@@ -988,10 +988,10 @@ export function DashboardPage({ onNavigate, onCreateReorderDraft }: DashboardPag
               </span>
             </div>
             <div>
-              <div className="text-lg sm:text-xl font-bold font-mono-num tabular-nums tracking-tight text-[var(--cm-text-primary)] truncate">
+              <div className="text-sm sm:text-xl font-bold font-mono-num tabular-nums tracking-tight text-[var(--cm-text-primary)] break-words">
                 {formatNumber(summary.totalProducts)}
               </div>
-              <div className="text-[11px] text-[var(--cm-text-muted)] font-mono-num tabular-nums truncate mt-0.5">
+              <div className="text-[11px] text-[var(--cm-text-muted)] font-mono-num tabular-nums whitespace-normal break-words mt-0.5">
                 {formatNumber(summary.totalStockQuantity)} units in stock
               </div>
             </div>
@@ -1029,7 +1029,7 @@ export function DashboardPage({ onNavigate, onCreateReorderDraft }: DashboardPag
             </div>
             <div>
               <div
-                className={`text-lg sm:text-xl font-bold font-mono-num tabular-nums tracking-tight truncate ${
+                className={`text-sm sm:text-xl font-bold font-mono-num tabular-nums tracking-tight break-words ${
                   totalLowStockAlerts > 0
                     ? 'text-[var(--cm-yellow-text)]'
                     : 'text-[var(--cm-success)]'
@@ -1038,7 +1038,7 @@ export function DashboardPage({ onNavigate, onCreateReorderDraft }: DashboardPag
                 {formatNumber(totalLowStockAlerts)}
               </div>
               <div
-                className={`text-[11px] font-mono-num tabular-nums truncate mt-0.5 ${
+                className={`text-[11px] font-mono-num tabular-nums whitespace-normal break-words mt-0.5 ${
                   totalLowStockAlerts > 0
                     ? 'text-[var(--cm-yellow-text)] opacity-90'
                     : 'text-[var(--cm-text-muted)]'
@@ -1062,10 +1062,10 @@ export function DashboardPage({ onNavigate, onCreateReorderDraft }: DashboardPag
             return (
               <div
                 key={m.label}
-                className="cm-surface border rounded-xl px-3 py-2 flex flex-col justify-between gap-0.5"
+                className="cm-surface border rounded-xl px-3 py-2 flex flex-col justify-between gap-0.5 min-w-0"
               >
-                <span className="text-[11px] text-[var(--cm-text-muted)] truncate">{m.label}</span>
-                <span className={`text-xs sm:text-sm font-bold font-mono-num tabular-nums truncate ${valClass}`}>
+                <span className="text-[11px] text-[var(--cm-text-muted)] whitespace-normal leading-snug">{m.label}</span>
+                <span className={`text-xs sm:text-sm font-bold font-mono-num tabular-nums break-words ${valClass}`}>
                   {m.value}
                 </span>
               </div>
@@ -1292,7 +1292,7 @@ export function DashboardPage({ onNavigate, onCreateReorderDraft }: DashboardPag
                           backgroundColor: CATEGORY_BAR_COLORS[idx % CATEGORY_BAR_COLORS.length],
                         }}
                       />
-                      <span className="truncate text-[var(--cm-text-secondary)]">{cat.fullName}</span>
+                      <span className="whitespace-normal break-words leading-snug text-[var(--cm-text-secondary)]">{cat.fullName}</span>
                     </div>
                     <span className="font-mono-num tabular-nums font-semibold text-[var(--cm-text-primary)] shrink-0">
                       {cat.sharePct}%
@@ -1360,13 +1360,13 @@ export function DashboardPage({ onNavigate, onCreateReorderDraft }: DashboardPag
                     <span className="w-6 h-6 rounded-lg bg-[var(--cm-accent-soft)] border border-[var(--cm-accent-border)] text-[var(--cm-accent-text)] font-mono-num text-[11px] font-bold flex items-center justify-center shrink-0">
                       {String(idx + 1).padStart(2, '0')}
                     </span>
-                    <div className="min-w-0">
-                      <div className="font-medium text-[var(--cm-text-primary)] truncate">
+                    <div className="min-w-0 flex-1">
+                      <div className="font-medium text-[var(--cm-text-primary)] whitespace-normal break-words leading-snug">
                         {item.productName}
                       </div>
-                      <div className="text-[11px] text-[var(--cm-text-muted)] truncate">
+                      <div className="text-[11px] text-[var(--cm-text-muted)] whitespace-normal break-words leading-snug">
                         {item.categoryName} · {item.brandName} ·{' '}
-                        <span className="font-mono-num">
+                        <span className="font-mono-num whitespace-nowrap">
                           {formatNumber(item.quantitySold)} {item.unit} sold
                         </span>
                       </div>

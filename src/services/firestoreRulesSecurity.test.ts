@@ -235,7 +235,8 @@ describe('firestore.rules security invariants & lookup optimizations', () => {
     expect(salesBlock).not.toContain('isWholeMoney(incoming().totalProfit)');
 
     const saleItemsBlock = extractBlock(rulesText, /match \/saleItems\/\{saleItemId\}/);
-    expect(saleItemsBlock).toContain('isWholeMoney(incoming().salePricePerUnit)');
+    expect(saleItemsBlock).toContain('incoming().salePricePerUnit is number && incoming().salePricePerUnit >= 0');
+    expect(saleItemsBlock).not.toContain('isWholeMoney(incoming().salePricePerUnit)');
     expect(saleItemsBlock).toContain('isWholeMoney(incoming().lineTotal)');
     expect(saleItemsBlock).not.toContain('isWholeMoney(incoming().lineCost)');
     expect(saleItemsBlock).not.toContain('isWholeMoney(incoming().lineProfit)');

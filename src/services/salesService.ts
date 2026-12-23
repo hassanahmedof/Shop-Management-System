@@ -34,6 +34,7 @@ import {
   normalizeCustomerWhatsapp,
   roundMoney,
   roundMoneyUp,
+  roundUnitPrice,
   validateOptionalCustomerWhatsapp,
   validateRequiredCustomerPhone,
 } from '../utils/formatters';
@@ -727,7 +728,7 @@ export async function editSale(
     if (cur) {
       cur.unitQuantity = roundStockQty(cur.unitQuantity + unitQty);
       cur.baseQuantity = roundStockQty(cur.unitQuantity * cur.conversionFactor);
-      cur.salePricePerUnit = roundMoneyUp(row.salePricePerUnit);
+      cur.salePricePerUnit = roundUnitPrice(row.salePricePerUnit);
     } else {
       newMap.set(key, {
         key,
@@ -736,7 +737,7 @@ export async function editSale(
         conversionFactor: conv,
         unitQuantity: unitQty,
         baseQuantity: roundStockQty(unitQty * conv),
-        salePricePerUnit: roundMoneyUp(row.salePricePerUnit),
+        salePricePerUnit: roundUnitPrice(row.salePricePerUnit),
       });
     }
   }
@@ -799,18 +800,6 @@ export async function editSale(
   const candidateBatchIds = Array.from(batchIdSet);
 
   const customerReadIds = Array.from(new Set([oldCustomerId, targetCustomerId].filter(Boolean)));
-  let stagedWrites: Array<{ op: 'set' | 'update' | 'delete'; path: string; fields: string[] }> = [];
-  const recordWrite = (
-    op: 'set' | 'update' | 'delete',
-    path: string,
-    payload?: Record<string, unknown>
-  ) => {
-    stagedWrites.push({
-      op,
-      path,
-      fields: payload ? Object.keys(payload) : [],
-    });
-  };
 
   try {
     let missingActiveProductIds: string[] = [];
@@ -822,7 +811,6 @@ export async function editSale(
         runTransaction(db, async (tx) => {
           missingActiveProductIds = [];
           deletedSaleItemIds = [];
-          stagedWrites = [];
           const saleRef = shopDoc(uid, 'sales', sale.id);
           const ssRef = shopDoc(uid, 'staffSales', sale.id);
           const [saleSnap, ssSnap, custSnaps, prodSnaps, batchSnaps] = await Promise.all([
@@ -890,7 +878,7 @@ export async function editSale(
                 { allowCustomPrice: true, customUnitPrice: line.salePricePerUnit }
               );
             }
-            if (nextSaleType === 'wholesale' && roundMoneyUp(line.salePricePerUnit) <= 0) {
+            if (nextSaleType === 'wholesale' && roundUnitPrice(line.salePricePerUnit) <= 0) {
               throw new Error(
                 `Wholesale selling price is missing or zero for "${prod?.name || 'Product'}" (${line.unitName || getEffectiveBaseUnit(prod)}).`
               );
@@ -978,7 +966,6 @@ export async function editSale(
             currentStock: nextStock,
             updatedAt: serverTimestamp(),
           };
-          recordWrite('update', `shops/${uid}/products/${pid}`, prodPayload);
           tx.update(shopDoc(uid, 'products', pid), prodPayload);
 
           const movRef = doc(shopCol(uid, 'stockMovements'));
@@ -995,7 +982,6 @@ export async function editSale(
             notes: clip(`Edited sale ${sale.saleNumber}`, 500),
             createdAt: serverTimestamp(),
           };
-          recordWrite('set', `shops/${uid}/stockMovements/${movRef.id}`, movPayload);
           tx.set(movRef, movPayload);
         }
       }
@@ -1025,7 +1011,6 @@ export async function editSale(
       for (const oldItem of oldItemsById.values()) {
         if (!reusedItemIds.has(oldItem.id)) {
           deletedSaleItemIds.push(oldItem.id);
-          recordWrite('delete', `shops/${uid}/saleItems/${oldItem.id}`);
           tx.delete(shopDoc(uid, 'saleItems', oldItem.id));
         }
       }
@@ -1087,7 +1072,6 @@ export async function editSale(
             batchAllocations: nextAllocations,
             updatedAt: serverTimestamp(),
           };
-          recordWrite('update', `shops/${uid}/saleItems/${oldItem.id}`, itemUpdatePayload);
           tx.update(shopDoc(uid, 'saleItems', oldItem.id), itemUpdatePayload);
         } else if (prod) {
           const itemRef = doc(shopCol(uid, 'saleItems'));
@@ -1119,7 +1103,6 @@ export async function editSale(
             createdAt: serverTimestamp(),
             updatedAt: serverTimestamp(),
           };
-          recordWrite('set', `shops/${uid}/saleItems/${itemRef.id}`, itemCreatePayload);
           tx.set(itemRef, itemCreatePayload);
         }
       }
@@ -1134,7 +1117,6 @@ export async function editSale(
             status: b.status,
             updatedAt: serverTimestamp(),
           };
-          recordWrite('update', `shops/${uid}/inventoryBatches/${bId}`, batchPayload);
           tx.update(shopDoc(uid, 'inventoryBatches', bId), batchPayload);
         }
       }
@@ -1264,7 +1246,6 @@ export async function editSale(
           outstandingBalance: nextCustOut,
           updatedAt: serverTimestamp(),
         };
-        recordWrite('update', `shops/${uid}/customers/${targetCustomer.id}`, sameCustPayload);
         tx.update(shopDoc(uid, 'customers', targetCustomer.id), sameCustPayload);
       } else {
         if (oldCustomer) {
@@ -1274,7 +1255,6 @@ export async function editSale(
             outstandingBalance: roundMoneyUp(Math.max(0, (oldCustomer.outstandingBalance || 0) - oldDue)),
             updatedAt: serverTimestamp(),
           };
-          recordWrite('update', `shops/${uid}/customers/${oldCustomer.id}`, oldCustPayload);
           tx.update(shopDoc(uid, 'customers', oldCustomer.id), oldCustPayload);
         }
         if (targetCustomer) {
@@ -1295,7 +1275,6 @@ export async function editSale(
             outstandingBalance: nextCustOut,
             updatedAt: serverTimestamp(),
           };
-          recordWrite('update', `shops/${uid}/customers/${targetCustomer.id}`, newCustPayload);
           tx.update(shopDoc(uid, 'customers', targetCustomer.id), newCustPayload);
         }
       }
@@ -1351,7 +1330,6 @@ export async function editSale(
         notes: clip(updated.notes, 500),
         updatedAt: serverTimestamp(),
       };
-      recordWrite('update', `shops/${uid}/sales/${sale.id}`, saleUpdatePayload);
       tx.update(saleRef, saleUpdatePayload);
 
       if (ssSnap.exists()) {
@@ -1405,7 +1383,6 @@ export async function editSale(
           notes: clip(updated.notes, 500),
           updatedAt: serverTimestamp(),
         };
-        recordWrite('update', `shops/${uid}/staffSales/${sale.id}`, staffSalePayload);
         tx.update(ssRef, staffSalePayload);
       }
 
@@ -1418,7 +1395,6 @@ export async function editSale(
             summary: clip(`Edited ${nextSaleType} sale ${sale.saleNumber}: New Total PKR ${totalAmount} · Profit PKR ${totalProfit}`, 400),
             createdAt: serverTimestamp(),
           };
-          recordWrite('set', `shops/${uid}/auditLogs/${logRef.id}`, logPayload);
           tx.set(logRef, logPayload);
         })
     );
@@ -1473,18 +1449,6 @@ export async function editSale(
         err.message.includes('customer credit'))
     ) {
       throw err;
-    }
-    if (stagedWrites.length > 0) {
-      const errCode =
-        typeof err === 'object' && err !== null && 'code' in err
-          ? String((err as { code?: unknown }).code || '')
-          : '';
-      console.error('[editSale] Transaction failed', {
-        saleId: sale.id,
-        code: errCode || 'unknown',
-        error: err instanceof Error ? err.message : String(err),
-        stagedWrites,
-      });
     }
     handleFirestoreError(err, OperationType.UPDATE, `shops/${uid}/sales/${sale.id}`);
   }

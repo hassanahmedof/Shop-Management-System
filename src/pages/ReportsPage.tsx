@@ -858,11 +858,25 @@ export function ReportsPage() {
           <button
             type="button"
             onClick={() => setShowFilters((v) => !v)}
-            className="md:hidden inline-flex items-center gap-1.5 px-3 py-1.5 min-h-[36px] text-xs font-semibold text-[var(--cm-text-secondary)] bg-[var(--cm-bg-subtle)] border border-[var(--cm-border)] rounded-lg cursor-pointer"
+            aria-label={
+              showFilters
+                ? 'Hide filters'
+                : activeFilterCount > 0
+                ? `Show filters (${activeFilterCount} active)`
+                : 'Show filters'
+            }
+            aria-expanded={showFilters}
+            title={showFilters ? 'Hide filters' : 'Filters'}
+            className="md:hidden relative min-h-[36px] min-w-[36px] sm:min-w-0 flex items-center justify-center gap-1.5 px-2 sm:px-3 py-1.5 text-xs font-semibold text-[var(--cm-text-secondary)] bg-[var(--cm-bg-subtle)] border border-[var(--cm-border)] rounded-lg cursor-pointer"
           >
-            <Filter className="w-3.5 h-3.5 text-[var(--cm-accent)]" />
-            Filters {activeFilterCount > 0 ? `(${activeFilterCount})` : ''}
-            <ChevronDown className={`w-3.5 h-3.5 transition-transform ${showFilters ? 'rotate-180' : ''}`} />
+            <Filter className="w-4 h-4 sm:w-3.5 sm:h-3.5 text-[var(--cm-accent)] shrink-0" />
+            <span className="hidden sm:inline">Filters</span>
+            {activeFilterCount > 0 && (
+              <span className="inline-flex items-center justify-center min-w-[16px] h-4 px-1 text-[10px] font-bold rounded-full bg-[var(--cm-accent)] text-white sm:static absolute -top-1.5 -right-1.5">
+                {activeFilterCount}
+              </span>
+            )}
+            <ChevronDown className={`hidden sm:block w-3.5 h-3.5 transition-transform ${showFilters ? 'rotate-180' : ''}`} />
           </button>
           <button
             type="button"

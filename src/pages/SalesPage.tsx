@@ -93,6 +93,7 @@ import {
   normalizeCustomerWhatsapp,
   roundMoney,
   roundMoneyUp,
+  roundUnitPrice,
   validateOptionalCustomerWhatsapp,
   validateRequiredCustomerPhone,
 } from '../utils/formatters';
@@ -682,7 +683,7 @@ const EditSaleLineRow = memo(function EditSaleLineRow({
 }: EditSaleLineRowProps) {
   const displayUnit = row.unitName || (rowProd ? getEffectiveBaseUnit(rowProd) : 'Piece');
   const qty = Math.max(0, roundStockQty(Number(row.quantity) || 0));
-  const price = Math.max(0, roundMoneyUp(Number(row.salePricePerUnit) || 0));
+  const price = Math.max(0, roundUnitPrice(Number(row.salePricePerUnit) || 0));
   const lineTotal = roundMoneyUp(qty * price);
 
   return (
@@ -745,7 +746,7 @@ const EditSaleLineRow = memo(function EditSaleLineRow({
           <input
             type="number"
             min={0}
-            step="0.01"
+            step="0.001"
             value={row.salePricePerUnit}
             onChange={(e) => onChangePrice(row.key, e.target.value)}
             onBlur={(e) => onBlurPrice(row.key, e.target.value)}
@@ -1310,7 +1311,7 @@ export function SalesPage() {
     unitName: string,
     unitPrice: number
   ) => {
-    const label = `${name} (${formatNumber(qty)} ${unitName} · ${formatPKR(roundMoneyUp(qty * roundMoneyUp(unitPrice)))})`;
+    const label = `${name} (${formatNumber(qty)} ${unitName} · ${formatPKR(roundMoneyUp(qty * roundUnitPrice(unitPrice)))})`;
     showToast({
       id: 'sale-product-added',
       title: 'Product added successfully',
@@ -1412,7 +1413,7 @@ export function SalesPage() {
         );
         return;
       }
-      const unitPrice = roundMoneyUp(Number(existing.salePricePerUnit) || unitMeta.unitPrice);
+      const unitPrice = roundUnitPrice(Number(existing.salePricePerUnit) || unitMeta.unitPrice);
       setRows((prev) => {
         const updated = { ...existing, quantity: String(nextQty) };
         return [updated, ...prev.filter((r) => r.key !== existing.key)];
@@ -1445,7 +1446,7 @@ export function SalesPage() {
       return;
     }
 
-    const defaultSalePrice = roundMoneyUp(unitMeta.unitPrice);
+    const defaultSalePrice = roundUnitPrice(unitMeta.unitPrice);
     const newKey = `row-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
     setRows((prev) => [
       {
@@ -1558,7 +1559,7 @@ export function SalesPage() {
             ...r,
             unitName: meta.unitName,
             conversionFactor: meta.conversionQty || 1,
-            salePricePerUnit: String(roundMoneyUp(meta.unitPrice)),
+            salePricePerUnit: String(roundUnitPrice(meta.unitPrice)),
           };
         })
       );
@@ -1579,7 +1580,7 @@ export function SalesPage() {
     for (const r of rows) {
       const prod = productMap.get(r.productId);
       const qty = Math.max(0, roundStockQty(Number(r.quantity) || 0));
-      const price = roundMoneyUp(Number(r.salePricePerUnit) || 0);
+      const price = roundUnitPrice(Number(r.salePricePerUnit) || 0);
       const baseQty = roundStockQty(qty * (r.conversionFactor || 1));
       if (prod) {
         itemCount += 1;
@@ -1616,7 +1617,7 @@ export function SalesPage() {
         const baseUnit = getEffectiveBaseUnit(prod);
         const unitLabel = r.unitName || baseUnit;
         const qtyNum = Math.max(0, roundStockQty(Number(r.quantity) || 0));
-        const priceNum = roundMoneyUp(Number(r.salePricePerUnit) || 0);
+        const priceNum = roundUnitPrice(Number(r.salePricePerUnit) || 0);
         const validation = validateSaleLineForSaleType(prod, unitLabel, qtyNum, saleType, {
           allowCustomPrice: true,
           customUnitPrice: priceNum,
@@ -1698,7 +1699,7 @@ export function SalesPage() {
   const editDraftBalanceDue = useMemo(() => {
     const editTotal = editRows.reduce((sum, r) => {
       const qty = Math.max(0, roundStockQty(Number(r.quantity) || 0));
-      const price = roundMoneyUp(Number(r.salePricePerUnit) || 0);
+      const price = roundUnitPrice(Number(r.salePricePerUnit) || 0);
       return r.productId && qty > 0 ? roundMoneyUp(sum + roundMoneyUp(qty * price)) : sum;
     }, 0);
     if (editPaymentMode === 'paid') return 0;
@@ -1746,7 +1747,7 @@ export function SalesPage() {
       const conv = roundStockQty(r.conversionFactor || 1) || 1;
       const rawQty = Number(r.quantity);
       const qty = isFractionalUnit(unitLabel) ? roundStockQty(rawQty) : Math.floor(rawQty);
-      const price = roundMoneyUp(Number(r.salePricePerUnit));
+      const price = roundUnitPrice(Number(r.salePricePerUnit));
 
       if (!Number.isFinite(qty) || qty <= 0) {
         setFormError(`Quantity for "${prod.name}" must be greater than zero.`);
@@ -2077,7 +2078,7 @@ export function SalesPage() {
                 productId: item.id,
                 unitName: meta.unitName,
                 conversionFactor: meta.conversionQty || 1,
-                salePricePerUnit: String(roundMoneyUp(meta.unitPrice)),
+                salePricePerUnit: String(roundUnitPrice(meta.unitPrice)),
               }
             : r
         )
@@ -2108,7 +2109,7 @@ export function SalesPage() {
     if (!Number.isFinite(num) || num < 0) return;
     setEditRows((prev) =>
       prev.map((r) =>
-        r.key === rowKey ? { ...r, salePricePerUnit: String(roundMoneyUp(num)) } : r
+        r.key === rowKey ? { ...r, salePricePerUnit: String(roundUnitPrice(num)) } : r
       )
     );
   }, []);
@@ -2134,7 +2135,7 @@ export function SalesPage() {
         return;
       }
       const qty = roundStockQty(Number(r.quantity));
-      const price = roundMoneyUp(Number(r.salePricePerUnit));
+      const price = roundUnitPrice(Number(r.salePricePerUnit));
       if (!Number.isFinite(qty) || qty <= 0 || !Number.isFinite(price) || price < 0) {
         setEditError('Enter valid positive quantities and non-negative prices.');
         return;
@@ -3324,20 +3325,23 @@ export function SalesPage() {
             <button
               type="button"
               onClick={handleExportCustomerContactsCsv}
-              className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium text-[var(--cm-text-secondary)] bg-[var(--cm-bg-subtle)] hover:bg-[var(--cm-bg-hover)] border border-[var(--cm-border)] rounded-md cursor-pointer"
+              className="min-h-[36px] min-w-[36px] sm:min-w-0 flex items-center justify-center gap-1.5 px-2 sm:px-2.5 py-1.5 text-xs font-medium text-[var(--cm-text-secondary)] bg-[var(--cm-bg-subtle)] hover:bg-[var(--cm-bg-hover)] border border-[var(--cm-border)] rounded-md cursor-pointer"
+              aria-label="Export customer WhatsApp contacts as CSV"
               title="Export customer WhatsApp numbers from filtered sales as CSV"
             >
-              <Download className="w-3.5 h-3.5" />
+              <Download className="w-4 h-4 sm:w-3.5 sm:h-3.5 shrink-0" />
               <span className="hidden sm:inline">Export WhatsApp Contacts</span>
-              <span className="sm:hidden">Contacts CSV</span>
             </button>
             <button
               type="button"
               onClick={() => setShowMobileFilters((v) => !v)}
-              className="lg:hidden inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium text-[var(--cm-text-secondary)] bg-[var(--cm-bg-subtle)] hover:bg-[var(--cm-bg-hover)] rounded-md cursor-pointer"
+              aria-label={showMobileFilters ? 'Hide filters' : 'Show filters'}
+              aria-expanded={showMobileFilters}
+              title={showMobileFilters ? 'Hide filters' : 'Filters'}
+              className="lg:hidden min-h-[36px] min-w-[36px] sm:min-w-0 flex items-center justify-center gap-1.5 px-2 sm:px-2.5 py-1.5 text-xs font-medium text-[var(--cm-text-secondary)] bg-[var(--cm-bg-subtle)] hover:bg-[var(--cm-bg-hover)] border border-[var(--cm-border)] rounded-md cursor-pointer"
             >
-              <Filter className="w-3.5 h-3.5" />
-              <span>{showMobileFilters ? 'Hide Filters' : 'Filters'}</span>
+              <Filter className="w-4 h-4 sm:w-3.5 sm:h-3.5 shrink-0" />
+              <span className="hidden sm:inline">{showMobileFilters ? 'Hide Filters' : 'Filters'}</span>
             </button>
           </div>
         }
@@ -3587,30 +3591,33 @@ export function SalesPage() {
           <button
             type="button"
             onClick={openAddCustomer}
-            className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-semibold text-white bg-[var(--cm-accent)] hover:bg-[var(--cm-accent-hover)] rounded-md cursor-pointer"
+            aria-label="Add Customer"
+            title="Add Customer"
+            className="min-h-[36px] inline-flex items-center justify-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-white bg-[var(--cm-accent)] hover:bg-[var(--cm-accent-hover)] rounded-md cursor-pointer whitespace-nowrap"
           >
-            <Plus className="w-3.5 h-3.5" />
-            <span>Add Customer</span>
+            <Plus className="w-3.5 h-3.5 shrink-0" />
+            <span className="sm:hidden">Add</span>
+            <span className="hidden sm:inline">Add Customer</span>
           </button>
         }
       >
         <div className="p-3 sm:p-4 border-b border-[var(--cm-border)] space-y-3">
-          <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5">
-            <div className="p-2.5 cm-subtle border rounded-lg">
-              <div className="text-[11px] text-[var(--cm-text-muted)]">Total Receivables</div>
-              <div className="text-sm sm:text-base font-bold font-mono-num text-[var(--cm-warning)]">
+          <div className="grid grid-cols-2 sm:grid-cols-3 gap-2 sm:gap-2.5">
+            <div className="p-2.5 sm:p-3 cm-subtle border rounded-lg min-w-0">
+              <div className="text-[11px] text-[var(--cm-text-muted)] leading-snug">Total Receivables</div>
+              <div className="text-sm sm:text-base font-bold font-mono-num tabular-nums text-[var(--cm-warning)] break-words">
                 {formatPKR(totalOutstanding)}
               </div>
             </div>
-            <div className="p-2.5 cm-subtle border rounded-lg">
-              <div className="text-[11px] text-[var(--cm-text-muted)]">Open Credit Accounts</div>
-              <div className="text-sm sm:text-base font-bold font-mono-num text-[var(--cm-text-primary)]">
+            <div className="p-2.5 sm:p-3 cm-subtle border rounded-lg min-w-0">
+              <div className="text-[11px] text-[var(--cm-text-muted)] leading-snug">Open Credit Accounts</div>
+              <div className="text-sm sm:text-base font-bold font-mono-num tabular-nums text-[var(--cm-text-primary)] break-words">
                 {formatNumber(creditAccountCount)} / {formatNumber(customers.length)}
               </div>
             </div>
-            <div className="col-span-2 sm:col-span-1 p-2.5 cm-subtle border rounded-lg">
-              <div className="text-[11px] text-[var(--cm-text-muted)]">Collected Payments</div>
-              <div className="text-sm sm:text-base font-bold font-mono-num text-[var(--cm-success)]">
+            <div className="col-span-2 sm:col-span-1 p-2.5 sm:p-3 cm-subtle border rounded-lg min-w-0">
+              <div className="text-[11px] text-[var(--cm-text-muted)] leading-snug">Collected Payments</div>
+              <div className="text-sm sm:text-base font-bold font-mono-num tabular-nums text-[var(--cm-success)] break-words">
                 {formatNumber(customerPayments.length)} recorded
               </div>
             </div>

@@ -29,6 +29,7 @@ import {
   normalizeCustomerWhatsapp,
   roundMoney,
   roundMoneyUp,
+  roundUnitPrice,
   validateOptionalCustomerWhatsapp,
 } from '../utils/formatters';
 import {
@@ -953,7 +954,7 @@ export async function createStaffSale(
           unitQuantity: row.unitQuantity,
           conversionFactor: conv,
           baseQuantity: baseQty,
-          salePricePerUnit: roundMoneyUp(lineMeta.unitPrice),
+          salePricePerUnit: roundUnitPrice(lineMeta.unitPrice),
         });
       }
 
@@ -1239,7 +1240,7 @@ export async function reconcileStaffSaleToOwnerLedger(
           });
         }
 
-        const lineUnitPrice = roundMoneyUp(line.salePricePerUnit);
+        const lineUnitPrice = roundUnitPrice(line.salePricePerUnit);
         const lineTotal = roundMoneyUp(unitQty * lineUnitPrice);
         const lineCost = fifo.totalCost;
         const lineProfit = roundMoney(lineTotal - lineCost);
@@ -1292,7 +1293,7 @@ export async function reconcileStaffSaleToOwnerLedger(
           unitQuantity: unitQty,
           conversionFactor: conv,
           baseQuantity: baseQty,
-          salePricePerUnit: roundMoneyUp(line.salePricePerUnit),
+          salePricePerUnit: roundUnitPrice(line.salePricePerUnit),
           purchasePriceAtSale: fifo.weightedBaseUnitCost,
           lineTotal,
           lineCost,
@@ -1414,8 +1415,8 @@ export async function reconcileStaffSaleToOwnerLedger(
             return {
               productName: clip(line.productName, 180),
               quantity: unitQty,
-              unitPrice: roundMoneyUp(line.salePricePerUnit),
-              lineTotal: roundMoneyUp(unitQty * roundMoneyUp(line.salePricePerUnit)),
+              unitPrice: roundUnitPrice(line.salePricePerUnit),
+              lineTotal: roundMoneyUp(unitQty * roundUnitPrice(line.salePricePerUnit)),
               unit: conv > 1 ? clip(`${unitLabel} (${conv} ${baseUnit})`, 40) : unitLabel,
             };
           }),

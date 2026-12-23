@@ -45,7 +45,7 @@ export function CompactSection({
   return (
     <section className={`cm-surface border rounded-2xl overflow-x-clip ${className}`}>
       <div
-        className={`px-3.5 py-2.5 sm:px-4 sm:py-3 flex flex-wrap items-center justify-between gap-2 ${
+        className={`px-3.5 py-2.5 sm:px-4 sm:py-3 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 ${
           isOpen ? 'border-b border-[var(--cm-border)]' : ''
         }`}
       >
@@ -54,7 +54,7 @@ export function CompactSection({
             type="button"
             onClick={handleToggle}
             aria-expanded={isOpen}
-            className="flex items-start gap-2 min-w-0 flex-1 text-left cursor-pointer group"
+            className="flex items-start gap-2 w-full sm:w-auto min-w-0 flex-1 text-left cursor-pointer group"
           >
             <span className="text-[var(--cm-text-muted)] group-hover:text-[var(--cm-accent-text)] shrink-0 mt-0.5">
               {isOpen ? (
@@ -76,7 +76,7 @@ export function CompactSection({
             </div>
           </button>
         ) : (
-          <div className="flex items-start gap-2 min-w-0 flex-1">
+          <div className="flex items-start gap-2 w-full sm:w-auto min-w-0 flex-1">
             {icon && <span className="shrink-0 mt-0.5">{icon}</span>}
             <div className="min-w-0 flex-1">
               <h2 className="text-sm sm:text-base font-semibold text-[var(--cm-text-primary)] whitespace-normal break-words leading-snug">
@@ -92,7 +92,7 @@ export function CompactSection({
         )}
 
         {(summary || actions) && (
-          <div className="flex flex-wrap items-center gap-2 shrink-0">
+          <div className="w-full sm:w-auto flex flex-wrap items-center justify-between sm:justify-end gap-2 sm:shrink-0">
             {summary && (
               <div className="text-xs text-[var(--cm-text-muted)] font-mono-num tabular-nums">{summary}</div>
             )}

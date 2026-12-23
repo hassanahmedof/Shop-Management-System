@@ -1895,10 +1895,12 @@ export function StaffPortalView({ activeSection, onNavigate }: StaffPortalViewPr
                 type="button"
                 disabled={isSyncing}
                 onClick={() => void syncNow(true)}
-                className="min-h-[40px] inline-flex items-center justify-center gap-1.5 px-4 py-2 text-xs font-semibold text-white bg-[var(--cm-accent)] hover:bg-[var(--cm-accent-hover)] disabled:opacity-50 rounded-lg transition-colors cursor-pointer shrink-0"
+                aria-label={isSyncing ? 'Syncing queued sales' : 'Sync all queued sales now'}
+                title={isSyncing ? 'Syncing...' : 'Sync All Now'}
+                className="min-h-[36px] min-w-[36px] sm:min-w-0 flex items-center justify-center gap-1.5 px-2.5 sm:px-4 py-2 text-xs font-semibold text-white bg-[var(--cm-accent)] hover:bg-[var(--cm-accent-hover)] disabled:opacity-50 rounded-lg transition-colors cursor-pointer shrink-0"
               >
-                <RefreshCw className={`w-3.5 h-3.5 ${isSyncing ? 'animate-spin' : ''}`} />
-                <span>{isSyncing ? 'Syncing...' : 'Sync All Now'}</span>
+                <RefreshCw className={`w-4 h-4 sm:w-3.5 sm:h-3.5 shrink-0 ${isSyncing ? 'animate-spin' : ''}`} />
+                <span className="hidden sm:inline">{isSyncing ? 'Syncing...' : 'Sync All Now'}</span>
               </button>
             )}
           </section>
@@ -1916,10 +1918,13 @@ export function StaffPortalView({ activeSection, onNavigate }: StaffPortalViewPr
               <button
                 type="button"
                 onClick={() => setShowMobileFilters((v) => !v)}
-                className="lg:hidden inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-[var(--cm-text-secondary)] bg-[var(--cm-bg-subtle)] hover:bg-[var(--cm-bg-hover)] rounded-md cursor-pointer"
+                aria-label={showMobileFilters ? 'Hide filters' : 'Show filters'}
+                aria-expanded={showMobileFilters}
+                title={showMobileFilters ? 'Hide filters' : 'Filters'}
+                className="lg:hidden min-h-[36px] min-w-[36px] sm:min-w-0 flex items-center justify-center gap-1.5 px-2 sm:px-2.5 py-1.5 text-xs font-medium text-[var(--cm-text-secondary)] bg-[var(--cm-bg-subtle)] hover:bg-[var(--cm-bg-hover)] border border-[var(--cm-border)] rounded-md cursor-pointer"
               >
-                <Filter className="w-3.5 h-3.5" />
-                <span>{showMobileFilters ? 'Hide Filters' : 'Filters'}</span>
+                <Filter className="w-4 h-4 sm:w-3.5 sm:h-3.5 shrink-0" />
+                <span className="hidden sm:inline">{showMobileFilters ? 'Hide Filters' : 'Filters'}</span>
               </button>
             </div>
 

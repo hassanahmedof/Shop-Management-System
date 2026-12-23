@@ -21,6 +21,7 @@ import {
   normalizeCustomerWhatsapp,
   roundMoney,
   roundMoneyUp,
+  roundUnitPrice,
   validateOptionalCustomerWhatsapp,
   validateRequiredCustomerPhone,
 } from '../utils/formatters';
@@ -78,7 +79,7 @@ export function normalizeAndMergeSaleLines(items: SaleLineDraft[]): {
     if (existing) {
       existing.unitQuantity = roundStockQty(existing.unitQuantity + unitQty);
       existing.baseQuantity = roundStockQty(existing.unitQuantity * existing.conversionFactor);
-      existing.salePricePerUnit = roundMoneyUp(row.salePricePerUnit);
+      existing.salePricePerUnit = roundUnitPrice(row.salePricePerUnit);
     } else {
       merged.set(key, {
         key,
@@ -87,7 +88,7 @@ export function normalizeAndMergeSaleLines(items: SaleLineDraft[]): {
         conversionFactor: conv,
         unitQuantity: unitQty,
         baseQuantity: roundStockQty(unitQty * conv),
-        salePricePerUnit: roundMoneyUp(row.salePricePerUnit),
+        salePricePerUnit: roundUnitPrice(row.salePricePerUnit),
       });
     }
   }
@@ -194,7 +195,7 @@ export function stageValidatedSaleLedgerWrites(params: StageSaleLedgerParams): {
         ? { allowCustomPrice: true, customUnitPrice: line.salePricePerUnit }
         : undefined
     );
-    if (effectiveSaleType === 'wholesale' && roundMoneyUp(line.salePricePerUnit) <= 0) {
+    if (effectiveSaleType === 'wholesale' && roundUnitPrice(line.salePricePerUnit) <= 0) {
       throw new Error(
         `Wholesale selling price is missing or zero for "${product.name}" (${line.unitName || baseUnit}).`
       );

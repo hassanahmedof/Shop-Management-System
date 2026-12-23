@@ -1,8 +1,8 @@
 import type { Timestamp } from 'firebase/firestore';
 import type { Product } from '../types/shop';
-import { roundMoneyUp } from '../../shared/money';
+import { roundMoneyUp, roundUnitPrice } from '../../shared/money';
 
-export { roundMoneyUp };
+export { roundMoneyUp, roundUnitPrice };
 
 export const SHOP_TIMEZONE = 'Asia/Karachi';
 

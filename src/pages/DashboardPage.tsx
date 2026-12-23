@@ -837,20 +837,21 @@ export function DashboardPage({ onNavigate, onCreateReorderDraft }: DashboardPag
           </div>
         </div>
 
-        <div className="grid grid-cols-2 sm:flex sm:flex-wrap items-center gap-2 shrink-0">
+        <div className="flex flex-wrap items-center gap-2 shrink-0">
           <button
             type="button"
             onClick={handleManualRefresh}
             disabled={Boolean(lifetimeKPIsLoading)}
+            aria-label="Refresh dashboard totals"
             title="Refresh dashboard totals"
-            className="inline-flex items-center justify-center gap-1.5 px-3 py-2 min-h-[40px] sm:min-h-[36px] text-xs font-semibold text-[var(--cm-text-primary)] bg-[var(--cm-bg-surface)] border border-[var(--cm-border)] hover:bg-[var(--cm-bg-hover)] disabled:opacity-60 rounded-xl transition-colors whitespace-nowrap cursor-pointer"
+            className="min-h-[36px] min-w-[36px] sm:min-w-0 flex items-center justify-center gap-1.5 px-2 sm:px-3 py-1.5 text-xs font-semibold text-[var(--cm-text-primary)] bg-[var(--cm-bg-surface)] border border-[var(--cm-border)] hover:bg-[var(--cm-bg-hover)] disabled:opacity-60 rounded-xl transition-colors whitespace-nowrap cursor-pointer"
           >
             <RefreshCw
-              className={`w-3.5 h-3.5 shrink-0 text-[var(--cm-accent-text)] ${
+              className={`w-4 h-4 sm:w-3.5 sm:h-3.5 shrink-0 text-[var(--cm-accent-text)] ${
                 lifetimeKPIsLoading ? 'animate-spin' : ''
               }`}
             />
-            <span>Refresh</span>
+            <span className="hidden sm:inline">Refresh</span>
           </button>
           <button
             type="button"

@@ -282,10 +282,12 @@ export function ActivityLogsPage() {
                 type="button"
                 disabled={Boolean(auditLogsLoading)}
                 onClick={() => void handleRefreshLogs()}
-                className="inline-flex items-center gap-1 px-2 py-1 text-xs font-medium text-[var(--cm-text-secondary)] bg-[var(--cm-bg-surface)] border border-[var(--cm-border)] hover:bg-[var(--cm-bg-hover)] disabled:opacity-50 rounded-lg cursor-pointer whitespace-nowrap"
+                aria-label="Refresh activity logs"
+                title="Refresh activity logs"
+                className="min-h-[36px] min-w-[36px] sm:min-w-0 flex items-center justify-center gap-1 px-2 sm:px-2.5 py-1.5 text-xs font-medium text-[var(--cm-text-secondary)] bg-[var(--cm-bg-surface)] border border-[var(--cm-border)] hover:bg-[var(--cm-bg-hover)] disabled:opacity-50 rounded-lg cursor-pointer whitespace-nowrap"
               >
-                <RefreshCw className={`w-3.5 h-3.5 ${auditLogsLoading ? 'animate-spin' : ''}`} />
-                Refresh
+                <RefreshCw className={`w-4 h-4 sm:w-3.5 sm:h-3.5 shrink-0 ${auditLogsLoading ? 'animate-spin' : ''}`} />
+                <span className="hidden sm:inline">Refresh</span>
               </button>
             </div>
           </div>

@@ -23,3 +23,15 @@ export function roundMoneyUp(val: number): number {
   const ceiled = Math.ceil(n);
   return ceiled - n <= FLOAT_EPSILON ? ceiled : Math.floor(n + FLOAT_EPSILON);
 }
+
+/**
+ * Rounds a per-unit selling price to at most 3 decimal places (e.g. 84.375)
+ * so bulk packs like 32 × 84.375 equal an exact whole PKR total (2,700)
+ * while final line totals and bill totals stay rounded up to whole PKR.
+ */
+export function roundUnitPrice(val: number): number {
+  const n = Number(val);
+  if (!Number.isFinite(n) || n === 0) return 0;
+  return Math.round((n + Number.EPSILON) * 1000) / 1000;
+}
+

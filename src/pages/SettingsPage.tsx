@@ -1816,12 +1816,16 @@ export function SettingsPage() {
                   type="button"
                   disabled={exportingWorkbook}
                   onClick={() => void handleExportAllTabsWorkbook()}
-                  className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-[var(--cm-text-primary)] cm-surface border hover:bg-[var(--cm-bg-hover)] disabled:opacity-50 rounded-lg cursor-pointer"
+                  aria-label={exportingWorkbook ? workbookProgressText || 'Exporting Excel workbook' : 'Export 16-Tab Excel workbook'}
+                  title={exportingWorkbook ? workbookProgressText || 'Exporting...' : 'Export 16-Tab Excel (.xlsx)'}
+                  className="min-h-[36px] min-w-[36px] sm:min-w-0 flex items-center justify-center gap-1.5 px-2.5 sm:px-3.5 py-2 text-xs font-semibold text-[var(--cm-text-primary)] cm-surface border hover:bg-[var(--cm-bg-hover)] disabled:opacity-50 rounded-lg cursor-pointer"
                 >
-                  <Download className="w-3.5 h-3.5" />
-                  {exportingWorkbook
-                    ? workbookProgressText || 'Exporting...'
-                    : 'Export 16-Tab Excel (.xlsx)'}
+                  <Download className="w-4 h-4 sm:w-3.5 sm:h-3.5 shrink-0" />
+                  <span className="hidden sm:inline">
+                    {exportingWorkbook
+                      ? workbookProgressText || 'Exporting...'
+                      : 'Export 16-Tab Excel (.xlsx)'}
+                  </span>
                 </button>
 
                 {sheetsSync.integration?.spreadsheetUrl && (
@@ -2551,10 +2555,14 @@ export function SettingsPage() {
                 type="button"
                 disabled={exportingBackup || restoringBackup}
                 onClick={() => void handleManualBackupExport()}
-                className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-semibold text-white bg-[var(--cm-accent)] hover:bg-[var(--cm-accent-hover)] disabled:opacity-50 rounded-lg cursor-pointer"
+                aria-label={exportingBackup ? backupProgressText || 'Exporting JSON backup' : 'Export JSON backup'}
+                title={exportingBackup ? backupProgressText || 'Exporting...' : 'Export JSON backup'}
+                className="min-h-[36px] min-w-[36px] sm:min-w-0 flex items-center justify-center gap-1.5 px-2 sm:px-2.5 py-1.5 text-xs font-semibold text-white bg-[var(--cm-accent)] hover:bg-[var(--cm-accent-hover)] disabled:opacity-50 rounded-lg cursor-pointer"
               >
-                <Download className="w-3.5 h-3.5" />
-                {exportingBackup ? backupProgressText || 'Exporting...' : 'Export JSON'}
+                <Download className="w-4 h-4 sm:w-3.5 sm:h-3.5 shrink-0" />
+                <span className="hidden sm:inline">
+                  {exportingBackup ? backupProgressText || 'Exporting...' : 'Export JSON'}
+                </span>
               </button>
             </div>
           }

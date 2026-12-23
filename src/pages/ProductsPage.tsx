@@ -788,10 +788,13 @@ export function ProductsPage({ onOpenCatalogSettings }: ProductsPageProps = {}) 
             <button
               type="button"
               onClick={() => setShowMobileFilters((v) => !v)}
-              className="lg:hidden min-h-[40px] inline-flex items-center gap-1 px-3 py-1.5 text-xs font-medium text-[var(--cm-text-secondary)] bg-[var(--cm-bg-subtle)] hover:bg-[var(--cm-bg-hover)] border border-[var(--cm-border)] rounded-lg cursor-pointer"
+              aria-label={showMobileFilters ? 'Hide filters' : 'Show filters'}
+              aria-expanded={showMobileFilters}
+              title={showMobileFilters ? 'Hide filters' : 'Filters'}
+              className="lg:hidden min-h-[36px] min-w-[36px] sm:min-w-0 flex items-center justify-center gap-1.5 px-2 sm:px-3 py-1.5 text-xs font-medium text-[var(--cm-text-secondary)] bg-[var(--cm-bg-subtle)] hover:bg-[var(--cm-bg-hover)] border border-[var(--cm-border)] rounded-lg cursor-pointer"
             >
-              <Filter className="w-3.5 h-3.5" />
-              <span>{showMobileFilters ? 'Hide' : 'Filters'}</span>
+              <Filter className="w-4 h-4 sm:w-3.5 sm:h-3.5 shrink-0" />
+              <span className="hidden sm:inline">{showMobileFilters ? 'Hide' : 'Filters'}</span>
             </button>
             <button
               type="button"

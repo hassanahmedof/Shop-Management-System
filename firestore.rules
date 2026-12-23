@@ -1938,7 +1938,7 @@ service cloud.firestore {
         allow create: if isOwner(shopId)
           && isValidId(saleItemId)
           && isValidSaleItem(incoming(), shopId)
-          && isWholeMoney(incoming().salePricePerUnit)
+          && incoming().salePricePerUnit is number && incoming().salePricePerUnit >= 0
           && isWholeMoney(incoming().lineTotal)
           && incoming().status == 'completed'
           && incoming().createdAt == request.time
@@ -1952,7 +1952,7 @@ service cloud.firestore {
           && incoming().saleId == existing().saleId
           && incoming().createdAt == existing().createdAt
           && incoming().updatedAt == request.time
-          && (incoming().salePricePerUnit == existing().salePricePerUnit || isWholeMoney(incoming().salePricePerUnit))
+          && (incoming().salePricePerUnit == existing().salePricePerUnit || (incoming().salePricePerUnit is number && incoming().salePricePerUnit >= 0))
           && (incoming().lineTotal == existing().lineTotal || isWholeMoney(incoming().lineTotal))
           && (
             (incoming().status == 'completed' && incoming().diff(existing()).affectedKeys().hasOnly([

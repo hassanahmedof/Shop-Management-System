@@ -1751,22 +1751,9 @@ describe('Wholesale + Retail Sales, Packaging Rules & Customer Receivables', () 
         })
       ).rejects.toThrow(/Missing or insufficient permissions/i);
 
-      expect(consoleSpy).toHaveBeenCalledWith(
+      expect(consoleSpy).not.toHaveBeenCalledWith(
         '[editSale] Transaction failed',
-        expect.objectContaining({
-          saleId,
-          code: 'permission-denied',
-          stagedWrites: expect.arrayContaining([
-            expect.objectContaining({
-              op: 'update',
-              path: `shops/${SHOP_ID}/sales/${saleId}`,
-            }),
-            expect.objectContaining({
-              op: 'update',
-              path: `shops/${SHOP_ID}/customers/${custId}`,
-            }),
-          ]),
-        })
+        expect.anything()
       );
     } finally {
       consoleSpy.mockRestore();

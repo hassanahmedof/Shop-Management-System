@@ -1329,11 +1329,14 @@ export function StaffManagementPage() {
             <button
               type="button"
               onClick={() => setShowHistoryFilters((v) => !v)}
-              className="md:hidden inline-flex items-center gap-1 px-2.5 py-1.5 min-h-[38px] text-xs font-semibold text-[var(--cm-text-secondary)] bg-[var(--cm-bg-subtle)] border border-[var(--cm-border)] rounded-lg cursor-pointer shrink-0"
+              aria-label={showHistoryFilters ? 'Hide filters' : 'Show filters'}
+              aria-expanded={showHistoryFilters}
+              title={showHistoryFilters ? 'Hide filters' : 'Filters'}
+              className="md:hidden min-h-[36px] min-w-[36px] sm:min-w-0 flex items-center justify-center gap-1 px-2 sm:px-2.5 py-1.5 text-xs font-semibold text-[var(--cm-text-secondary)] bg-[var(--cm-bg-subtle)] border border-[var(--cm-border)] rounded-lg cursor-pointer shrink-0"
             >
-              <Filter className="w-3.5 h-3.5 text-[var(--cm-accent)]" />
-              Filters
-              <ChevronDown className={`w-3.5 h-3.5 transition-transform ${showHistoryFilters ? 'rotate-180' : ''}`} />
+              <Filter className="w-4 h-4 sm:w-3.5 sm:h-3.5 text-[var(--cm-accent)] shrink-0" />
+              <span className="hidden sm:inline">Filters</span>
+              <ChevronDown className={`hidden sm:block w-3.5 h-3.5 transition-transform ${showHistoryFilters ? 'rotate-180' : ''}`} />
             </button>
           </div>
 

@@ -1,7 +1,7 @@
 import { ChevronDown, ChevronRight, Grid3X3, Minus, Plus, Trash2 } from 'lucide-react';
 import { memo, useEffect, useMemo, useState } from 'react';
 import type { SaleType } from '../types/shop';
-import { formatNumber, formatPKR, roundMoney, roundMoneyUp } from '../utils/formatters';
+import { formatNumber, formatPKR, roundMoney, roundMoneyUp, roundUnitPrice } from '../utils/formatters';
 import {
   isFractionalUnit,
   pluralizeUnit,
@@ -178,7 +178,7 @@ const CompactSaleRow = memo(function CompactSaleRow({
   onRemove,
 }: CompactSaleRowProps) {
   const qtyNum = Math.max(0, roundStockQty(Number(item.quantity) || 0));
-  const priceNum = Math.max(0, roundMoneyUp(Number(item.salePricePerUnit) || 0));
+  const priceNum = Math.max(0, roundUnitPrice(Number(item.salePricePerUnit) || 0));
   const conv = roundStockQty(item.conversionFactor ?? 1) || 1;
   const selectedUnitLabel = item.unitName || item.unit;
   const baseUsed = roundStockQty(qtyNum * conv);
@@ -616,7 +616,7 @@ const CompactSaleRow = memo(function CompactSaleRow({
                 <input
                   type="number"
                   min={0}
-                  step="0.01"
+                  step="0.001"
                   aria-label={`Selling price for ${item.name}`}
                   value={item.salePricePerUnit}
                   onChange={(e) => onChangePrice(item.key, e.target.value)}
@@ -624,7 +624,7 @@ const CompactSaleRow = memo(function CompactSaleRow({
                     if (item.salePricePerUnit.trim() !== '') {
                       onChangePrice(
                         item.key,
-                        String(Math.max(0, roundMoneyUp(Number(item.salePricePerUnit) || 0)))
+                        String(Math.max(0, roundUnitPrice(Number(item.salePricePerUnit) || 0)))
                       );
                     }
                   }}

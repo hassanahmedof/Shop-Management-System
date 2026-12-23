@@ -1,6 +1,6 @@
 // @vitest-environment node
 import { describe, expect, it } from 'vitest';
-import { roundMoneyUp } from './money';
+import { roundMoneyUp, roundUnitPrice } from './money';
 import { calcProfitMarginPct, roundMoney, roundMoneyUp as reExportedRoundMoneyUp } from '../src/utils/formatters';
 import {
   getAllowedPurchaseUnits,
@@ -120,5 +120,17 @@ describe('roundMoneyUp central helper & internal roundMoney separation', () => {
 
     const storefrontUnits = toStorefrontPackagingUnits(normalized, 'Piece');
     expect(storefrontUnits[0].salePrice).toBe(4501);
+  });
+
+  it('preserves up to 3 decimals on unit prices while rounding line totals up to whole PKR', () => {
+    const unitPrice = roundUnitPrice(84.375);
+    expect(unitPrice).toBe(84.375);
+    expect(roundUnitPrice(84.3754)).toBe(84.375);
+    expect(roundUnitPrice(84.3756)).toBe(84.376);
+    expect(roundUnitPrice(Number.NaN)).toBe(0);
+
+    expect(roundMoneyUp(32 * unitPrice)).toBe(2700);
+    expect(roundMoneyUp(2 * unitPrice)).toBe(169);
+    expect(roundMoneyUp(1 * unitPrice)).toBe(85);
   });
 });

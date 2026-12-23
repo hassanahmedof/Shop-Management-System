@@ -1517,4 +1517,259 @@ describe('Wholesale + Retail Sales, Packaging Rules & Customer Receivables', () 
     expect(rep.rows[0][5]).toBe(3000); // Outstanding (PKR)
     expect(rep.rows[0][7]).toBe(2); // Open Bills = s_open_1 + s_open_legacy (excludes s_paid and s_cancelled)
   });
+
+  it('preserves isValidSale payment equation and customer totals when editing a sale with creditApplied > 0', async () => {
+    state.docs.set(`shops/${SHOP_ID}/products/prod_ws_1`, {
+      ownerUid: SHOP_ID,
+      name: 'Credit Test Pack',
+      categoryId: 'cat_1',
+      categoryName: 'Diapers',
+      brandId: 'b_1',
+      brandName: 'Brand',
+      purchasePrice: 700,
+      salePrice: 1200,
+      wholesalePrice: 1000,
+      currentStock: 50,
+      minStockLevel: 5,
+      maxStockLevel: 100,
+      unit: 'Pack',
+      baseUnit: 'Pack',
+      supplierId: 'sup_1',
+      supplierName: 'Sup',
+      expiryDate: '',
+      profitMarginPct: 40,
+      isActive: true,
+    });
+    const custId = await createCustomer(SHOP_ID, {
+      name: 'Credit Buyer',
+      phone: '0300-7778899',
+    });
+    const otherCustId = await createCustomer(SHOP_ID, {
+      name: 'Other Buyer',
+      phone: '0300-1112233',
+    });
+
+    const saleId = await createSale(SHOP_ID, {
+      saleDate: '2026-12-10',
+      saleType: 'retail',
+      paymentMethod: 'Cash',
+      customerId: custId,
+      paymentMode: 'paid',
+      notes: 'Original credit-applied sale',
+      items: [
+        {
+          productId: 'prod_ws_1',
+          unitName: 'Pack',
+          conversionFactor: 1,
+          quantity: 1,
+          salePricePerUnit: 1200,
+        },
+      ],
+    });
+
+    // Simulate store credit applied to this sale: total 1200 = amountPaid 900 + creditApplied 300 + balanceDue 0
+    const saleKey = `shops/${SHOP_ID}/sales/${saleId}`;
+    const existingSaleDoc = state.docs.get(saleKey) as Record<string, unknown>;
+    state.docs.set(saleKey, {
+      ...existingSaleDoc,
+      totalAmount: 1200,
+      amountPaid: 900,
+      creditApplied: 300,
+      balanceDue: 0,
+      paymentStatus: 'paid',
+    });
+    const custKey = `shops/${SHOP_ID}/customers/${custId}`;
+    const existingCustDoc = state.docs.get(custKey) as Record<string, unknown>;
+    state.docs.set(custKey, {
+      ...existingCustDoc,
+      totalBilled: 1200,
+      totalPaid: 900,
+      outstandingBalance: 0,
+    });
+
+    const creditAppliedSale = { id: saleId, ...(state.docs.get(saleKey) as Record<string, unknown>) } as unknown as Sale;
+
+    // Changing customer on a sale with applied credit must be rejected cleanly
+    await expect(
+      editSale(SHOP_ID, creditAppliedSale, [], {
+        saleDate: '2026-12-11',
+        saleType: 'retail',
+        paymentMethod: 'Cash',
+        customerId: otherCustId,
+        paymentMode: 'paid',
+        amountPaid: 1200,
+        notes: 'Attempted customer switch',
+        items: [
+          {
+            productId: 'prod_ws_1',
+            unitName: 'Pack',
+            conversionFactor: 1,
+            quantity: 1,
+            salePricePerUnit: 1200,
+          },
+        ],
+      })
+    ).rejects.toThrow(/customer credit applied/i);
+
+    // Editing date/notes with same customer (even if caller passes full amountPaid=1200) must clamp to 900 so 900 + 0 + 300 == 1200
+    await editSale(SHOP_ID, creditAppliedSale, [], {
+      saleDate: '2026-12-11',
+      saleType: 'retail',
+      paymentMethod: 'Cash',
+      customerId: custId,
+      paymentMode: 'paid',
+      amountPaid: 1200,
+      notes: 'Date updated',
+      items: [
+        {
+          productId: 'prod_ws_1',
+          unitName: 'Pack',
+          conversionFactor: 1,
+          quantity: 1,
+          salePricePerUnit: 1200,
+        },
+      ],
+    });
+
+    const updatedSale = {
+      id: saleId,
+      ...(state.docs.get(saleKey) as Record<string, unknown>),
+    } as unknown as Sale;
+    expect(updatedSale.saleDate).toBe('2026-12-11');
+    expect(updatedSale.totalAmount).toBe(1200);
+    expect(updatedSale.amountPaid).toBe(900);
+    expect(updatedSale.creditApplied).toBe(300);
+    expect(updatedSale.balanceDue).toBe(0);
+    expect((updatedSale.amountPaid || 0) + (updatedSale.balanceDue || 0) + (updatedSale.creditApplied || 0)).toBe(
+      updatedSale.totalAmount
+    );
+
+    const updatedCust = state.docs.get(custKey) as unknown as Customer;
+    expect(updatedCust.totalBilled).toBe(1200);
+    expect(updatedCust.totalPaid).toBe(900);
+    expect(updatedCust.outstandingBalance).toBe(0);
+
+    // Reducing sale total below creditApplied must be rejected
+    await expect(
+      editSale(SHOP_ID, updatedSale, [], {
+        saleDate: '2026-12-11',
+        saleType: 'retail',
+        paymentMethod: 'Cash',
+        customerId: custId,
+        paymentMode: 'paid',
+        notes: 'Too small total',
+        items: [
+          {
+            productId: 'prod_ws_1',
+            unitName: 'Pack',
+            conversionFactor: 1,
+            quantity: 1,
+            salePricePerUnit: 200,
+          },
+        ],
+      })
+    ).rejects.toThrow(/cannot be less than applied customer credit/i);
+  });
+
+  it('logs exact staged write paths and field names when editSale transaction fails with permission-denied', async () => {
+    state.docs.set(`shops/${SHOP_ID}/products/prod_ws_1`, {
+      ownerUid: SHOP_ID,
+      name: 'Perm Test Pack',
+      categoryId: 'cat_1',
+      categoryName: 'Diapers',
+      brandId: 'b_1',
+      brandName: 'Brand',
+      purchasePrice: 700,
+      salePrice: 1200,
+      wholesalePrice: 1000,
+      currentStock: 50,
+      minStockLevel: 5,
+      maxStockLevel: 100,
+      unit: 'Pack',
+      baseUnit: 'Pack',
+      supplierId: 'sup_1',
+      supplierName: 'Sup',
+      expiryDate: '',
+      profitMarginPct: 40,
+      isActive: true,
+    });
+    const custId = await createCustomer(SHOP_ID, {
+      name: 'Perm Buyer',
+      phone: '0300-4445566',
+    });
+    const saleId = await createSale(SHOP_ID, {
+      saleDate: '2026-12-12',
+      saleType: 'retail',
+      paymentMethod: 'Cash',
+      customerId: custId,
+      paymentMode: 'paid',
+      notes: 'Base',
+      items: [
+        {
+          productId: 'prod_ws_1',
+          unitName: 'Pack',
+          conversionFactor: 1,
+          quantity: 1,
+          salePricePerUnit: 1200,
+        },
+      ],
+    });
+    const sale = {
+      id: saleId,
+      ...(state.docs.get(`shops/${SHOP_ID}/sales/${saleId}`) as Record<string, unknown>),
+    } as unknown as Sale;
+
+    const consoleSpy = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const firestoreMod = await import('firebase/firestore');
+    const origRunTx = firestoreMod.runTransaction;
+    const permErr = Object.assign(new Error('Missing or insufficient permissions.'), {
+      code: 'permission-denied',
+    });
+    vi.spyOn(firestoreMod, 'runTransaction').mockImplementationOnce(async (dbArg, fn) => {
+      await origRunTx(dbArg, fn);
+      throw permErr;
+    });
+
+    try {
+      await expect(
+        editSale(SHOP_ID, sale, [], {
+          saleDate: '2026-12-13',
+          saleType: 'retail',
+          paymentMethod: 'Cash',
+          customerId: custId,
+          paymentMode: 'paid',
+          notes: 'Retry',
+          items: [
+            {
+              productId: 'prod_ws_1',
+              unitName: 'Pack',
+              conversionFactor: 1,
+              quantity: 1,
+              salePricePerUnit: 1200,
+            },
+          ],
+        })
+      ).rejects.toThrow(/Missing or insufficient permissions/i);
+
+      expect(consoleSpy).toHaveBeenCalledWith(
+        '[editSale] Transaction failed',
+        expect.objectContaining({
+          saleId,
+          code: 'permission-denied',
+          stagedWrites: expect.arrayContaining([
+            expect.objectContaining({
+              op: 'update',
+              path: `shops/${SHOP_ID}/sales/${saleId}`,
+            }),
+            expect.objectContaining({
+              op: 'update',
+              path: `shops/${SHOP_ID}/customers/${custId}`,
+            }),
+          ]),
+        })
+      );
+    } finally {
+      consoleSpy.mockRestore();
+    }
+  });
 });

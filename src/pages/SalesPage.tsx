@@ -2175,6 +2175,14 @@ export function SalesPage() {
       (sum, it) => roundMoneyUp(sum + roundMoneyUp(it.quantity * it.salePricePerUnit)),
       0
     );
+    const editCreditApplied = roundMoneyUp(Math.max(0, editingSale.creditApplied || 0));
+    const maxEditPayable = roundMoneyUp(Math.max(0, editTotalAmount - editCreditApplied));
+    if (editCreditApplied > 0 && editTotalAmount < editCreditApplied) {
+      setEditError(
+        `Sale total (${formatPKR(editTotalAmount)}) cannot be less than applied customer credit (${formatPKR(editCreditApplied)}).`
+      );
+      return;
+    }
     let resolvedEditPaid: number | undefined;
     if (editPaymentMode === 'unpaid') {
       const rawPaid = editAmountPaid.trim() === '' ? 0 : Number(editAmountPaid);
@@ -2183,21 +2191,25 @@ export function SalesPage() {
         return;
       }
       const parsedPaid = roundMoneyUp(rawPaid);
-      if (parsedPaid > editTotalAmount) {
+      if (parsedPaid > maxEditPayable) {
         setEditError(
-          `Amount paid (${formatPKR(parsedPaid)}) cannot exceed sale total (${formatPKR(editTotalAmount)}).`
+          editCreditApplied > 0
+            ? `Amount paid (${formatPKR(parsedPaid)}) cannot exceed remaining total after credit (${formatPKR(maxEditPayable)}).`
+            : `Amount paid (${formatPKR(parsedPaid)}) cannot exceed sale total (${formatPKR(editTotalAmount)}).`
         );
         return;
       }
-      if (editTotalAmount > 0 && parsedPaid >= editTotalAmount) {
+      if (maxEditPayable > 0 && parsedPaid >= maxEditPayable) {
         setEditError(
-          `Full amount (${formatPKR(parsedPaid)}) equals sale total. Select Paid status for full settlement.`
+          editCreditApplied > 0
+            ? `Full amount (${formatPKR(parsedPaid)}) equals remaining total after credit. Select Paid status for full settlement.`
+            : `Full amount (${formatPKR(parsedPaid)}) equals sale total. Select Paid status for full settlement.`
         );
         return;
       }
       resolvedEditPaid = parsedPaid;
     } else {
-      resolvedEditPaid = editTotalAmount;
+      resolvedEditPaid = maxEditPayable;
     }
 
     const existingItems = saleItemsBySaleId.get(editingSale.id) || [];
@@ -2224,7 +2236,7 @@ export function SalesPage() {
     }
 
     const editBalanceDue = roundMoneyUp(
-      Math.max(0, editTotalAmount - (resolvedEditPaid ?? editTotalAmount))
+      Math.max(0, editTotalAmount - (resolvedEditPaid ?? maxEditPayable) - editCreditApplied)
     );
     const editTargetCustomer = editCustomerId ? customerMap.get(editCustomerId) || null : null;
     const effectiveEditWhatsapp =

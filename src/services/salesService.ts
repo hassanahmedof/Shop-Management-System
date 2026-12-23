@@ -797,6 +797,18 @@ export async function editSale(
   const candidateBatchIds = Array.from(batchIdSet);
 
   const customerReadIds = Array.from(new Set([oldCustomerId, targetCustomerId].filter(Boolean)));
+  let stagedWrites: Array<{ op: 'set' | 'update' | 'delete'; path: string; fields: string[] }> = [];
+  const recordWrite = (
+    op: 'set' | 'update' | 'delete',
+    path: string,
+    payload?: Record<string, unknown>
+  ) => {
+    stagedWrites.push({
+      op,
+      path,
+      fields: payload ? Object.keys(payload) : [],
+    });
+  };
 
   try {
     let missingActiveProductIds: string[] = [];
@@ -808,6 +820,7 @@ export async function editSale(
         runTransaction(db, async (tx) => {
           missingActiveProductIds = [];
           deletedSaleItemIds = [];
+          stagedWrites = [];
           const saleRef = shopDoc(uid, 'sales', sale.id);
           const ssRef = shopDoc(uid, 'staffSales', sale.id);
           const [saleSnap, ssSnap, custSnaps, prodSnaps, batchSnaps] = await Promise.all([
@@ -959,13 +972,15 @@ export async function editSale(
             );
           }
           const nextStock = Math.max(0, rawNextStock);
-          tx.update(shopDoc(uid, 'products', pid), {
+          const prodPayload = {
             currentStock: nextStock,
             updatedAt: serverTimestamp(),
-          });
+          };
+          recordWrite('update', `shops/${uid}/products/${pid}`, prodPayload);
+          tx.update(shopDoc(uid, 'products', pid), prodPayload);
 
           const movRef = doc(shopCol(uid, 'stockMovements'));
-          tx.set(movRef, {
+          const movPayload = {
             ownerUid: uid,
             productId: pid,
             productName: clip(prod.name, 180),
@@ -977,7 +992,9 @@ export async function editSale(
             referenceId: sale.id,
             notes: clip(`Edited sale ${sale.saleNumber}`, 500),
             createdAt: serverTimestamp(),
-          });
+          };
+          recordWrite('set', `shops/${uid}/stockMovements/${movRef.id}`, movPayload);
+          tx.set(movRef, movPayload);
         }
       }
 
@@ -1006,6 +1023,7 @@ export async function editSale(
       for (const oldItem of oldItemsById.values()) {
         if (!reusedItemIds.has(oldItem.id)) {
           deletedSaleItemIds.push(oldItem.id);
+          recordWrite('delete', `shops/${uid}/saleItems/${oldItem.id}`);
           tx.delete(shopDoc(uid, 'saleItems', oldItem.id));
         }
       }
@@ -1051,7 +1069,7 @@ export async function editSale(
         totalQuantity = roundStockQty(totalQuantity + line.baseQuantity);
 
         if (oldItem) {
-          tx.update(shopDoc(uid, 'saleItems', oldItem.id), {
+          const itemUpdatePayload = {
             saleDate: updated.saleDate,
             saleType: nextSaleType,
             quantity: line.unitQuantity,
@@ -1066,10 +1084,12 @@ export async function editSale(
             lineProfit,
             batchAllocations: nextAllocations,
             updatedAt: serverTimestamp(),
-          });
+          };
+          recordWrite('update', `shops/${uid}/saleItems/${oldItem.id}`, itemUpdatePayload);
+          tx.update(shopDoc(uid, 'saleItems', oldItem.id), itemUpdatePayload);
         } else if (prod) {
           const itemRef = doc(shopCol(uid, 'saleItems'));
-          tx.set(itemRef, {
+          const itemCreatePayload = {
             ownerUid: uid,
             saleId: sale.id,
             saleDate: updated.saleDate,
@@ -1096,7 +1116,9 @@ export async function editSale(
             status: 'completed',
             createdAt: serverTimestamp(),
             updatedAt: serverTimestamp(),
-          });
+          };
+          recordWrite('set', `shops/${uid}/saleItems/${itemRef.id}`, itemCreatePayload);
+          tx.set(itemRef, itemCreatePayload);
         }
       }
 
@@ -1105,27 +1127,44 @@ export async function editSale(
         const orig = originalBatchRemaining.get(bId);
         if (!orig) continue;
         if (orig.remainingBaseQty !== b.remainingBaseQty || orig.status !== b.status) {
-          tx.update(shopDoc(uid, 'inventoryBatches', bId), {
+          const batchPayload = {
             remainingBaseQty: b.remainingBaseQty,
             status: b.status,
             updatedAt: serverTimestamp(),
-          });
+          };
+          recordWrite('update', `shops/${uid}/inventoryBatches/${bId}`, batchPayload);
+          tx.update(shopDoc(uid, 'inventoryBatches', bId), batchPayload);
         }
+      }
+
+      const liveCreditApplied = roundMoneyUp(Math.max(0, liveSale.creditApplied || 0));
+      if (liveCreditApplied > 0 && targetCustomerId !== liveOldCustomerId) {
+        throw new Error(
+          'Cannot change the customer on a sale that has customer credit applied.'
+        );
+      }
+      if (liveCreditApplied > 0 && totalAmount < liveCreditApplied) {
+        throw new Error(
+          `Sale total (PKR ${totalAmount}) cannot be less than applied customer credit (PKR ${liveCreditApplied}).`
+        );
       }
 
       const oldBilled = roundMoneyUp(Math.max(0, liveSale.totalAmount || 0));
       const oldPaid =
         liveSale.amountPaid !== undefined
-          ? roundMoneyUp(Math.min(oldBilled, Math.max(0, liveSale.amountPaid)))
-          : oldBilled;
+          ? roundMoneyUp(
+              Math.min(Math.max(0, oldBilled - liveCreditApplied), Math.max(0, liveSale.amountPaid))
+            )
+          : roundMoneyUp(Math.max(0, oldBilled - liveCreditApplied));
       const oldDue =
         liveSale.balanceDue !== undefined
           ? roundMoneyUp(Math.max(0, liveSale.balanceDue))
-          : roundMoneyUp(Math.max(0, oldBilled - oldPaid));
+          : roundMoneyUp(Math.max(0, oldBilled - oldPaid - liveCreditApplied));
 
-      let nextPaid = totalAmount;
+      const maxPayableAfterCredit = roundMoneyUp(Math.max(0, totalAmount - liveCreditApplied));
+      let nextPaid = maxPayableAfterCredit;
       if (updated.paymentMode === 'paid') {
-        nextPaid = totalAmount;
+        nextPaid = maxPayableAfterCredit;
       } else if (updated.paymentMode === 'unpaid' || updated.paymentMode === 'partial') {
         if (updated.amountPaid !== undefined) {
           const rawPaid = Number(updated.amountPaid);
@@ -1133,14 +1172,18 @@ export async function editSale(
             throw new Error('Amount paid cannot be negative.');
           }
           const roundedPaid = roundMoneyUp(rawPaid);
-          if (roundedPaid > totalAmount) {
+          if (roundedPaid > maxPayableAfterCredit) {
             throw new Error(
-              `Amount paid (PKR ${roundedPaid}) cannot exceed sale total (PKR ${totalAmount}).`
+              liveCreditApplied > 0
+                ? `Amount paid (PKR ${roundedPaid}) cannot exceed remaining total after credit (PKR ${maxPayableAfterCredit}).`
+                : `Amount paid (PKR ${roundedPaid}) cannot exceed sale total (PKR ${totalAmount}).`
             );
           }
-          if (totalAmount > 0 && roundedPaid >= totalAmount) {
+          if (maxPayableAfterCredit > 0 && roundedPaid >= maxPayableAfterCredit) {
             throw new Error(
-              `Amount paid (PKR ${roundedPaid}) equals sale total (PKR ${totalAmount}). Select Paid status for full settlement.`
+              liveCreditApplied > 0
+                ? `Amount paid (PKR ${roundedPaid}) equals remaining total after credit (PKR ${maxPayableAfterCredit}). Select Paid status for full settlement.`
+                : `Amount paid (PKR ${roundedPaid}) equals sale total (PKR ${totalAmount}). Select Paid status for full settlement.`
             );
           }
           nextPaid = roundedPaid;
@@ -1153,19 +1196,21 @@ export async function editSale(
           throw new Error('Amount paid cannot be negative.');
         }
         const roundedPaid = roundMoneyUp(rawPaid);
-        if (roundedPaid > totalAmount) {
+        if (roundedPaid > maxPayableAfterCredit) {
           throw new Error(
-            `Amount paid (PKR ${roundedPaid}) cannot exceed sale total (PKR ${totalAmount}).`
+            liveCreditApplied > 0
+              ? `Amount paid (PKR ${roundedPaid}) cannot exceed remaining total after credit (PKR ${maxPayableAfterCredit}).`
+              : `Amount paid (PKR ${roundedPaid}) cannot exceed sale total (PKR ${totalAmount}).`
           );
         }
         nextPaid = roundedPaid;
       } else if (liveSale.paymentStatus === 'unpaid') {
         nextPaid = 0;
       } else if (liveSale.paymentStatus === 'partial') {
-        nextPaid = roundMoneyUp(Math.min(totalAmount, oldPaid));
+        nextPaid = roundMoneyUp(Math.min(maxPayableAfterCredit, oldPaid));
       }
 
-      const nextDue = roundMoneyUp(Math.max(0, totalAmount - nextPaid));
+      const nextDue = roundMoneyUp(Math.max(0, totalAmount - nextPaid - liveCreditApplied));
       const nextPaymentStatus: SalePaymentStatus = nextDue === 0 ? 'paid' : 'unpaid';
 
       if (nextDue > 0 && !targetCustomerId) {
@@ -1211,20 +1256,24 @@ export async function editSale(
             `Credit limit exceeded for "${targetCustomer.name}". Current balance: PKR ${Math.max(0, (targetCustomer.outstandingBalance || 0) - oldDue)}, New balance due: PKR ${nextDue}, Credit limit: PKR ${roundMoneyUp(targetCustomer.creditLimit)}.`
           );
         }
-        tx.update(shopDoc(uid, 'customers', targetCustomer.id), {
+        const sameCustPayload = {
           totalBilled: roundMoneyUp(Math.max(0, (targetCustomer.totalBilled || 0) - oldBilled) + totalAmount),
           totalPaid: roundMoneyUp(Math.max(0, (targetCustomer.totalPaid || 0) - oldPaid) + nextPaid),
           outstandingBalance: nextCustOut,
           updatedAt: serverTimestamp(),
-        });
+        };
+        recordWrite('update', `shops/${uid}/customers/${targetCustomer.id}`, sameCustPayload);
+        tx.update(shopDoc(uid, 'customers', targetCustomer.id), sameCustPayload);
       } else {
         if (oldCustomer) {
-          tx.update(shopDoc(uid, 'customers', oldCustomer.id), {
+          const oldCustPayload = {
             totalBilled: roundMoneyUp(Math.max(0, (oldCustomer.totalBilled || 0) - oldBilled)),
             totalPaid: roundMoneyUp(Math.max(0, (oldCustomer.totalPaid || 0) - oldPaid)),
             outstandingBalance: roundMoneyUp(Math.max(0, (oldCustomer.outstandingBalance || 0) - oldDue)),
             updatedAt: serverTimestamp(),
-          });
+          };
+          recordWrite('update', `shops/${uid}/customers/${oldCustomer.id}`, oldCustPayload);
+          tx.update(shopDoc(uid, 'customers', oldCustomer.id), oldCustPayload);
         }
         if (targetCustomer) {
           const nextCustOut = roundMoneyUp((targetCustomer.outstandingBalance || 0) + nextDue);
@@ -1238,12 +1287,14 @@ export async function editSale(
               `Credit limit exceeded for "${targetCustomer.name}". Current balance: PKR ${roundMoneyUp(targetCustomer.outstandingBalance || 0)}, New balance due: PKR ${nextDue}, Credit limit: PKR ${roundMoneyUp(targetCustomer.creditLimit)}.`
             );
           }
-          tx.update(shopDoc(uid, 'customers', targetCustomer.id), {
+          const newCustPayload = {
             totalBilled: roundMoneyUp((targetCustomer.totalBilled || 0) + totalAmount),
             totalPaid: roundMoneyUp((targetCustomer.totalPaid || 0) + nextPaid),
             outstandingBalance: nextCustOut,
             updatedAt: serverTimestamp(),
-          });
+          };
+          recordWrite('update', `shops/${uid}/customers/${targetCustomer.id}`, newCustPayload);
+          tx.update(shopDoc(uid, 'customers', targetCustomer.id), newCustPayload);
         }
       }
 
@@ -1271,7 +1322,7 @@ export async function editSale(
             ...(liveSale.customerName !== undefined ? { customerName: deleteField() } : {}),
           };
 
-      tx.update(saleRef, {
+      const saleUpdatePayload = {
         saleDate: updated.saleDate,
         saleType: nextSaleType,
         paymentMethod: updated.paymentMethod,
@@ -1287,7 +1338,9 @@ export async function editSale(
         ...whatsappPatch,
         notes: clip(updated.notes, 500),
         updatedAt: serverTimestamp(),
-      });
+      };
+      recordWrite('update', `shops/${uid}/sales/${sale.id}`, saleUpdatePayload);
+      tx.update(saleRef, saleUpdatePayload);
 
       if (ssSnap.exists()) {
         const staffLines = Array.from(newMap.values()).map((line) => {
@@ -1314,7 +1367,7 @@ export async function editSale(
           : existingSsWhatsapp !== undefined
           ? { customerWhatsapp: deleteField() }
           : {};
-        tx.update(ssRef, {
+        const staffSalePayload = {
           saleDate: updated.saleDate,
           saleType: nextSaleType,
           paymentMethod: updated.paymentMethod,
@@ -1325,18 +1378,22 @@ export async function editSale(
           ...ssWhatsappPatch,
           notes: clip(updated.notes, 500),
           updatedAt: serverTimestamp(),
-        });
+        };
+        recordWrite('update', `shops/${uid}/staffSales/${sale.id}`, staffSalePayload);
+        tx.update(ssRef, staffSalePayload);
       }
 
           const logRef = doc(shopCol(uid, 'auditLogs'));
-          tx.set(logRef, {
+          const logPayload = {
             ownerUid: uid,
             action: 'EDIT_SALE',
             entityType: 'sale',
             entityId: sale.id,
             summary: clip(`Edited ${nextSaleType} sale ${sale.saleNumber}: New Total PKR ${totalAmount} · Profit PKR ${totalProfit}`, 400),
             createdAt: serverTimestamp(),
-          });
+          };
+          recordWrite('set', `shops/${uid}/auditLogs/${logRef.id}`, logPayload);
+          tx.set(logRef, logPayload);
         })
     );
 
@@ -1386,9 +1443,22 @@ export async function editSale(
         err.message.includes('Phone') ||
         err.message.includes('changed concurrently') ||
         err.message.includes('already been collected') ||
-        err.message.includes('sales returns'))
+        err.message.includes('sales returns') ||
+        err.message.includes('customer credit'))
     ) {
       throw err;
+    }
+    if (stagedWrites.length > 0) {
+      const errCode =
+        typeof err === 'object' && err !== null && 'code' in err
+          ? String((err as { code?: unknown }).code || '')
+          : '';
+      console.error('[editSale] Transaction failed', {
+        saleId: sale.id,
+        code: errCode || 'unknown',
+        error: err instanceof Error ? err.message : String(err),
+        stagedWrites,
+      });
     }
     handleFirestoreError(err, OperationType.UPDATE, `shops/${uid}/sales/${sale.id}`);
   }

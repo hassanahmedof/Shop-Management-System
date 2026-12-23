@@ -1882,5 +1882,53 @@ describe('Wholesale + Retail Sales, Packaging Rules & Customer Receivables', () 
     expect(editedSale.createdAt).toBe('ORIG_CREATED_AT');
     expect(editedStaffSale.saleDateTime).toBe('22-12-2026 14:20');
     expect(editedStaffSale.createdAt).toBe('ORIG_CREATED_AT');
+
+    // Simulate older mismatched sale where saleDate is already 2026-12-22 but saleDateTime still shows 23-12-2026
+    state.docs.set(`shops/${SHOP_ID}/sales/${backdatedSaleId}`, {
+      ...(state.docs.get(`shops/${SHOP_ID}/sales/${backdatedSaleId}`) as Record<string, unknown>),
+      saleDate: '2026-12-22',
+      saleDateTime: '23-12-2026 09:45',
+    });
+    state.docs.set(`shops/${SHOP_ID}/staffSales/${backdatedSaleId}`, {
+      ...(state.docs.get(`shops/${SHOP_ID}/staffSales/${backdatedSaleId}`) as Record<
+        string,
+        unknown
+      >),
+      saleDate: '2026-12-22',
+      saleDateTime: '23-12-2026 09:45',
+    });
+    const mismatchedBefore = {
+      id: backdatedSaleId,
+      ...(state.docs.get(`shops/${SHOP_ID}/sales/${backdatedSaleId}`) as Record<string, unknown>),
+    } as unknown as Sale;
+
+    await editSale(SHOP_ID, mismatchedBefore, [], {
+      saleDate: '2026-12-22',
+      saleType: 'retail',
+      paymentMethod: 'Cash',
+      paymentMode: 'paid',
+      notes: 'Repair mismatched timestamp',
+      items: [
+        {
+          productId: 'prod_ws_1',
+          unitName: 'Pack',
+          conversionFactor: 1,
+          quantity: 1,
+          salePricePerUnit: 1200,
+        },
+      ],
+    });
+
+    expect(
+      (state.docs.get(`shops/${SHOP_ID}/sales/${backdatedSaleId}`) as { saleDateTime: string })
+        .saleDateTime
+    ).toBe('22-12-2026 09:45');
+    expect(
+      (
+        state.docs.get(`shops/${SHOP_ID}/staffSales/${backdatedSaleId}`) as {
+          saleDateTime: string;
+        }
+      ).saleDateTime
+    ).toBe('22-12-2026 09:45');
   });
 });

@@ -1631,7 +1631,7 @@ service cloud.firestore {
           && incoming().createdAt == existing().createdAt
           && incoming().updatedAt == request.time
           && incoming().diff(existing()).affectedKeys().hasOnly([
-            'syncedToLedger', 'status', 'notes', 'saleDate', 'saleType', 'paymentMethod',
+            'syncedToLedger', 'status', 'notes', 'saleDate', 'saleDateTime', 'saleType', 'paymentMethod',
             'totalAmount', 'totalQuantity', 'itemCount', 'items', 'customerWhatsapp', 'updatedAt'
           ]);
         allow delete: if false;
@@ -1912,7 +1912,7 @@ service cloud.firestore {
               incoming().status == 'completed'
               && (!('returnedAmount' in existing()) || existing().returnedAmount == 0)
               && incoming().diff(existing()).affectedKeys().hasOnly([
-                'saleDate', 'saleType', 'paymentMethod', 'customerId', 'customerName',
+                'saleDate', 'saleDateTime', 'saleType', 'paymentMethod', 'customerId', 'customerName',
                 'amountPaid', 'balanceDue', 'paymentStatus',
                 'creditApplied', 'appliedCustomerCreditIds',
                 'totalAmount', 'totalCost', 'totalProfit',

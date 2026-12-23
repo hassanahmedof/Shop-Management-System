@@ -29,6 +29,7 @@ import type {
 } from '../types/shop';
 import {
   buildSaleDateTime,
+  formatDateDDMMYYYY,
   getKarachiDateIso,
   normalizeCustomerWhatsapp,
   roundMoney,
@@ -1323,12 +1324,13 @@ export async function editSale(
             ...(liveSale.customerName !== undefined ? { customerName: deleteField() } : {}),
           };
 
+      const expectedDatePrefix = formatDateDDMMYYYY(updated.saleDate);
       const saleDateChanged = updated.saleDate !== liveSale.saleDate;
-      const nextSaleDateTime = saleDateChanged
-        ? buildSaleDateTime(
-            updated.saleDate,
-            liveSale.saleDateTime || sale.saleDateTime || new Date()
-          )
+      const existingSaleDateTime = liveSale.saleDateTime || sale.saleDateTime || '';
+      const shouldUpdateSaleDateTime =
+        saleDateChanged || !existingSaleDateTime.startsWith(expectedDatePrefix);
+      const nextSaleDateTime = shouldUpdateSaleDateTime
+        ? buildSaleDateTime(updated.saleDate, existingSaleDateTime || new Date())
         : undefined;
 
       const saleUpdatePayload = {
@@ -1378,13 +1380,18 @@ export async function editSale(
           : existingSsWhatsapp !== undefined
           ? { customerWhatsapp: deleteField() }
           : {};
-        const ssSaleDateTime =
-          saleDateChanged || (existingSsData?.saleDate && existingSsData.saleDate !== updated.saleDate)
-            ? buildSaleDateTime(
-                updated.saleDate,
-                existingSsData?.saleDateTime || liveSale.saleDateTime || sale.saleDateTime || new Date()
-              )
-            : undefined;
+        const existingSsDateTime =
+          typeof existingSsData?.saleDateTime === 'string' ? existingSsData.saleDateTime : '';
+        const shouldUpdateSsDateTime =
+          saleDateChanged ||
+          (existingSsData?.saleDate && existingSsData.saleDate !== updated.saleDate) ||
+          !existingSsDateTime.startsWith(expectedDatePrefix);
+        const ssSaleDateTime = shouldUpdateSsDateTime
+          ? buildSaleDateTime(
+              updated.saleDate,
+              existingSsDateTime || liveSale.saleDateTime || sale.saleDateTime || new Date()
+            )
+          : undefined;
         const staffSalePayload = {
           saleDate: updated.saleDate,
           ...(ssSaleDateTime ? { saleDateTime: ssSaleDateTime } : {}),

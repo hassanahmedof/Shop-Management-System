@@ -62,6 +62,49 @@ export function formatDateTimeKarachi(input?: Timestamp | Date | string | null):
 }
 
 /**
+ * Builds DD-MM-YYYY HH:mm using the date part from saleDate (YYYY-MM-DD)
+ * and the HH:mm time part from an existing date/time string or Date in Asia/Karachi.
+ */
+export function buildSaleDateTime(
+  saleDateIso: string,
+  existingDateTimeOrNow?: string | Date
+): string {
+  const datePart = /^\d{4}-\d{2}-\d{2}$/.test(saleDateIso)
+    ? formatDateDDMMYYYY(saleDateIso)
+    : formatDateDDMMYYYY(getKarachiDateIso());
+
+  let timePart: string | null = null;
+  if (typeof existingDateTimeOrNow === 'string') {
+    const trimmed = existingDateTimeOrNow.trim();
+    const directMatch =
+      trimmed.match(/^\d{2}-\d{2}-\d{4}\s+(\d{2}:\d{2})/) ||
+      trimmed.match(/^\d{4}-\d{2}-\d{2}\s+(\d{2}:\d{2})/);
+    if (directMatch) {
+      const [hh, mm] = directMatch[1].split(':').map(Number);
+      if (hh >= 0 && hh <= 23 && mm >= 0 && mm <= 59) {
+        timePart = directMatch[1];
+      }
+    } else if (trimmed) {
+      const parsed = new Date(trimmed);
+      if (!Number.isNaN(parsed.getTime())) {
+        timePart = formatDateTimeKarachi(parsed).split(' ')[1] || null;
+      }
+    }
+  }
+
+  if (!timePart) {
+    const refDate =
+      existingDateTimeOrNow instanceof Date && !Number.isNaN(existingDateTimeOrNow.getTime())
+        ? existingDateTimeOrNow
+        : new Date();
+    const formatted = formatDateTimeKarachi(refDate);
+    timePart = formatted.split(' ')[1] || '00:00';
+  }
+
+  return `${datePart} ${timePart}`;
+}
+
+/**
  * Adds or subtracts calendar days from a YYYY-MM-DD string.
  */
 export function addDaysToIso(isoDate: string, days: number): string {

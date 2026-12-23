@@ -28,6 +28,7 @@ import type {
   SaleType,
 } from '../types/shop';
 import {
+  buildSaleDateTime,
   getKarachiDateIso,
   normalizeCustomerWhatsapp,
   roundMoney,
@@ -1322,8 +1323,17 @@ export async function editSale(
             ...(liveSale.customerName !== undefined ? { customerName: deleteField() } : {}),
           };
 
+      const saleDateChanged = updated.saleDate !== liveSale.saleDate;
+      const nextSaleDateTime = saleDateChanged
+        ? buildSaleDateTime(
+            updated.saleDate,
+            liveSale.saleDateTime || sale.saleDateTime || new Date()
+          )
+        : undefined;
+
       const saleUpdatePayload = {
         saleDate: updated.saleDate,
+        ...(nextSaleDateTime ? { saleDateTime: nextSaleDateTime } : {}),
         saleType: nextSaleType,
         paymentMethod: updated.paymentMethod,
         ...customerPatch,
@@ -1361,14 +1371,23 @@ export async function editSale(
             lineTotal: roundMoneyUp(line.unitQuantity * line.salePricePerUnit),
           };
         });
-        const existingSsWhatsapp = ssSnap.data()?.customerWhatsapp;
+        const existingSsData = ssSnap.data();
+        const existingSsWhatsapp = existingSsData?.customerWhatsapp;
         const ssWhatsappPatch = cleanWhatsapp
           ? { customerWhatsapp: clip(cleanWhatsapp, 32) }
           : existingSsWhatsapp !== undefined
           ? { customerWhatsapp: deleteField() }
           : {};
+        const ssSaleDateTime =
+          saleDateChanged || (existingSsData?.saleDate && existingSsData.saleDate !== updated.saleDate)
+            ? buildSaleDateTime(
+                updated.saleDate,
+                existingSsData?.saleDateTime || liveSale.saleDateTime || sale.saleDateTime || new Date()
+              )
+            : undefined;
         const staffSalePayload = {
           saleDate: updated.saleDate,
+          ...(ssSaleDateTime ? { saleDateTime: ssSaleDateTime } : {}),
           saleType: nextSaleType,
           paymentMethod: updated.paymentMethod,
           totalAmount,

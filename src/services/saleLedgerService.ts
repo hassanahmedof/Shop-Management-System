@@ -17,7 +17,7 @@ import type {
   SaleType,
 } from '../types/shop';
 import {
-  formatDateTimeKarachi,
+  buildSaleDateTime,
   normalizeCustomerWhatsapp,
   roundMoney,
   roundMoneyUp,
@@ -424,7 +424,7 @@ export function stageValidatedSaleLedgerWrites(params: StageSaleLedgerParams): {
   }
 
   const totalProfit = roundMoney(totalAmount - totalCost);
-  const saleDateTime = formatDateTimeKarachi(new Date());
+  const saleDateTime = buildSaleDateTime(saleDate, new Date());
   const cleanWhatsapp =
     normalizeCustomerWhatsapp(customerWhatsapp) ||
     normalizeCustomerWhatsapp(existingCustomerPhone);

@@ -1772,4 +1772,115 @@ describe('Wholesale + Retail Sales, Packaging Rules & Customer Receivables', () 
       consoleSpy.mockRestore();
     }
   });
+
+  it('sets backdated saleDateTime on createSale and updates sales + staffSales saleDateTime in editSale when saleDate changes', async () => {
+    state.docs.set(`shops/${SHOP_ID}/products/prod_ws_1`, {
+      ownerUid: SHOP_ID,
+      name: 'Backdate Pack',
+      categoryId: 'cat_1',
+      categoryName: 'Diapers',
+      brandId: 'b_1',
+      brandName: 'Brand',
+      purchasePrice: 700,
+      salePrice: 1200,
+      wholesalePrice: 1000,
+      currentStock: 50,
+      minStockLevel: 5,
+      maxStockLevel: 100,
+      unit: 'Pack',
+      baseUnit: 'Pack',
+      supplierId: 'sup_1',
+      supplierName: 'Sup',
+      expiryDate: '',
+      profitMarginPct: 40,
+      isActive: true,
+    });
+
+    const backdatedSaleId = await createSale(SHOP_ID, {
+      saleDate: '2026-12-22',
+      saleType: 'retail',
+      paymentMethod: 'Cash',
+      paymentMode: 'paid',
+      notes: 'Backdated create',
+      items: [
+        {
+          productId: 'prod_ws_1',
+          unitName: 'Pack',
+          conversionFactor: 1,
+          quantity: 1,
+          salePricePerUnit: 1200,
+        },
+      ],
+    });
+    const createdSale = state.docs.get(`shops/${SHOP_ID}/sales/${backdatedSaleId}`) as {
+      saleDateTime: string;
+    };
+    expect(createdSale.saleDateTime.startsWith('22-12-2026 ')).toBe(true);
+
+    // Seed matching staffSales doc with today's date/time to verify editSale syncs both
+    state.docs.set(`shops/${SHOP_ID}/sales/${backdatedSaleId}`, {
+      ...(state.docs.get(`shops/${SHOP_ID}/sales/${backdatedSaleId}`) as Record<string, unknown>),
+      saleDate: '2026-12-23',
+      saleDateTime: '23-12-2026 14:20',
+      createdAt: 'ORIG_CREATED_AT',
+    });
+    state.docs.set(`shops/${SHOP_ID}/staffSales/${backdatedSaleId}`, {
+      ownerUid: SHOP_ID,
+      shopId: SHOP_ID,
+      saleNumber: 'STF-100',
+      saleDate: '2026-12-23',
+      saleDateTime: '23-12-2026 14:20',
+      paymentMethod: 'Cash',
+      totalAmount: 1200,
+      totalQuantity: 1,
+      itemCount: 1,
+      items: [],
+      staffId: 'stf_1',
+      staffAuthUid: 'stf_auth_1',
+      staffName: 'Ali',
+      staffUsername: 'ali',
+      notes: '',
+      status: 'completed',
+      syncedToLedger: true,
+      createdAt: 'ORIG_CREATED_AT',
+      updatedAt: 'ORIG_UPDATED_AT',
+    });
+
+    const beforeEdit = {
+      id: backdatedSaleId,
+      ...(state.docs.get(`shops/${SHOP_ID}/sales/${backdatedSaleId}`) as Record<string, unknown>),
+    } as unknown as Sale;
+
+    await editSale(SHOP_ID, beforeEdit, [], {
+      saleDate: '2026-12-22',
+      saleType: 'retail',
+      paymentMethod: 'Cash',
+      paymentMode: 'paid',
+      notes: 'Backdated edit',
+      items: [
+        {
+          productId: 'prod_ws_1',
+          unitName: 'Pack',
+          conversionFactor: 1,
+          quantity: 1,
+          salePricePerUnit: 1200,
+        },
+      ],
+    });
+
+    const editedSale = state.docs.get(`shops/${SHOP_ID}/sales/${backdatedSaleId}`) as {
+      saleDateTime: string;
+      createdAt: string;
+      updatedAt: string;
+    };
+    const editedStaffSale = state.docs.get(`shops/${SHOP_ID}/staffSales/${backdatedSaleId}`) as {
+      saleDateTime: string;
+      createdAt: string;
+      updatedAt: string;
+    };
+    expect(editedSale.saleDateTime).toBe('22-12-2026 14:20');
+    expect(editedSale.createdAt).toBe('ORIG_CREATED_AT');
+    expect(editedStaffSale.saleDateTime).toBe('22-12-2026 14:20');
+    expect(editedStaffSale.createdAt).toBe('ORIG_CREATED_AT');
+  });
 });

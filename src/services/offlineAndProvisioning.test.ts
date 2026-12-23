@@ -151,6 +151,7 @@ vi.mock('firebase/firestore', () => {
   };
 });
 
+import { buildSaleDateTime } from '../utils/formatters';
 import { createAdminMember } from './adminService';
 import {
   createAndEnqueueOfflineSale,
@@ -377,5 +378,50 @@ describe('offlineSync and account provisioning safety regressions', () => {
         Object.assign(new Error('The query requires an index.'), { code: 'failed-precondition' })
       )
     ).toBe(false);
+  });
+
+  it('builds backdated saleDateTime from saleDate while preserving HH:mm in Asia/Karachi', async () => {
+    // 2026-12-23T09:35:00Z is 14:35 in Asia/Karachi (UTC+5)
+    expect(buildSaleDateTime('2026-12-22', new Date('2026-12-23T09:35:00Z'))).toBe(
+      '22-12-2026 14:35'
+    );
+    expect(buildSaleDateTime('2026-12-22', '23-12-2026 09:05')).toBe('22-12-2026 09:05');
+
+    state.docs.set(
+      `shops/${SHOP_ID}/staffCatalog/prod_1`,
+      structuredClone(CATALOG_ITEM) as unknown as Record<string, unknown>
+    );
+
+    const staffSaleId = await createStaffSale(SHOP_ID, STAFF, {
+      saleDate: '2026-12-22',
+      paymentMethod: 'Cash',
+      notes: 'backdated staff sale',
+      items: [{ productId: 'prod_1', quantity: 1, unitName: 'Piece', conversionFactor: 1 }],
+    });
+    const storedStaffSale = state.docs.get(`shops/${SHOP_ID}/staffSales/${staffSaleId}`) as {
+      saleDateTime: string;
+    };
+    expect(storedStaffSale.saleDateTime.startsWith('22-12-2026 ')).toBe(true);
+
+    const repairedStaffSaleId = await createStaffSale(SHOP_ID, STAFF, {
+      saleDate: '2026-12-22',
+      saleDateTime: '23-12-2026 14:35',
+      paymentMethod: 'Cash',
+      notes: 'repaired offline staff sale',
+      items: [{ productId: 'prod_1', quantity: 1, unitName: 'Piece', conversionFactor: 1 }],
+    });
+    const storedRepaired = state.docs.get(`shops/${SHOP_ID}/staffSales/${repairedStaffSaleId}`) as {
+      saleDateTime: string;
+    };
+    expect(storedRepaired.saleDateTime).toBe('22-12-2026 14:35');
+
+    const catalogMap = new Map<string, StaffCatalogItem>([['prod_1', CATALOG_ITEM]]);
+    const queued = createAndEnqueueOfflineSale(SHOP_ID, STAFF, catalogMap, {
+      saleDate: '2026-12-22',
+      paymentMethod: 'Cash',
+      notes: 'backdated offline sale',
+      items: [{ productId: 'prod_1', quantity: 1, unitName: 'Piece', conversionFactor: 1 }],
+    });
+    expect(queued.saleDateTime.startsWith('22-12-2026 ')).toBe(true);
   });
 });

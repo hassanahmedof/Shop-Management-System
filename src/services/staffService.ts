@@ -25,7 +25,7 @@ import type {
   StaffSaleLine,
 } from '../types/shop';
 import {
-  formatDateTimeKarachi,
+  buildSaleDateTime,
   normalizeCustomerWhatsapp,
   roundMoney,
   roundMoneyUp,
@@ -894,7 +894,7 @@ export async function createStaffSale(
     ? doc(db, 'shops', shopId, 'staffSales', deterministicId)
     : doc(collection(db, 'shops', shopId, 'staffSales'));
   const saleNumber = input.saleNumber?.trim() || generateStaffSaleNumber();
-  const saleDateTime = input.saleDateTime?.trim() || formatDateTimeKarachi(new Date());
+  const saleDateTime = buildSaleDateTime(input.saleDate, input.saleDateTime?.trim() || new Date());
 
   const stopTx = startPerfTimer();
 

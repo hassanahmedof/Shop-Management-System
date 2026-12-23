@@ -11,7 +11,7 @@ import type {
   StaffSaleLine,
 } from '../types/shop';
 import {
-  formatDateTimeKarachi,
+  buildSaleDateTime,
   normalizeCustomerWhatsapp,
   roundMoneyUp,
   validateOptionalCustomerWhatsapp,
@@ -632,7 +632,7 @@ export function createAndEnqueueOfflineSale(
     staffUsername: staff.username.trim().slice(0, 40),
     saleNumber: generateOfflineSaleNumber(),
     saleDate: input.saleDate,
-    saleDateTime: formatDateTimeKarachi(now),
+    saleDateTime: buildSaleDateTime(input.saleDate, now),
     saleType: effectiveSaleType,
     paymentMethod: input.paymentMethod,
     ...(cleanWhatsapp ? { customerWhatsapp: cleanWhatsapp } : {}),

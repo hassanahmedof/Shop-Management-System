@@ -329,5 +329,15 @@ export const dirtyDozenCases: DirtyDozenCase[] = [
     emailVerified: true,
     expected: 'PERMISSION_DENIED',
   },
+  {
+    id: 32,
+    name: 'StorefrontCatalog Public Stock Decrease Blocked',
+    collectionPath: '/shops/u1/storefrontCatalog/p1',
+    operation: 'update',
+    authUid: null,
+    emailVerified: false,
+    payload: { currentStock: 0 },
+    expected: 'PERMISSION_DENIED',
+  },
 ];
 

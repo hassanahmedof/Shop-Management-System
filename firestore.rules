@@ -2398,20 +2398,12 @@ service cloud.firestore {
           && incoming().updatedAt == request.time
           && (incoming().salePrice == existing().salePrice || isWholeMoney(incoming().salePrice))
           && (
-            (
-              isOwner(shopId) && (
-                incoming().diff(existing()).affectedKeys().hasOnly([
-                  'name', 'category', 'brand', 'salePrice', 'currentStock',
-                  'unit', 'baseUnit', 'packagingUnits', 'image', 'isActive', 'updatedAt'
-                ]) ||
-                incoming().diff(existing()).affectedKeys().hasOnly(['currentStock', 'updatedAt'])
-              )
-            ) ||
-            (
-              existing().isActive == true
-              && incoming().diff(existing()).affectedKeys().hasOnly(['currentStock', 'updatedAt'])
-              && incoming().currentStock < existing().currentStock
-              && incoming().currentStock >= 0
+            isOwner(shopId) && (
+              incoming().diff(existing()).affectedKeys().hasOnly([
+                'name', 'category', 'brand', 'salePrice', 'currentStock',
+                'unit', 'baseUnit', 'packagingUnits', 'image', 'isActive', 'updatedAt'
+              ]) ||
+              incoming().diff(existing()).affectedKeys().hasOnly(['currentStock', 'updatedAt'])
             )
           );
         allow delete: if isOwner(shopId) && isValidId(productId) && existing().ownerUid == shopId;

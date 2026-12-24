@@ -286,6 +286,37 @@ function isFirestorePermissionOrAuthError(err: unknown): boolean {
   );
 }
 
+type IdleCapableWindow = Window & {
+  requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => number;
+  cancelIdleCallback?: (id: number) => void;
+};
+
+function scheduleIdleTask(callback: () => void, timeoutMs = 3000): () => void {
+  if (typeof window === 'undefined') {
+    return () => {};
+  }
+  let cancelled = false;
+  const run = () => {
+    if (cancelled) return;
+    callback();
+  };
+  const win = window as IdleCapableWindow;
+  if (typeof win.requestIdleCallback === 'function') {
+    const idleId = win.requestIdleCallback(run, { timeout: timeoutMs });
+    return () => {
+      cancelled = true;
+      if (typeof win.cancelIdleCallback === 'function') {
+        win.cancelIdleCallback(idleId);
+      }
+    };
+  }
+  const timerId = window.setTimeout(run, timeoutMs);
+  return () => {
+    cancelled = true;
+    window.clearTimeout(timerId);
+  };
+}
+
 export function ShopDataProvider({ children }: { children: ReactNode }) {
   const { user, sessionRole, shopId, staffProfile, initializingShop, shopReady } = useAuth();
   const [settings, setSettings] = useState<ShopSettings | null>(null);
@@ -599,6 +630,11 @@ function isStaffCatalogSameForIntelligence(
   const intelStaffReconcileRef = useRef<{
     shopId: string;
     state: SearchableStaffReconcileState;
+  } | null>(null);
+  const pendingIntelBuildRef = useRef<{
+    shopId: string;
+    role: string;
+    items: SearchableProductsReconcileState['items'] | SearchableStaffReconcileState['items'];
   } | null>(null);
   const lookupBackfillSigRef = useRef<string>('');
   const reconcilingIdsRef = useRef<Set<string>>(new Set());
@@ -3528,13 +3564,28 @@ function isStaffCatalogSameForIntelligence(
   useEffect(() => {
     if (sessionRole !== 'owner' || !shopId || !liveListenersSettled) return;
     if (defaultCatsCheckedRef.current === shopId) return;
-    defaultCatsCheckedRef.current = shopId;
-    void ensureDefaultCategories(shopId, categories, products)
-      .then((syncedCats) => ensureDefaultBrands(shopId, brands, syncedCats))
-      .then(() => ensureProductsActiveStatus(shopId, products))
-      .catch((err) => {
-        console.warn('Category/brand/product backfill skipped:', err);
-      });
+    const targetShopId = shopId;
+    const requestGen = activeOwnerScopeRef.current.generation;
+    const targetCategories = categories;
+    const targetBrands = brands;
+    const targetProducts = products;
+    return scheduleIdleTask(() => {
+      if (
+        activeOwnerScopeRef.current.shopId !== targetShopId ||
+        activeOwnerScopeRef.current.sessionRole !== 'owner' ||
+        activeOwnerScopeRef.current.generation !== requestGen
+      ) {
+        return;
+      }
+      if (defaultCatsCheckedRef.current === targetShopId) return;
+      defaultCatsCheckedRef.current = targetShopId;
+      void ensureDefaultCategories(targetShopId, targetCategories, targetProducts)
+        .then((syncedCats) => ensureDefaultBrands(targetShopId, targetBrands, syncedCats))
+        .then(() => ensureProductsActiveStatus(targetShopId, targetProducts))
+        .catch((err) => {
+          console.warn('Category/brand/product backfill skipped:', err);
+        });
+    }, 3000);
   }, [sessionRole, shopId, liveListenersSettled, categories, brands, products]);
 
   // Owner: maintain write-through projection context cache (no live listeners on staffCatalog/storefrontCatalog)
@@ -3599,11 +3650,23 @@ function isStaffCatalogSameForIntelligence(
       .map((s) => `${s.id}:${s.usernameLower}:${s.loginVersion}:${s.isActive}`)
       .join('|');
     if (lookupBackfillSigRef.current === sig) return;
-    lookupBackfillSigRef.current = sig;
-
-    void ensureUsernameStaffLookupIndexes(shopId, staffMembers).catch((err) => {
-      console.error('Staff username index sync error:', err);
-    });
+    const targetShopId = shopId;
+    const requestGen = activeOwnerScopeRef.current.generation;
+    const targetStaffMembers = staffMembers;
+    return scheduleIdleTask(() => {
+      if (
+        activeOwnerScopeRef.current.shopId !== targetShopId ||
+        activeOwnerScopeRef.current.sessionRole !== 'owner' ||
+        activeOwnerScopeRef.current.generation !== requestGen
+      ) {
+        return;
+      }
+      if (lookupBackfillSigRef.current === sig) return;
+      lookupBackfillSigRef.current = sig;
+      void ensureUsernameStaffLookupIndexes(targetShopId, targetStaffMembers).catch((err) => {
+        console.error('Staff username index sync error:', err);
+      });
+    }, 3000);
   }, [sessionRole, shopId, liveListenersSettled, staffMembers]);
 
   // Owner: automatically reconcile any new staffSales into the full P&L ledger and product stock
@@ -3810,6 +3873,29 @@ function isStaffCatalogSameForIntelligence(
   // Background incremental semantic & cross-category index builder (skips stock-only updates)
   useEffect(() => {
     if (!shopId || !sessionRole || !liveListenersSettled) return;
+    const targetShopId = shopId;
+    const targetRole = sessionRole;
+    const requestGen = activeOwnerScopeRef.current.generation;
+    const scheduleIntelTrigger = (
+      items: SearchableProductsReconcileState['items'] | SearchableStaffReconcileState['items']
+    ) => {
+      pendingIntelBuildRef.current = { shopId: targetShopId, role: targetRole, items };
+      return scheduleIdleTask(() => {
+        if (
+          activeOwnerScopeRef.current.shopId !== targetShopId ||
+          activeOwnerScopeRef.current.sessionRole !== targetRole ||
+          activeOwnerScopeRef.current.generation !== requestGen
+        ) {
+          return;
+        }
+        const pending = pendingIntelBuildRef.current;
+        if (pending?.shopId === targetShopId && pending.role === targetRole) {
+          pendingIntelBuildRef.current = null;
+          scheduleCatalogIntelligenceBuild(targetShopId, pending.items);
+        }
+      }, 3000);
+    };
+
     if (sessionRole === 'owner') {
       if (products.length === 0) return;
       const prev = catalogIntelPrevRef.current;
@@ -3819,7 +3905,13 @@ function isStaffCatalogSameForIntelligence(
         prev.productTemplates === productTemplates &&
         prev.productsById.size === products.length &&
         products.every((p) => isProductSameForIntelligence(prev.productsById.get(p.id), p));
-      if (sameMetadata) return;
+      if (sameMetadata) {
+        const pending = pendingIntelBuildRef.current;
+        if (pending?.shopId === targetShopId && pending.role === targetRole) {
+          return scheduleIntelTrigger(pending.items);
+        }
+        return;
+      }
 
       const nextProductsById = new Map<string, Product>();
       for (const p of products) nextProductsById.set(p.id, p);
@@ -3839,8 +3931,7 @@ function isStaffCatalogSameForIntelligence(
         { includeInactive: true }
       );
       intelOwnerReconcileRef.current = { shopId, state: nextProductsState };
-      scheduleCatalogIntelligenceBuild(shopId, nextProductsState.items);
-      return;
+      return scheduleIntelTrigger(nextProductsState.items);
     }
     if (staffCatalog.length === 0) return;
     const prevStaff = staffCatalogIntelPrevRef.current;
@@ -3850,7 +3941,13 @@ function isStaffCatalogSameForIntelligence(
       staffCatalog.every((item) =>
         isStaffCatalogSameForIntelligence(prevStaff.itemsById.get(item.productId), item)
       );
-    if (sameStaffMetadata) return;
+    if (sameStaffMetadata) {
+      const pending = pendingIntelBuildRef.current;
+      if (pending?.shopId === targetShopId && pending.role === targetRole) {
+        return scheduleIntelTrigger(pending.items);
+      }
+      return;
+    }
 
     const nextStaffById = new Map<string, StaffCatalogItem>();
     for (const item of staffCatalog) nextStaffById.set(item.productId, item);
@@ -3864,7 +3961,7 @@ function isStaffCatalogSameForIntelligence(
       { includeInactive: false }
     );
     intelStaffReconcileRef.current = { shopId, state: nextStaffState };
-    scheduleCatalogIntelligenceBuild(shopId, nextStaffState.items);
+    return scheduleIntelTrigger(nextStaffState.items);
   }, [shopId, sessionRole, liveListenersSettled, products, categories, productTemplates, staffCatalog]);
 
   // Background non-blocking low-inventory Discord monitor (Owner only, zero extra Firestore reads)

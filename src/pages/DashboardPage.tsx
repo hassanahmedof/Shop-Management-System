@@ -189,10 +189,11 @@ export function DashboardPage({ onNavigate, onCreateReorderDraft }: DashboardPag
     };
   }, [refreshLifetimeKPIsIfStale]);
 
+  const isIncompleteDateRange = !fromDate || !toDate;
   const isInvalidDateRange = Boolean(fromDate && toDate && fromDate > toDate);
 
   useEffect(() => {
-    if (!fromDate || !toDate || isInvalidDateRange) return;
+    if (isIncompleteDateRange || isInvalidDateRange) return;
     const startMs = Date.parse(`${fromDate}T00:00:00Z`);
     const endMs = Date.parse(`${toDate}T00:00:00Z`);
     const spanDays =
@@ -213,6 +214,7 @@ export function DashboardPage({ onNavigate, onCreateReorderDraft }: DashboardPag
   }, [
     fromDate,
     toDate,
+    isIncompleteDateRange,
     isInvalidDateRange,
     hotWindowCutoffIso,
     stockAdjustmentsHasMore,
@@ -419,7 +421,7 @@ export function DashboardPage({ onNavigate, onCreateReorderDraft }: DashboardPag
 
   const timeSeries = useMemo(
     () =>
-      isInvalidDateRange
+      isIncompleteDateRange || isInvalidDateRange
         ? []
         : buildSalesAndPnLSeries(
             sales,
@@ -431,11 +433,21 @@ export function DashboardPage({ onNavigate, onCreateReorderDraft }: DashboardPag
             undefined,
             salesReturns
           ),
-    [sales, expenses, salesGranularity, fromDate, toDate, isInvalidDateRange, stockAdjustments, salesReturns]
+    [
+      sales,
+      expenses,
+      salesGranularity,
+      fromDate,
+      toDate,
+      isIncompleteDateRange,
+      isInvalidDateRange,
+      stockAdjustments,
+      salesReturns,
+    ]
   );
 
   const selectedPeriodSummary = useMemo(() => {
-    if (isInvalidDateRange) return null;
+    if (isIncompleteDateRange || isInvalidDateRange) return null;
     let periodSales = 0;
     let periodCogs = 0;
     let periodExpenses = 0;
@@ -446,15 +458,24 @@ export function DashboardPage({ onNavigate, onCreateReorderDraft }: DashboardPag
       periodExpenses = roundMoney(periodExpenses + pt.expenses);
       periodNetProfit = roundMoney(periodNetProfit + pt.netProfit);
     }
+    const grossProfit = roundMoney(periodSales - periodCogs);
+    const writeOffsAndDamaged = roundMoney(grossProfit - periodExpenses - periodNetProfit);
     return {
       sales: periodSales,
       cogs: periodCogs,
-      grossProfit: roundMoney(periodSales - periodCogs),
+      grossProfit,
       expenses: periodExpenses,
       netProfit: periodNetProfit,
+      writeOffsAndDamaged,
       isHistorical: Boolean(fromDate && fromDate < hotWindowCutoffIso),
     };
-  }, [timeSeries, isInvalidDateRange, fromDate, hotWindowCutoffIso]);
+  }, [
+    timeSeries,
+    isIncompleteDateRange,
+    isInvalidDateRange,
+    fromDate,
+    hotWindowCutoffIso,
+  ]);
 
   const productPerf = useMemo(
     () =>
@@ -813,8 +834,9 @@ export function DashboardPage({ onNavigate, onCreateReorderDraft }: DashboardPag
             </h2>
             <p className="text-[11px] sm:text-xs text-[var(--cm-text-muted)] font-mono-num">
               Selected period: {formatDateDDMMYYYY(fromDate)} – {formatDateDDMMYYYY(toDate)}
+              {isIncompleteDateRange ? ' · Incomplete range' : ''}
               {isInvalidDateRange ? ' · Invalid range' : ''}
-              {!isInvalidDateRange && rangeLoading ? ' · Loading history…' : ''}
+              {!isIncompleteDateRange && !isInvalidDateRange && rangeLoading ? ' · Loading history…' : ''}
               {monthlyTotalsLoading ? ' · Loading monthly totals…' : ''}
             </p>
             {isInvalidDateRange && (
@@ -1142,8 +1164,19 @@ export function DashboardPage({ onNavigate, onCreateReorderDraft }: DashboardPag
             <p className="text-[11px] text-[var(--cm-text-muted)] mt-0.5">
               Top KPI cards show Today, This Month, and Lifetime totals; this row reflects only the active date filter.
             </p>
+            {selectedPeriodSummary &&
+              selectedPeriodSummary.writeOffsAndDamaged > 0 &&
+              !(rangeLoading && selectedPeriodSummary.isHistorical) && (
+                <p className="text-[11px] text-[var(--cm-text-muted)] font-mono-num mt-0.5">
+                  Includes stock write-offs / damaged returns: -{formatPKR(selectedPeriodSummary.writeOffsAndDamaged)}
+                </p>
+              )}
           </div>
-          {isInvalidDateRange ? (
+          {isIncompleteDateRange ? (
+            <div className="text-xs font-medium text-[var(--cm-text-muted)]">
+              Select both start and end dates to view period totals.
+            </div>
+          ) : isInvalidDateRange ? (
             <div className="text-xs font-medium text-[var(--cm-danger)]">
               Select a start date on or before the end date to view period totals.
             </div>

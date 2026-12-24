@@ -479,10 +479,10 @@ export function DashboardPage({ onNavigate, onCreateReorderDraft }: DashboardPag
 
   const productPerf = useMemo(
     () =>
-      isInvalidDateRange
+      isIncompleteDateRange || isInvalidDateRange
         ? computeProductPerformance([], [], { fromDate: toDate, toDate })
         : computeProductPerformance(products, saleItems, { fromDate, toDate }),
-    [products, saleItems, fromDate, toDate, isInvalidDateRange]
+    [products, saleItems, fromDate, toDate, isIncompleteDateRange, isInvalidDateRange]
   );
 
   const monthlyComp = useMemo(() => {

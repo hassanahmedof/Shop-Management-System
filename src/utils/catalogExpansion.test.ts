@@ -396,7 +396,7 @@ describe('CareMart catalog integrity & 6-brand expansion', () => {
     expect(brandMap.get('brand_bigpaki')?.name).toBe('Big Paki');
     expect(brandMap.get('brand_trust')?.name).toBe('Trust');
     expect(brandMap.get('brand_bliss')?.name).toBe('Bliss');
-    expect(brandMap.get('brand_comfy')?.name).toBe('Comfy');
+    expect(brandMap.get('brand_comfy')).toBeUndefined();
 
     // No parent-company pseudo-brands for Reckitt or Greenstar, and Josh stays strictly 1 brand
     expect(DEFAULT_PRODUCT_BRANDS.filter((b) => /reckitt|recket/i.test(b.name))).toHaveLength(0);
@@ -405,6 +405,7 @@ describe('CareMart catalog integrity & 6-brand expansion', () => {
 
     // Spelling/short aliases resolve accurately
     expect(findExactBrandMatch('Comfery', liveBrands)?.id).toBe('brand_comfrey');
+    expect(findExactBrandMatch('Comfy', liveBrands)?.id).toBe('brand_comfrey');
     expect(findExactBrandMatch('EU', liveBrands)?.id).toBe('brand_eunaturals');
     expect(findExactBrandMatch('BigPaki', liveBrands)?.id).toBe('brand_bigpaki');
     expect(findExactBrandMatch('Sathi', liveBrands)?.id).toBe('brand_sathi');
@@ -465,6 +466,7 @@ describe('CareMart catalog integrity & 6-brand expansion', () => {
     });
     const index = createTemplateSearchIndex(liveTemplates);
     expect(queryTemplateIndex(index, { query: 'comfery' }).some((t) => t.brandId === 'brand_comfrey')).toBe(true);
+    expect(queryTemplateIndex(index, { query: 'comfy' }).some((t) => t.brandId === 'brand_comfrey')).toBe(true);
     expect(queryTemplateIndex(index, { query: 'eu wax' }).some((t) => t.brandId === 'brand_eunaturals')).toBe(true);
   });
 });

@@ -189,8 +189,10 @@ export function DashboardPage({ onNavigate, onCreateReorderDraft }: DashboardPag
     };
   }, [refreshLifetimeKPIsIfStale]);
 
+  const isInvalidDateRange = Boolean(fromDate && toDate && fromDate > toDate);
+
   useEffect(() => {
-    if (!fromDate || !toDate) return;
+    if (!fromDate || !toDate || isInvalidDateRange) return;
     const startMs = Date.parse(`${fromDate}T00:00:00Z`);
     const endMs = Date.parse(`${toDate}T00:00:00Z`);
     const spanDays =
@@ -211,6 +213,7 @@ export function DashboardPage({ onNavigate, onCreateReorderDraft }: DashboardPag
   }, [
     fromDate,
     toDate,
+    isInvalidDateRange,
     hotWindowCutoffIso,
     stockAdjustmentsHasMore,
     ensureDateRangeLoaded,
@@ -416,22 +419,49 @@ export function DashboardPage({ onNavigate, onCreateReorderDraft }: DashboardPag
 
   const timeSeries = useMemo(
     () =>
-      buildSalesAndPnLSeries(
-        sales,
-        expenses,
-        salesGranularity,
-        fromDate,
-        toDate,
-        stockAdjustments,
-        undefined,
-        salesReturns
-      ),
-    [sales, expenses, salesGranularity, fromDate, toDate, stockAdjustments, salesReturns]
+      isInvalidDateRange
+        ? []
+        : buildSalesAndPnLSeries(
+            sales,
+            expenses,
+            salesGranularity,
+            fromDate,
+            toDate,
+            stockAdjustments,
+            undefined,
+            salesReturns
+          ),
+    [sales, expenses, salesGranularity, fromDate, toDate, isInvalidDateRange, stockAdjustments, salesReturns]
   );
 
+  const selectedPeriodSummary = useMemo(() => {
+    if (isInvalidDateRange) return null;
+    let periodSales = 0;
+    let periodCogs = 0;
+    let periodExpenses = 0;
+    let periodNetProfit = 0;
+    for (const pt of timeSeries) {
+      periodSales = roundMoney(periodSales + pt.sales);
+      periodCogs = roundMoney(periodCogs + pt.cogs);
+      periodExpenses = roundMoney(periodExpenses + pt.expenses);
+      periodNetProfit = roundMoney(periodNetProfit + pt.netProfit);
+    }
+    return {
+      sales: periodSales,
+      cogs: periodCogs,
+      grossProfit: roundMoney(periodSales - periodCogs),
+      expenses: periodExpenses,
+      netProfit: periodNetProfit,
+      isHistorical: Boolean(fromDate && fromDate < hotWindowCutoffIso),
+    };
+  }, [timeSeries, isInvalidDateRange, fromDate, hotWindowCutoffIso]);
+
   const productPerf = useMemo(
-    () => computeProductPerformance(products, saleItems, { fromDate, toDate }),
-    [products, saleItems, fromDate, toDate]
+    () =>
+      isInvalidDateRange
+        ? computeProductPerformance([], [], { fromDate: toDate, toDate })
+        : computeProductPerformance(products, saleItems, { fromDate, toDate }),
+    [products, saleItems, fromDate, toDate, isInvalidDateRange]
   );
 
   const monthlyComp = useMemo(() => {
@@ -782,10 +812,31 @@ export function DashboardPage({ onNavigate, onCreateReorderDraft }: DashboardPag
               {settings?.shopName || 'CareMart Shop Overview'}
             </h2>
             <p className="text-[11px] sm:text-xs text-[var(--cm-text-muted)] font-mono-num">
-              Active period: {formatDateDDMMYYYY(fromDate)} – {formatDateDDMMYYYY(toDate)}
-              {rangeLoading ? ' · Loading history…' : ''}
+              Selected period: {formatDateDDMMYYYY(fromDate)} – {formatDateDDMMYYYY(toDate)}
+              {isInvalidDateRange ? ' · Invalid range' : ''}
+              {!isInvalidDateRange && rangeLoading ? ' · Loading history…' : ''}
               {monthlyTotalsLoading ? ' · Loading monthly totals…' : ''}
             </p>
+            {isInvalidDateRange && (
+              <p
+                role="alert"
+                className="mt-1 text-[11px] sm:text-xs text-[var(--cm-danger)] flex flex-wrap items-center gap-2"
+              >
+                <span>Start date cannot be after end date.</span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const nextFrom = toDate;
+                    const nextTo = fromDate;
+                    setFromDate(nextFrom);
+                    setToDate(nextTo);
+                  }}
+                  className="underline font-semibold hover:opacity-80 cursor-pointer"
+                >
+                  Swap dates
+                </button>
+              </p>
+            )}
             {monthlyTotalsError && (
               <p
                 role="alert"
@@ -1072,6 +1123,75 @@ export function DashboardPage({ onNavigate, onCreateReorderDraft }: DashboardPag
               </div>
             );
           })}
+        </div>
+
+        {/* Selected Period Summary Strip (strictly separate from lifetime/monthly cards above) */}
+        <div className="cm-surface border rounded-xl px-3.5 py-2.5 flex flex-col lg:flex-row lg:items-center lg:justify-between gap-2.5">
+          <div className="min-w-0">
+            <div className="text-xs font-semibold text-[var(--cm-text-primary)] flex flex-wrap items-center gap-2">
+              <span>Selected Period</span>
+              <span className="text-[11px] font-mono-num font-medium text-[var(--cm-text-muted)]">
+                {formatDateDDMMYYYY(fromDate)} – {formatDateDDMMYYYY(toDate)}
+              </span>
+              {selectedPeriodSummary?.isHistorical && !rangeLoading && (
+                <span className="text-[10px] font-medium text-[var(--cm-text-muted)]">
+                  (Loaded history)
+                </span>
+              )}
+            </div>
+            <p className="text-[11px] text-[var(--cm-text-muted)] mt-0.5">
+              Top KPI cards show Today, This Month, and Lifetime totals; this row reflects only the active date filter.
+            </p>
+          </div>
+          {isInvalidDateRange ? (
+            <div className="text-xs font-medium text-[var(--cm-danger)]">
+              Select a start date on or before the end date to view period totals.
+            </div>
+          ) : rangeLoading && selectedPeriodSummary?.isHistorical ? (
+            <div className="text-xs text-[var(--cm-text-muted)] flex items-center gap-1.5">
+              <Loader2 className="w-3.5 h-3.5 animate-spin" />
+              <span>Loading period data…</span>
+            </div>
+          ) : (
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 sm:gap-3 shrink-0">
+              <div className="min-w-0">
+                <div className="text-[10px] text-[var(--cm-text-muted)]">Period Sales</div>
+                <div className="text-xs sm:text-sm font-bold font-mono-num tabular-nums text-[var(--cm-text-primary)] break-words">
+                  {formatPKR(selectedPeriodSummary?.sales ?? 0)}
+                </div>
+              </div>
+              <div className="min-w-0">
+                <div className="text-[10px] text-[var(--cm-text-muted)]">Period Gross Profit</div>
+                <div
+                  className={`text-xs sm:text-sm font-bold font-mono-num tabular-nums break-words ${
+                    (selectedPeriodSummary?.grossProfit ?? 0) >= 0
+                      ? 'text-[var(--cm-success)]'
+                      : 'text-[var(--cm-danger)]'
+                  }`}
+                >
+                  {formatPKR(selectedPeriodSummary?.grossProfit ?? 0)}
+                </div>
+              </div>
+              <div className="min-w-0">
+                <div className="text-[10px] text-[var(--cm-text-muted)]">Period Expenses</div>
+                <div className="text-xs sm:text-sm font-bold font-mono-num tabular-nums text-[var(--cm-text-primary)] break-words">
+                  {formatPKR(selectedPeriodSummary?.expenses ?? 0)}
+                </div>
+              </div>
+              <div className="min-w-0">
+                <div className="text-[10px] text-[var(--cm-text-muted)]">Period Net Profit</div>
+                <div
+                  className={`text-xs sm:text-sm font-bold font-mono-num tabular-nums break-words ${
+                    (selectedPeriodSummary?.netProfit ?? 0) >= 0
+                      ? 'text-[var(--cm-success)]'
+                      : 'text-[var(--cm-danger)]'
+                  }`}
+                >
+                  {formatPKR(selectedPeriodSummary?.netProfit ?? 0)}
+                </div>
+              </div>
+            </div>
+          )}
         </div>
       </section>
 

@@ -262,18 +262,35 @@ export async function ensureShopInitialized(
     const setupRef = doc(db, 'appState', 'ownerSetup');
     const adminRef = doc(db, 'admins', uid);
 
-    let setupExists = false;
-    let setupOwnerUid = '';
-    try {
-      docsRead += 1;
-      const setupSnap = await withOfflineRetry(() => getDoc(setupRef));
-      setupExists = setupSnap.exists();
-      if (setupExists) {
-        setupOwnerUid = String(setupSnap.data()?.ownerUid || '').trim();
-      }
-    } catch (err) {
-      rethrowShopInitFirestoreError(err, OperationType.GET, 'appState/ownerSetup', secrets);
+    // ownerSetup and admins/{uid} are independent reads; fetch concurrently while preserving validation order.
+    const [setupResult, adminResult] = await Promise.all([
+      (async () => {
+        docsRead += 1;
+        try {
+          const setupSnap = await withOfflineRetry(() => getDoc(setupRef));
+          return { ok: true as const, snap: setupSnap };
+        } catch (err) {
+          return { ok: false as const, err };
+        }
+      })(),
+      (async () => {
+        docsRead += 1;
+        try {
+          const adminSnap = await withOfflineRetry(() => getDoc(adminRef));
+          return { ok: true as const, snap: adminSnap };
+        } catch (err) {
+          return { ok: false as const, err };
+        }
+      })(),
+    ]);
+
+    if (!setupResult.ok) {
+      rethrowShopInitFirestoreError(setupResult.err, OperationType.GET, 'appState/ownerSetup', secrets);
     }
+    const setupExists = setupResult.snap.exists();
+    const setupOwnerUid = setupExists
+      ? String(setupResult.snap.data()?.ownerUid || '').trim()
+      : '';
 
     if (setupExists) {
       if (!setupOwnerUid) {
@@ -284,30 +301,20 @@ export async function ensureShopInitialized(
       }
     }
 
-    let adminExists = false;
-    try {
-      docsRead += 1;
-      const adminSnap = await withOfflineRetry(() => getDoc(adminRef));
-      adminExists = adminSnap.exists();
-      if (adminExists) {
-        const adminData = adminSnap.data() || {};
-        const adminRole = String(adminData.role || '').trim();
-        const adminUid = String(adminData.uid || '').trim();
-        const adminEmail = String(adminData.email || '').trim().toLowerCase();
-        if (adminRole !== 'owner' || (adminUid && adminUid !== uid) || adminEmail !== email) {
-          throw new Error(
-            `Access Denied. Owner authorization record (admins/${uid}) is invalid or does not match the signed-in account.`
-          );
-        }
+    if (!adminResult.ok) {
+      rethrowShopInitFirestoreError(adminResult.err, OperationType.GET, `admins/${uid}`, secrets);
+    }
+    const adminExists = adminResult.snap.exists();
+    if (adminExists) {
+      const adminData = adminResult.snap.data() || {};
+      const adminRole = String(adminData.role || '').trim();
+      const adminUid = String(adminData.uid || '').trim();
+      const adminEmail = String(adminData.email || '').trim().toLowerCase();
+      if (adminRole !== 'owner' || (adminUid && adminUid !== uid) || adminEmail !== email) {
+        throw new Error(
+          `Access Denied. Owner authorization record (admins/${uid}) is invalid or does not match the signed-in account.`
+        );
       }
-    } catch (err) {
-      if (
-        err instanceof Error &&
-        err.message.includes('Owner authorization record')
-      ) {
-        throw err;
-      }
-      rethrowShopInitFirestoreError(err, OperationType.GET, `admins/${uid}`, secrets);
     }
 
     if (!setupExists || !adminExists) {
@@ -403,19 +410,35 @@ export async function ensureShopInitialized(
   }
 
   const rootShopRef = doc(db, 'shops', uid);
-  let shopAlreadyExists = false;
-  try {
-    docsRead += 1;
-    const shopSnap = await withOfflineRetry(() => getDoc(rootShopRef));
-    shopAlreadyExists = shopSnap.exists();
-    if (shopAlreadyExists) {
-      assertExistingDocOwnerUid(`shops/${uid}`, shopSnap.data(), uid);
-    }
-  } catch (err) {
-    if (err instanceof Error && err.message.includes('Cannot initialize shop workspace:')) {
-      throw err;
-    }
-    rethrowShopInitFirestoreError(err, OperationType.GET, `shops/${uid}`, secrets);
+  const settingsRef = shopDoc(uid, 'settings', 'general');
+  // Neither allow get rule requires shopExists(uid), so both reads are independent and safe in parallel.
+  const [shopResult, settingsResult] = await Promise.all([
+    (async () => {
+      docsRead += 1;
+      try {
+        const shopSnap = await withOfflineRetry(() => getDoc(rootShopRef));
+        return { ok: true as const, snap: shopSnap };
+      } catch (err) {
+        return { ok: false as const, err };
+      }
+    })(),
+    (async () => {
+      docsRead += 1;
+      try {
+        const settingsSnap = await withOfflineRetry(() => getDoc(settingsRef));
+        return { ok: true as const, snap: settingsSnap };
+      } catch (err) {
+        return { ok: false as const, err };
+      }
+    })(),
+  ]);
+
+  if (!shopResult.ok) {
+    rethrowShopInitFirestoreError(shopResult.err, OperationType.GET, `shops/${uid}`, secrets);
+  }
+  const shopAlreadyExists = shopResult.snap.exists();
+  if (shopAlreadyExists) {
+    assertExistingDocOwnerUid(`shops/${uid}`, shopResult.snap.data(), uid);
   }
   if (!shopAlreadyExists) {
     try {
@@ -431,38 +454,62 @@ export async function ensureShopInitialized(
     }
   }
 
-  const settingsRef = shopDoc(uid, 'settings', 'general');
-  let settingsExists = false;
-  try {
-    docsRead += 1;
-    const settingsSnap = await withOfflineRetry(() => getDoc(settingsRef));
-    settingsExists = settingsSnap.exists();
-    if (settingsExists) {
-      assertExistingDocOwnerUid(`shops/${uid}/settings/general`, settingsSnap.data(), uid);
-    }
-  } catch (err) {
-    if (err instanceof Error && err.message.includes('Cannot initialize shop workspace:')) {
-      throw err;
-    }
-    rethrowShopInitFirestoreError(err, OperationType.GET, `shops/${uid}/settings/general`, secrets);
+  if (!settingsResult.ok) {
+    rethrowShopInitFirestoreError(
+      settingsResult.err,
+      OperationType.GET,
+      `shops/${uid}/settings/general`,
+      secrets
+    );
+  }
+  const settingsExists = settingsResult.snap.exists();
+  if (settingsExists) {
+    assertExistingDocOwnerUid(`shops/${uid}/settings/general`, settingsResult.snap.data(), uid);
   }
 
   if (!settingsExists) {
-    // 1. Check storefront/meta before creating (allow list is disabled in rules, so read directly)
+    // Run all independent seed existence checks and template module import in parallel before any writes.
     const storefrontMetaRef = shopDoc(uid, 'storefront', 'meta');
-    let storefrontExists = false;
-    try {
-      docsRead += 1;
-      const storefrontSnap = await withOfflineRetry(() => getDoc(storefrontMetaRef));
-      storefrontExists = storefrontSnap.exists();
-      if (storefrontExists) {
-        assertExistingDocOwnerUid(`shops/${uid}/storefront/meta`, storefrontSnap.data(), uid);
-      }
-    } catch (err) {
-      if (err instanceof Error && err.message.includes('Cannot initialize shop workspace:')) {
-        throw err;
-      }
-      rethrowShopInitFirestoreError(err, OperationType.GET, `shops/${uid}/storefront/meta`, secrets);
+    const [
+      storefrontResult,
+      existingCats,
+      existingExpCats,
+      existingBrands,
+      existingTemplates,
+      templatesModule,
+    ] = await Promise.all([
+      (async () => {
+        docsRead += 1;
+        try {
+          const storefrontSnap = await withOfflineRetry(() => getDoc(storefrontMetaRef));
+          return { ok: true as const, snap: storefrontSnap };
+        } catch (err) {
+          return { ok: false as const, err };
+        }
+      })(),
+      getExistingOwnedDocIds(uid, 'categories', secrets),
+      getExistingOwnedDocIds(uid, 'expenseCategories', secrets),
+      getExistingOwnedDocIds(uid, 'brands', secrets),
+      getExistingOwnedDocIds(uid, 'productTemplates', secrets),
+      import('../utils/productTemplates'),
+    ]);
+
+    // 1. Validate/create storefront/meta before seeding subcollections
+    if (!storefrontResult.ok) {
+      rethrowShopInitFirestoreError(
+        storefrontResult.err,
+        OperationType.GET,
+        `shops/${uid}/storefront/meta`,
+        secrets
+      );
+    }
+    const storefrontExists = storefrontResult.snap.exists();
+    if (storefrontExists) {
+      assertExistingDocOwnerUid(
+        `shops/${uid}/storefront/meta`,
+        storefrontResult.snap.data(),
+        uid
+      );
     }
     if (!storefrontExists) {
       try {
@@ -481,7 +528,6 @@ export async function ensureShopInitialized(
     }
 
     // 2. Seed only missing default categories
-    const existingCats = await getExistingOwnedDocIds(uid, 'categories', secrets);
     docsRead += existingCats.readCount;
     const missingCategories = DEFAULT_CATEGORIES.filter((cat) => !existingCats.ids.has(cat.id));
     docsWritten += await commitMissingDocsInChunks(
@@ -499,7 +545,6 @@ export async function ensureShopInitialized(
     );
 
     // 3. Seed only missing default expense categories
-    const existingExpCats = await getExistingOwnedDocIds(uid, 'expenseCategories', secrets);
     docsRead += existingExpCats.readCount;
     const missingExpCategories = DEFAULT_EXPENSE_CATEGORIES.filter(
       (expCat) => !existingExpCats.ids.has(expCat.id)
@@ -519,7 +564,6 @@ export async function ensureShopInitialized(
     );
 
     // 4. Seed only missing default brands
-    const existingBrands = await getExistingOwnedDocIds(uid, 'brands', secrets);
     docsRead += existingBrands.readCount;
     const missingBrands = DEFAULT_BRANDS.filter((brand) => !existingBrands.ids.has(brand.id));
     docsWritten += await commitMissingDocsInChunks(
@@ -538,9 +582,8 @@ export async function ensureShopInitialized(
     );
 
     // 5. Seed only missing default product templates
-    const existingTemplates = await getExistingOwnedDocIds(uid, 'productTemplates', secrets);
     docsRead += existingTemplates.readCount;
-    const { DEFAULT_PRODUCT_TEMPLATES } = await import('../utils/productTemplates');
+    const { DEFAULT_PRODUCT_TEMPLATES } = templatesModule;
     const missingTemplates = DEFAULT_PRODUCT_TEMPLATES.filter(
       (tpl) => !existingTemplates.ids.has(tpl.id)
     );

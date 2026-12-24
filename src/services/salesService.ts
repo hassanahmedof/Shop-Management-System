@@ -233,72 +233,6 @@ export async function createSale(
   const stopCreateTotal = startPerfTimer();
   const allowStockOverride = Boolean(options?.allowStockOverride);
 
-  // Resolve exact authenticated Owner / Admin identity when a sale is saved
-  const stopSellerLookup = startPerfTimer();
-  let sellerLookupReads = 0;
-  const currentUser = auth.currentUser;
-  let sellerId = clip(options?.recordedBy?.staffId || '', 128);
-  let sellerName = clip(options?.recordedBy?.staffName || '', 120);
-
-  if (!sellerId || !sellerName) {
-    if (currentUser && currentUser.uid !== uid) {
-      let resolvedName = '';
-      let resolvedMemberId = '';
-      try {
-        sellerLookupReads += 1;
-        const mapSnap = await getDoc(doc(db, 'adminAuthMap', currentUser.uid));
-        const adminMemberId = mapSnap.exists() ? String(mapSnap.data()?.adminMemberId || '') : '';
-        if (adminMemberId) {
-          resolvedMemberId = adminMemberId;
-          sellerLookupReads += 1;
-          const memberSnap = await getDoc(shopDoc(uid, 'adminMembers', adminMemberId));
-          if (memberSnap.exists()) {
-            const mData = memberSnap.data() as { name?: string; username?: string };
-            resolvedName = (mData.name || mData.username || '').trim();
-          }
-        }
-      } catch {
-        // Ignore lookup error and fall back to Auth profile
-      }
-      const fallbackAdminName =
-        resolvedName ||
-        currentUser.displayName?.trim() ||
-        currentUser.email?.split('@')[0]?.trim() ||
-        'Admin';
-      sellerId = resolvedMemberId ? `admin:${resolvedMemberId}` : `admin_uid:${currentUser.uid}`;
-      sellerName = clip(formatOwnerAdminLabel(fallbackAdminName), 120);
-    } else {
-      let ownerDisplayName = currentUser?.displayName?.trim() || '';
-      if (!ownerDisplayName) {
-        try {
-          sellerLookupReads += 1;
-          const settingsSnap = await getDoc(shopDoc(uid, 'settings', 'general'));
-          if (settingsSnap.exists()) {
-            const sData = settingsSnap.data() as { ownerName?: string };
-            const configured = (sData.ownerName || '').trim();
-            if (configured && configured.toLowerCase() !== 'shop owner') {
-              ownerDisplayName = configured;
-            }
-          }
-        } catch {
-          // Ignore settings fallback lookup failure
-        }
-      }
-      if (!ownerDisplayName) {
-        ownerDisplayName = currentUser?.email?.split('@')[0]?.trim() || 'Primary Owner';
-      }
-      sellerId = OWNER_PRIMARY_ID;
-      sellerName = clip(formatOwnerAdminLabel(ownerDisplayName), 120);
-    }
-  }
-  recordPerfMetric(
-    'firebase_tx',
-    'create_sale_seller_lookup',
-    stopSellerLookup(),
-    { skipped: sellerLookupReads === 0 },
-    { queries: 0, docsRead: sellerLookupReads }
-  );
-
   const { merged, involvedProductIds } = normalizeAndMergeSaleLines(input.items);
   const involvedPids = Array.from(involvedProductIds);
   const minimumTxWrites = 2 * merged.size + involvedPids.length + 2;
@@ -321,15 +255,99 @@ export async function createSale(
       involvedPids.every((pid) => typeof options.expectedStockByProduct?.[pid] === 'number')
   );
 
+  // Resolve exact authenticated Owner / Admin identity when a sale is saved.
+  // adminAuthMap MUST be read before adminMembers (adminMemberId comes from mapSnap).
+  const runSellerLookup = async (): Promise<{
+    sellerId: string;
+    sellerName: string;
+    reads: number;
+  }> => {
+    const stopSellerLookup = startPerfTimer();
+    let reads = 0;
+    const currentUser = auth.currentUser;
+    let resolvedSellerId = clip(options?.recordedBy?.staffId || '', 128);
+    let resolvedSellerName = clip(options?.recordedBy?.staffName || '', 120);
+
+    if (!resolvedSellerId || !resolvedSellerName) {
+      if (currentUser && currentUser.uid !== uid) {
+        let resolvedName = '';
+        let resolvedMemberId = '';
+        try {
+          reads += 1;
+          const mapSnap = await getDoc(doc(db, 'adminAuthMap', currentUser.uid));
+          const adminMemberId = mapSnap.exists() ? String(mapSnap.data()?.adminMemberId || '') : '';
+          if (adminMemberId) {
+            resolvedMemberId = adminMemberId;
+            reads += 1;
+            const memberSnap = await getDoc(shopDoc(uid, 'adminMembers', adminMemberId));
+            if (memberSnap.exists()) {
+              const mData = memberSnap.data() as { name?: string; username?: string };
+              resolvedName = (mData.name || mData.username || '').trim();
+            }
+          }
+        } catch {
+          // Ignore lookup error and fall back to Auth profile
+        }
+        const fallbackAdminName =
+          resolvedName ||
+          currentUser.displayName?.trim() ||
+          currentUser.email?.split('@')[0]?.trim() ||
+          'Admin';
+        resolvedSellerId = resolvedMemberId
+          ? `admin:${resolvedMemberId}`
+          : `admin_uid:${currentUser.uid}`;
+        resolvedSellerName = clip(formatOwnerAdminLabel(fallbackAdminName), 120);
+      } else {
+        let ownerDisplayName = currentUser?.displayName?.trim() || '';
+        if (!ownerDisplayName) {
+          try {
+            reads += 1;
+            const settingsSnap = await getDoc(shopDoc(uid, 'settings', 'general'));
+            if (settingsSnap.exists()) {
+              const sData = settingsSnap.data() as { ownerName?: string };
+              const configured = (sData.ownerName || '').trim();
+              if (configured && configured.toLowerCase() !== 'shop owner') {
+                ownerDisplayName = configured;
+              }
+            }
+          } catch {
+            // Ignore settings fallback lookup failure
+          }
+        }
+        if (!ownerDisplayName) {
+          ownerDisplayName = currentUser?.email?.split('@')[0]?.trim() || 'Primary Owner';
+        }
+        resolvedSellerId = OWNER_PRIMARY_ID;
+        resolvedSellerName = clip(formatOwnerAdminLabel(ownerDisplayName), 120);
+      }
+    }
+    recordPerfMetric(
+      'firebase_tx',
+      'create_sale_seller_lookup',
+      stopSellerLookup(),
+      { skipped: reads === 0 },
+      { queries: 0, docsRead: reads }
+    );
+    return { sellerId: resolvedSellerId, sellerName: resolvedSellerName, reads };
+  };
+
   let totalQueries = 0;
-  let totalDocsRead = sellerLookupReads;
+  let totalDocsRead = 0;
   let totalTxDocsRead = 0;
   let totalTxReadsMs = 0;
   let txAttempts = 0;
   let fallbackTriggered = false;
+  let sellerId: string;
+  let sellerName: string;
+  let sellerLookupReads: number;
   let candidateBatchIds: string[];
 
   if (canUseFastPath) {
+    const sellerResult = await runSellerLookup();
+    sellerId = sellerResult.sellerId;
+    sellerName = sellerResult.sellerName;
+    sellerLookupReads = sellerResult.reads;
+    totalDocsRead = sellerLookupReads;
     candidateBatchIds = Array.from(new Set(options?.activeBatchIds || []));
     recordPerfMetric(
       'firebase_tx',
@@ -340,14 +358,16 @@ export async function createSale(
     );
   } else {
     const stopPreQuery = startPerfTimer();
-    const preResult = await fetchCandidateActiveBatchIdsWithStats(
-      uid,
-      involvedPids,
-      options?.activeBatchIds
-    );
+    const [sellerResult, preResult] = await Promise.all([
+      runSellerLookup(),
+      fetchCandidateActiveBatchIdsWithStats(uid, involvedPids, options?.activeBatchIds),
+    ]);
+    sellerId = sellerResult.sellerId;
+    sellerName = sellerResult.sellerName;
+    sellerLookupReads = sellerResult.reads;
     candidateBatchIds = preResult.batchIds;
     totalQueries += preResult.queries;
-    totalDocsRead += preResult.docsRead;
+    totalDocsRead = sellerLookupReads + preResult.docsRead;
     recordPerfMetric(
       'firebase_tx',
       'create_sale_pre_batch_query',

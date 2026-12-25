@@ -1465,11 +1465,11 @@ export function ProductFormModal({
         .replace(/^-+|-+$/g, '')
         .slice(0, 80)
         .replace(/-+$/g, '') || 'product';
-      const storagePath = `products/${slug}.${extension}`;
+      const storagePath = `products/${activeShopId}/${slug}.${extension}`;
       const storageRef = ref(storage, storagePath);
       const uploadResult = await uploadBytes(storageRef, blob, {
         contentType,
-        cacheControl: 'public, max-age=3600',
+        cacheControl: 'public, max-age=31536000, immutable',
       });
       const downloadUrl = await getDownloadURL(uploadResult.ref);
 
